@@ -75,7 +75,16 @@ pub struct EventPreset {
 
 type BuildingRow = (u32, i64, i64, i64, i64, bool, bool, i64, i64, &'static str);
 type CharacterRow = (u32, &'static str, i64, &'static str);
-type JobRow = (u32, i64, i64, i64, i64, &'static str, &'static str, &'static str);
+type JobRow = (
+    u32,
+    i64,
+    i64,
+    i64,
+    i64,
+    &'static str,
+    &'static str,
+    &'static str,
+);
 type QuestRow = (u32, &'static str, &'static str, &'static str);
 
 #[rustfmt::skip]
@@ -37264,10 +37273,16 @@ pub fn building_detail(id: u32) -> Option<BuildingDetail> {
         .map(|index| {
             let e = BUILDING_DETAILS[index];
             BuildingDetail {
-                id: e.0, cost_money: e.1, cost_donuts: e.2,
-                sell_money_pct: e.3, sell_donuts: e.4,
-                sell_allowed: e.5, unique: e.6,
-                build_time_secs: e.7, required_level: e.8, source: e.9,
+                id: e.0,
+                cost_money: e.1,
+                cost_donuts: e.2,
+                sell_money_pct: e.3,
+                sell_donuts: e.4,
+                sell_allowed: e.5,
+                unique: e.6,
+                build_time_secs: e.7,
+                required_level: e.8,
+                source: e.9,
             }
         })
 }
@@ -37278,7 +37293,12 @@ pub fn character_detail(id: u32) -> Option<CharacterDetail> {
         .ok()
         .map(|index| {
             let e = CHARACTER_DETAILS[index];
-            CharacterDetail { id: e.0, set: e.1, unlock_xp: e.2, source: e.3 }
+            CharacterDetail {
+                id: e.0,
+                set: e.1,
+                unlock_xp: e.2,
+                source: e.3,
+            }
         })
 }
 
@@ -37289,9 +37309,14 @@ pub fn job_detail(id: u32) -> Option<JobDetail> {
         .map(|index| {
             let e = JOB_DETAILS[index];
             JobDetail {
-                id: e.0, time_secs: e.1, reward_money: e.2,
-                reward_xp: e.3, reward_donuts: e.4, character: e.5,
-                location: e.6, source: e.7,
+                id: e.0,
+                time_secs: e.1,
+                reward_money: e.2,
+                reward_xp: e.3,
+                reward_donuts: e.4,
+                character: e.5,
+                location: e.6,
+                source: e.7,
             }
         })
 }
@@ -37302,7 +37327,12 @@ pub fn quest_detail(id: u32) -> Option<QuestDetail> {
         .ok()
         .map(|index| {
             let e = QUEST_DETAILS[index];
-            QuestDetail { id: e.0, character: e.1, tags: e.2, source: e.3 }
+            QuestDetail {
+                id: e.0,
+                character: e.1,
+                tags: e.2,
+                source: e.3,
+            }
         })
 }
 
