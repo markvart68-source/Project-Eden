@@ -31,9 +31,10 @@ use serde_json::{Value, json};
 use super::common::{blocking, now_secs};
 use super::dashboard::{cookie_secure_suffix, cookie_value};
 use super::dashboard_api::{
-    TownViewerBusy, apply_currency_update, currency_balances, export_town_file, read_town_upload,
-    town_layout_json, town_viewer_busy_response, town_viewer_rate_limited_response,
-    town_viewer_summary, write_town_file,
+    TownViewerBusy, apply_currency_update, apply_town_editor_update, currency_balances,
+    export_town_file, read_town_upload, town_editor_state, town_layout_json,
+    town_viewer_busy_response, town_viewer_rate_limited_response, town_viewer_summary,
+    write_town_file,
 };
 use super::dashboard_ui::Ui;
 use crate::app::AppState;
@@ -769,6 +770,93 @@ async fn currencies_update(
     .await
 }
 
+/// GET /userdash/api/town-editor – vlastní inventář,
+/// questy a kolekce přihlášeného hráče. Hráč se bere
+/// jen z cookie session, nikdy z parametru.
+async fn town_editor(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    blocking(move || match user_from_cookie(&state, &headers) {
+        Some(user) => axum::Json(town_editor_state(&state, &user)).into_response(),
+        None => not_logged_in(),
+    })
+    .await
+}
+
+/// POST /userdash/api/town-editor/update – úprava
+/// vlastního inventáře/questů/kolekcí. Případné
+/// mayhemId v těle se ignoruje, cílem je vždy
+/// přihlášený hráč. Rate limit 30 úprav / 10 minut
+/// na hráče, každá změna jde do audit logu (role player).
+async fn town_editor_update(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let body = json_body(&body);
+    blocking(move || {
+        let Some(user) = user_from_cookie(&state, &headers) else {
+            return not_logged_in();
+        };
+        let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
+        let retry_after = state
+            .currency_rate_limiter
+            .lock()
+            .expect("currency rate limiter mutex je otrávený")
+            .check(
+                &format!("town-editor-user:{mayhem_id}"),
+                30,
+                std::time::Duration::from_secs(10 * 60),
+            );
+        if let Some(retry_after) = retry_after {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, retry_after.as_secs().max(1).to_string())],
+                axum::Json(json!({"success": false, "error": "Too many town editor changes"})),
+            )
+                .into_response();
+        }
+        match apply_town_editor_update(&state, &user, &body) {
+            Ok((mut editor_state, change)) => {
+                let actor = format!(
+                    "player:{mayhem_id} ({})",
+                    user.user_name.clone().unwrap_or_default()
+                );
+                if let Err(err) = state.db.insert_audit_log(
+                    &actor,
+                    "player",
+                    "town_editor_update",
+                    &format!(
+                        "mayhemId={mayhem_id} section={} kind={} id={} operation={} old={} new={} backup={} warnings={}",
+                        change.section,
+                        change.kind.clone().unwrap_or_default(),
+                        change.id,
+                        change.operation,
+                        change.old_value,
+                        change.new_value,
+                        change.backup.clone().unwrap_or_default(),
+                        change.warnings.join(",")
+                    ),
+                    now_secs(),
+                ) {
+                    tracing::error!(%err, "zápis do audit logu selhal");
+                }
+                editor_state["change"] = json!({
+                    "section": change.section,
+                    "operation": change.operation,
+                    "kind": change.kind,
+                    "id": change.id,
+                    "old": change.old_value,
+                    "new": change.new_value,
+                    "backup": change.backup,
+                    "warnings": change.warnings,
+                });
+                axum::Json(editor_state).into_response()
+            }
+            Err(response) => response,
+        }
+    })
+    .await
+}
+
 fn not_logged_in() -> Response {
     (
         StatusCode::UNAUTHORIZED,
@@ -916,6 +1004,8 @@ pub fn router() -> Router<AppState> {
         .route("/town-layout", get(town_layout))
         .route("/town-viewer/towns", get(town_viewer_towns))
         .route("/currencies/update", post(currencies_update))
+        .route("/town-editor", get(town_editor))
+        .route("/town-editor/update", post(town_editor_update))
         .route("/leaderboard", get(leaderboard))
         .route("/changeUsername", post(change_username))
         .route("/changeEmail", post(change_email))

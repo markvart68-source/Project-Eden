@@ -95,6 +95,13 @@
   </section>
 
   <section class="ud-card ud-card-wide">
+    <h2>{{ ui.t.ud_town_editor }}</h2>
+    <p class="ud-muted">{{ ui.t.ud_town_editor_intro }}</p>
+    <script>window.TE_CONFIG = {mode: 'user'};</script>
+    {% include "town_editor_fragment.html" %}
+  </section>
+
+  <section class="ud-card ud-card-wide">
     <h2 id="tv-heading">{{ ui.t.ud_town_viewer }}</h2>
     <p class="ud-muted">{{ ui.t.townviewer_intro }}</p>
     <div class="ud-row">
@@ -487,6 +494,6 @@ function tvSelectTown(select){
   tvHeading(town);
   window.tvLoad('/userdash/api/town-layout?mayhemId=' + encodeURIComponent(town.mayhemId));
 }
-loadAccount(); loadFriends(); loadTownViewerTowns(); loadLeaderboard(); loadCurrencies(); gdSearch(0);
+loadAccount(); loadFriends(); loadTownViewerTowns(); loadLeaderboard(); loadCurrencies(); teLoad(); gdSearch(0);
 </script>
 {% endblock %}

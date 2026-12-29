@@ -10,7 +10,7 @@ Vlevo je hlavní menu. **Přehled** ukazuje stav serveru, průvodce prvním spu�
 
 ![Uložená města](images/admin-savefiles.png)
 
-**Uložená města** slouží k vyhledání hráče a otevření analyzátoru, editoru měn, resetu timerů nebo smazání města.
+**Uložená města** slouží k vyhledání hráče a otevření analyzátoru, editoru měn, editoru inventáře a questů, resetu timerů nebo smazání města.
 
 ![Analyzátor města](images/admin-town-analyzer.png)
 
@@ -19,6 +19,8 @@ Vlevo je hlavní menu. **Přehled** ukazuje stav serveru, průvodce prvním spu�
 ![Editor měn v admin dashboardu](images/admin-currency-editor.png)
 
 **Editor měn** nastavuje, přidává a odebírá donuty, peníze a speciální měny. Před úpravou peněz a speciálních měn vzniká záloha města.
+
+**Editor inventáře a questů** (tlačítko u hráče v Uložených městech) přidává a odebírá budovy a postavy v inventáři, upravuje questy (stav, scriptState, počet dokončení) a kolekce. Názvy pocházejí z DLC slovníků, neznámé ID vyžaduje potvrzení navíc a deprecated ID je označené. Před každou úpravou vzniká záloha města, zápis je atomický a změna jde do audit logu. Když je hráč online, editor varuje, že klient může úpravu při dalším uložení města přepsat. Moderátor má stejná práva jako u editoru měn.
 
 ![SQL konzole](images/admin-sql-console.png)
 
@@ -56,11 +58,13 @@ Vlevo je hlavní menu. **Přehled** ukazuje stav serveru, průvodce prvním spu�
 
 ![User dashboard](images/user-dashboard.png)
 
-Hráč vidí účet, avatar, město, žebříček, přátele, měny, prohlížeč měst a herní data.
+Hráč vidí účet, avatar, město, žebříček, přátele, měny, inventář a questy, prohlížeč měst a herní data.
 
 ![Editor měn hráče](images/user-currency-editor.png)
 
 Hráč upravuje jen vlastní donuty, peníze a speciální měny.
+
+**Inventář a questy** hráče: stejný editor jako v admin dashboardu, ale vždy jen pro vlastní město přihlášeného hráče (cizí MayhemId v požadavku se ignoruje). Před každou úpravou vzniká záloha města a změna jde do audit logu.
 
 ![Prohlížeč měst hráče](images/user-town-viewer.png)
 

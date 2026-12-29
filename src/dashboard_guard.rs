@@ -2,7 +2,7 @@
 //!
 //! Měření zátěže ukázalo, že běžné klikání v dashboardu hru
 //! nezpomaluje, ale endpointy bez limitu (SQL konzole,
-//! analyzátor města, editor měn, kontrola DLC, zálohy) jdou
+//! analyzátor města, editor měn, editor inventáře/questů, kontrola DLC, zálohy) jdou
 //! volat neomezeně rychle a při umělém maximu zvednou odezvu
 //! herního API. Stejně jako town viewer proto mají rate limit
 //! na aktéra (session/klíč/IP) a semafor souběžnosti; při
@@ -30,6 +30,11 @@ pub enum HeavyCategory {
     CurrencyAdmin,
     /// Editor měn hráče (navíc vlastní limit 30/10 min v handleru).
     CurrencyUser,
+    /// Editor inventáře/questů/kolekcí admina/moderátora.
+    TownEditorAdmin,
+    /// Editor inventáře/questů/kolekcí hráče (navíc
+    /// vlastní limit 30/10 min v handleru).
+    TownEditorUser,
     /// Kontrola úplnosti DLC (CRC celého DLC může trvat minuty).
     DlcCheck,
     /// Záloha/obnova/smazání zálohy.
@@ -58,6 +63,8 @@ impl HeavyCategory {
             Self::TownAnalysis => "town_analysis",
             Self::CurrencyAdmin => "currency_admin",
             Self::CurrencyUser => "currency_user",
+            Self::TownEditorAdmin => "town_editor_admin",
+            Self::TownEditorUser => "town_editor_user",
             Self::DlcCheck => "dlc_check",
             Self::Backup => "backup",
             Self::TownFile => "town_file",
@@ -82,6 +89,9 @@ impl HeavyCategory {
             Self::CurrencyAdmin => (120, minute, 2),
             // Hráč má navíc 30 úprav/10 min v handleru.
             Self::CurrencyUser => (60, minute, 2),
+            Self::TownEditorAdmin => (120, minute, 2),
+            // Hráč má navíc 30 úprav/10 min v handleru.
+            Self::TownEditorUser => (60, minute, 2),
             // Plné DLC má desítky GB; jedna kontrola najednou.
             Self::DlcCheck => (12, minute, 1),
             Self::Backup => (12, minute, 1),
@@ -135,6 +145,10 @@ fn classify_api(method: &str, rest: &str, admin_mount: bool) -> Option<HeavyCate
         "/bulk/donuts" | "/bulk/reset-timers" if post => Some(HeavyCategory::CurrencyAdmin),
         "/currencies" if !post && !admin_mount => Some(HeavyCategory::CurrencyUser),
         "/currencies/update" if post && !admin_mount => Some(HeavyCategory::CurrencyUser),
+        "/savefiles/town-editor" if !post => Some(HeavyCategory::TownEditorAdmin),
+        "/savefiles/town-editor/update" if post => Some(HeavyCategory::TownEditorAdmin),
+        "/town-editor" if !post && !admin_mount => Some(HeavyCategory::TownEditorUser),
+        "/town-editor/update" if post && !admin_mount => Some(HeavyCategory::TownEditorUser),
         "/dlc/check" => Some(HeavyCategory::DlcCheck),
         "/backups/create" | "/backups/restore" | "/backups/delete" if post => {
             Some(HeavyCategory::Backup)
@@ -191,6 +205,8 @@ impl Default for DashboardGuard {
             HeavyCategory::TownAnalysis,
             HeavyCategory::CurrencyAdmin,
             HeavyCategory::CurrencyUser,
+            HeavyCategory::TownEditorAdmin,
+            HeavyCategory::TownEditorUser,
             HeavyCategory::DlcCheck,
             HeavyCategory::Backup,
             HeavyCategory::TownFile,
@@ -282,6 +298,18 @@ mod tests {
         assert_eq!(
             classify("POST", "/dashboard/api/savefiles/currencies/update"),
             Some(HeavyCategory::CurrencyAdmin)
+        );
+        assert_eq!(
+            classify("POST", "/dashboard/api/savefiles/town-editor/update"),
+            Some(HeavyCategory::TownEditorAdmin)
+        );
+        assert_eq!(
+            classify("GET", "/userdash/api/town-editor"),
+            Some(HeavyCategory::TownEditorUser)
+        );
+        assert_eq!(
+            classify("POST", "/userdash/api/town-editor/update"),
+            Some(HeavyCategory::TownEditorUser)
         );
         assert_eq!(
             classify("GET", "/dashboard/api/dlc/check"),

@@ -61,6 +61,7 @@ pub mod town_analysis;
 pub mod town_backup;
 pub mod town_cache;
 pub mod town_cli;
+pub mod town_editor;
 pub mod town_store;
 pub mod town_viewer;
 pub mod town_viewer_dlc;

@@ -1907,6 +1907,402 @@ async fn savefiles_currencies_update(
     .await
 }
 
+/// Nejvíc záznamů jedné sekce editoru v odpovědi API;
+/// zbytek je souhrnně v `totals` (editor hledá v tom,
+/// co dostal, přidávat jde podle ID vždy).
+pub(super) const TOWN_EDITOR_LIMIT: usize = 1000;
+
+/// Obsah města pro editor inventáře/questů/kolekcí
+/// (admin i user dashboard): záznamy s názvy z DLC
+/// slovníků, stav města a zda je hráč online (klient pak
+/// může úpravu při dalším uložení města přepsat).
+pub(super) fn town_editor_state(state: &AppState, user: &UserRecord) -> Value {
+    let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
+    let online = state
+        .sessions
+        .active_sessions()
+        .iter()
+        .any(|s| s.mayhem_id == mayhem_id);
+    let (town_status, data) = match land_path(state, user) {
+        Some(path) => match state.town_cache.read(&mayhem_id, &path) {
+            Ok(bytes) if bytes.is_empty() => ("empty", None),
+            Ok(bytes) => match crate::town_editor::read_town_editor(&bytes) {
+                Ok(data) => ("ok", Some(data)),
+                Err(_) => ("corrupt", None),
+            },
+            Err(_) => ("missing", None),
+        },
+        None => ("missing", None),
+    };
+    let (inventory, quests, collections, totals) = match data {
+        Some(data) => {
+            let totals = json!({
+                "inventory": data.inventory.len(),
+                "quests": data.quests.len(),
+                "collections": data.collections.len(),
+            });
+            let take = |values: Vec<Value>| -> Vec<Value> {
+                values.into_iter().take(TOWN_EDITOR_LIMIT).collect()
+            };
+            (
+                take(
+                    data.inventory
+                        .iter()
+                        .map(|item| serde_json::to_value(item).unwrap_or_default())
+                        .collect(),
+                ),
+                take(
+                    data.quests
+                        .iter()
+                        .map(|quest| serde_json::to_value(quest).unwrap_or_default())
+                        .collect(),
+                ),
+                take(
+                    data.collections
+                        .iter()
+                        .map(|item| serde_json::to_value(item).unwrap_or_default())
+                        .collect(),
+                ),
+                totals,
+            )
+        }
+        None => (
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            json!({"inventory": 0, "quests": 0, "collections": 0}),
+        ),
+    };
+    json!({
+        "success": true,
+        "mayhemId": mayhem_id,
+        "username": user.user_name,
+        "online": online,
+        "townStatus": town_status,
+        "inventory": inventory,
+        "quests": quests,
+        "collections": collections,
+        "totals": totals,
+        "limit": TOWN_EDITOR_LIMIT,
+    })
+}
+
+/// Výsledek jedné úpravy editoru města (pro audit
+/// a odpověď API).
+pub(super) struct TownEditorChange {
+    pub section: String,
+    pub operation: String,
+    pub kind: Option<String>,
+    pub id: u32,
+    pub old_value: i64,
+    pub new_value: i64,
+    pub backup: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+/// Společná úprava inventáře/questů/kolekcí pro admin
+/// i user dashboard. Tělo: {section: inventory|quest|
+/// collection, operation, id, kind? (inventory:
+/// building|character), amount? (inventory/collection),
+/// state?/scriptState?/timesCompleted? (quest),
+/// confirmUnknown?}. Cílového hráče určuje volající
+/// (admin z mayhemId, hráč vždy jen sám sebe ze session),
+/// tady se žádné ID hráče z těla nečte. Neznámé ID podle
+/// DLC slovníků vyžaduje potvrzení navíc
+/// (`needs_confirmation`), deprecated ID se hlásí ve
+/// `warnings`. Před zápisem se město zálohuje a zapisuje
+/// atomicky přes `write_town_file`; při chybě zůstává
+/// původní město beze změny.
+pub(super) fn apply_town_editor_update(
+    state: &AppState,
+    user: &UserRecord,
+    body: &Value,
+) -> Result<(Value, TownEditorChange), Response> {
+    use crate::town_editor::{CountOperation, ItemKind, QuestOperation, QuestValues};
+    let mayhem_id = user
+        .mayhem_id
+        .clone()
+        .ok_or_else(|| currency_error(StatusCode::BAD_REQUEST, "Player has no mayhemId"))?;
+    let section = str_field(body, "section")
+        .filter(|s| matches!(s.as_str(), "inventory" | "quest" | "collection"))
+        .ok_or_else(|| {
+            currency_error(
+                StatusCode::BAD_REQUEST,
+                "Invalid section (inventory|quest|collection)",
+            )
+        })?;
+    let operation = str_field(body, "operation")
+        .ok_or_else(|| currency_error(StatusCode::BAD_REQUEST, "Invalid operation"))?;
+    let id = amount_field(body, "id", i64::from(i32::MAX) as u64)
+        .filter(|id| *id >= 1)
+        .map(|id| id as u32)
+        .ok_or_else(|| currency_error(StatusCode::BAD_REQUEST, "Invalid id"))?;
+    let kind = if section == "inventory" {
+        Some(
+            str_field(body, "kind")
+                .and_then(|k| ItemKind::parse(&k))
+                .ok_or_else(|| {
+                    currency_error(StatusCode::BAD_REQUEST, "Invalid kind (building|character)")
+                })?,
+        )
+    } else {
+        None
+    };
+    // Validace ID proti DLC slovníkům: neznámé ID jen
+    // s potvrzením navíc, deprecated s varováním.
+    let (known, deprecated, known_name) = crate::town_editor::known_id(&section, kind, id);
+    let confirm_unknown = body
+        .get("confirmUnknown")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !known && !confirm_unknown {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({
+                "success": false,
+                "error": format!(
+                    "ID {id} is not known in the DLC data for {section}; confirm to continue"
+                ),
+                "needs_confirmation": true,
+                "unknown_id": true,
+                "id": id,
+            })),
+        )
+            .into_response());
+    }
+    let mut warnings = Vec::new();
+    if !known {
+        warnings.push("unknown_id".to_owned());
+    }
+    if deprecated {
+        warnings.push("deprecated".to_owned());
+    }
+    let _ = known_name;
+
+    // Bez platného města se neupravuje.
+    let path = land_path(state, user)
+        .ok_or_else(|| currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"))?;
+    let bytes = match state.town_cache.read(&mayhem_id, &path) {
+        Ok(bytes) if !bytes.is_empty() => bytes,
+        Ok(_) => {
+            return Err(currency_error(
+                StatusCode::BAD_REQUEST,
+                "Town is empty (new player); inventory, quests and collections cannot be edited yet",
+            ));
+        }
+        Err(_) => {
+            return Err(currency_error(
+                StatusCode::BAD_REQUEST,
+                "Town file not found; inventory, quests and collections cannot be edited",
+            ));
+        }
+    };
+    if crate::town_editor::read_town_editor(&bytes).is_err() {
+        return Err(currency_error(
+            StatusCode::BAD_REQUEST,
+            "Town is corrupt; inventory, quests and collections cannot be edited",
+        ));
+    }
+
+    let count_amount = |operation: CountOperation| -> Result<i64, Response> {
+        if operation == CountOperation::Delete {
+            return Ok(0);
+        }
+        let amount = i64_field(body, "amount")
+            .filter(|amount| *amount >= 0 && *amount <= crate::town_editor::MAX_COUNT)
+            .ok_or_else(|| {
+                currency_error(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid amount (whole number in range required)",
+                )
+            })?;
+        if operation != CountOperation::Set && amount == 0 {
+            return Err(currency_error(
+                StatusCode::BAD_REQUEST,
+                "Amount must be at least 1",
+            ));
+        }
+        Ok(amount)
+    };
+    let quest_value = |name: &str, min: i64, max: i64| -> Result<Option<i32>, Response> {
+        match body.get(name) {
+            None | Some(Value::Null) => Ok(None),
+            Some(_) => i64_field(body, name)
+                .filter(|value| *value >= min && *value <= max)
+                .map(|value| Some(value as i32))
+                .ok_or_else(|| currency_error(StatusCode::BAD_REQUEST, "Invalid quest value")),
+        }
+    };
+
+    let patch_result = match section.as_str() {
+        "inventory" => {
+            let operation = CountOperation::parse(&operation).ok_or_else(|| {
+                currency_error(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid operation (add|subtract|set|delete)",
+                )
+            })?;
+            let amount = count_amount(operation)?;
+            crate::town_editor::patch_inventory(
+                &bytes,
+                kind.expect("kind ověřen výše"),
+                id,
+                operation,
+                amount,
+            )
+        }
+        "collection" => {
+            let operation = CountOperation::parse(&operation).ok_or_else(|| {
+                currency_error(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid operation (add|subtract|set|delete)",
+                )
+            })?;
+            let amount = count_amount(operation)?;
+            crate::town_editor::patch_collection(&bytes, id, operation, amount)
+        }
+        _ => {
+            let operation = QuestOperation::parse(&operation).ok_or_else(|| {
+                currency_error(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid operation (add|update|delete)",
+                )
+            })?;
+            let values = QuestValues {
+                state: quest_value("state", -100_000, 100_000)?,
+                script_state: quest_value("scriptState", -100_000, 100_000)?,
+                times_completed: quest_value("timesCompleted", 0, 1_000_000)?,
+            };
+            if operation == QuestOperation::Update
+                && values.state.is_none()
+                && values.script_state.is_none()
+                && values.times_completed.is_none()
+            {
+                return Err(currency_error(
+                    StatusCode::BAD_REQUEST,
+                    "Nothing to update (state, scriptState or timesCompleted required)",
+                ));
+            }
+            crate::town_editor::patch_quest(&bytes, id, operation, values)
+        }
+    };
+    let (patched, change) = patch_result.map_err(|err| {
+        // Chyby typu „položka není / už existuje“ jsou
+        // chyba požadavku, ne serveru; město se nezapsalo.
+        tracing::warn!(%err, section, id, "editor města: úprava odmítnuta");
+        currency_error(StatusCode::BAD_REQUEST, "Town editor update rejected")
+    })?;
+    // Záloha původního města + atomický validovaný zápis
+    // + cache, stejně jako import města a editor měn.
+    let backup = write_town_file(
+        &path,
+        &Bytes::from(patched),
+        Some((&state.town_cache, &mayhem_id)),
+        state.config.town_backup_keep,
+        state.config.town_backup_max_age_days,
+    )
+    .map_err(|response| {
+        let status = response.status();
+        currency_error(status, "Town update failed")
+    })?;
+    let change = TownEditorChange {
+        section,
+        operation,
+        kind: kind.map(|kind| kind.as_str().to_owned()),
+        id,
+        old_value: change.old_value,
+        new_value: change.new_value,
+        backup: backup
+            .as_deref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned()),
+        warnings,
+    };
+    Ok((town_editor_state(state, user), change))
+}
+
+/// GET /dashboard/api/savefiles/town-editor?mayhemId=… –
+/// inventář, questy a kolekce hráče pro editor (admin
+/// i moderátor, stejně jako editor měn).
+async fn savefiles_town_editor(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<MayhemQuery>,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let Some(mayhem_id) = query.mayhem_id else {
+        return currency_error(StatusCode::BAD_REQUEST, "No mayhemId given");
+    };
+    blocking(move || {
+        let user = match state.db.user_by_mayhem_id(&mayhem_id) {
+            Ok(Some(user)) => user,
+            _ => return currency_error(StatusCode::NOT_FOUND, "No such player"),
+        };
+        axum::Json(town_editor_state(&state, &user)).into_response()
+    })
+    .await
+}
+
+/// POST /dashboard/api/savefiles/town-editor/update –
+/// úprava inventáře/questů/kolekcí hráče z editoru
+/// (admin i moderátor jako editor měn). Audit: aktér,
+/// hráč, sekce, operace, ID, stará/nová hodnota, záloha.
+async fn savefiles_town_editor_update(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let actor = admin_actor(&state, &headers);
+    let body = json_body(&body);
+    let Some(mayhem_id) = str_field(&body, "mayhemId") else {
+        return currency_error(StatusCode::BAD_REQUEST, "No mayhemId given");
+    };
+    blocking(move || {
+        let user = match state.db.user_by_mayhem_id(&mayhem_id) {
+            Ok(Some(user)) => user,
+            _ => return currency_error(StatusCode::NOT_FOUND, "No such player"),
+        };
+        match apply_town_editor_update(&state, &user, &body) {
+            Ok((mut editor_state, change)) => {
+                audit(
+                    &state,
+                    &actor,
+                    "town_editor_update",
+                    &format!(
+                        "mayhemId={mayhem_id} section={} kind={} id={} operation={} old={} new={} backup={} warnings={}",
+                        change.section,
+                        change.kind.clone().unwrap_or_default(),
+                        change.id,
+                        change.operation,
+                        change.old_value,
+                        change.new_value,
+                        change.backup.clone().unwrap_or_default(),
+                        change.warnings.join(",")
+                    ),
+                );
+                editor_state["change"] = json!({
+                    "section": change.section,
+                    "operation": change.operation,
+                    "kind": change.kind,
+                    "id": change.id,
+                    "old": change.old_value,
+                    "new": change.new_value,
+                    "backup": change.backup,
+                    "warnings": change.warnings,
+                });
+                axum::Json(editor_state).into_response()
+            }
+            Err(response) => response,
+        }
+    })
+    .await
+}
+
 async fn savefiles_get(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     if !is_admin(&state, &headers) {
         return admin_unauthorized();
@@ -4206,6 +4602,11 @@ pub fn router() -> Router<AppState> {
         .route(
             "/savefiles/currencies/update",
             post(savefiles_currencies_update),
+        )
+        .route("/savefiles/town-editor", get(savefiles_town_editor))
+        .route(
+            "/savefiles/town-editor/update",
+            post(savefiles_town_editor_update),
         )
         .route("/savefiles/get", post(savefiles_get))
         .route("/savefiles/upload", post(savefiles_upload))

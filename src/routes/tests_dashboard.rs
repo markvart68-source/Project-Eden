@@ -2878,6 +2878,392 @@ async fn user_currency_editor_only_own_account() {
     );
 }
 
+fn town_editor_town_bytes() -> Vec<u8> {
+    use crate::proto::data::land_message as lm;
+    use prost::Message;
+    crate::proto::data::LandMessage {
+        id: Some("111".to_owned()),
+        inner_land_data: Some(lm::InnerLandData {
+            header: Some(lm::EntityHeader { id: Some(1) }),
+            next_instance_id: Some(100),
+            num_quests: Some(1),
+            num_inventory_items: Some(1),
+            ..Default::default()
+        }),
+        user_data: Some(lm::UserData {
+            level: Some(9),
+            money: Some(1234),
+            ..Default::default()
+        }),
+        quest_data: vec![lm::QuestData {
+            header: Some(lm::EntityHeader { id: Some(40) }),
+            quest_id: Some(48014),
+            quest_state: Some(5),
+            times_completed: Some(3),
+            ..Default::default()
+        }],
+        inventory_item_data: vec![lm::InventoryItemData {
+            header: Some(lm::EntityHeader { id: Some(50) }),
+            item_type: Some(crate::town_editor::ITEM_TYPE_BUILDING),
+            item_id: Some(1),
+            count: Some(2),
+            ..Default::default()
+        }],
+        collection_items_data: vec![lm::CollectionItemsData {
+            header: Some(lm::EntityHeader { id: Some(60) }),
+            item_id: Some(1),
+            count: Some(4),
+            visual_count: Some(4),
+        }],
+        ..Default::default()
+    }
+    .encode_to_vec()
+}
+
+#[tokio::test]
+async fn admin_town_editor_inventory_quests_collections_backup_and_audit() {
+    let fx = fixture();
+    // Bez přihlášení odmítnuto i pod userdash mountem.
+    for uri in [
+        "/dashboard/api/savefiles/town-editor?mayhemId=111",
+        "/userdash/api/savefiles/town-editor?mayhemId=111",
+    ] {
+        let response = call(&fx.app, "GET", uri, &[], Body::empty()).await;
+        assert_eq!(response.status, StatusCode::UNAUTHORIZED, "{uri}");
+    }
+    let cookie = admin_cookie(&fx.app).await;
+    let auth = [("cookie", cookie.as_str())];
+    let land_path = fx.state.config.data_directory.join("111").join("111.land");
+    std::fs::write(&land_path, town_editor_town_bytes()).unwrap();
+    fx.state.town_cache.invalidate("111");
+
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/savefiles/town-editor?mayhemId=111",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let json = response.json();
+    assert_eq!(json["townStatus"], "ok");
+    assert_eq!(json["online"], true);
+    assert_eq!(json["inventory"][0]["name"], "Simpson House");
+    assert_eq!(json["inventory"][0]["kind"], "building");
+    assert_eq!(json["inventory"][0]["count"], 2);
+    assert_eq!(json["quests"][0]["quest_id"], 48014);
+    assert_eq!(json["quests"][0]["state"], 5);
+    assert_eq!(json["collections"][0]["count"], 4);
+    assert_eq!(json["totals"]["inventory"], 1);
+
+    // Inventář: přidat kusy existující budovy, záloha vznikne.
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/savefiles/town-editor/update",
+        &auth,
+        json!({"mayhemId": "111", "section": "inventory", "kind": "building",
+               "id": 1, "operation": "add", "amount": 3}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let json = response.json();
+    assert_eq!(json["inventory"][0]["count"], 5);
+    assert_eq!(json["change"]["old"], 2);
+    assert_eq!(json["change"]["new"], 5);
+    let backup = json["change"]["backup"].as_str().unwrap().to_owned();
+    assert!(backup.contains(".bak-"), "{backup}");
+    assert!(land_path.parent().unwrap().join(&backup).is_file());
+
+    // Nová postava do inventáře + quest update + kolekce set.
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/savefiles/town-editor/update",
+        &auth,
+        json!({"mayhemId": "111", "section": "inventory", "kind": "character",
+               "id": 3, "operation": "add", "amount": 1}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let inventory = response.json()["inventory"].as_array().unwrap().clone();
+    assert_eq!(inventory.len(), 2);
+    assert_eq!(inventory[1]["name"], "Homer");
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/savefiles/town-editor/update",
+        &auth,
+        json!({"mayhemId": "111", "section": "quest", "id": 48014,
+               "operation": "update", "state": 6, "timesCompleted": 4}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["quests"][0]["state"], 6);
+    assert_eq!(response.json()["quests"][0]["times_completed"], 4);
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/savefiles/town-editor/update",
+        &auth,
+        json!({"mayhemId": "111", "section": "collection", "id": 1,
+               "operation": "set", "amount": 9}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["collections"][0]["count"], 9);
+    assert_eq!(response.json()["collections"][0]["visual_count"], 9);
+
+    // Neznámé ID: bez potvrzení odmítnuto a město beze
+    // změny, s potvrzením projde s varováním.
+    let before = std::fs::read(&land_path).unwrap();
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/savefiles/town-editor/update",
+        &auth,
+        json!({"mayhemId": "111", "section": "inventory", "kind": "building",
+               "id": 999999999, "operation": "add", "amount": 1}),
+    )
+    .await;
+    assert_eq!(
+        response.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        response.text()
+    );
+    assert_eq!(response.json()["needs_confirmation"], true);
+    assert_eq!(response.json()["unknown_id"], true);
+    assert_eq!(std::fs::read(&land_path).unwrap(), before);
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/savefiles/town-editor/update",
+        &auth,
+        json!({"mayhemId": "111", "section": "inventory", "kind": "building",
+               "id": 999999999, "operation": "add", "amount": 1,
+               "confirmUnknown": true}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["change"]["warnings"][0], "unknown_id");
+    // A zase odebrat.
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/savefiles/town-editor/update",
+        &auth,
+        json!({"mayhemId": "111", "section": "inventory", "kind": "building",
+               "id": 999999999, "operation": "delete", "confirmUnknown": true}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+
+    // Neplatné požadavky město nezmění.
+    let before = std::fs::read(&land_path).unwrap();
+    for body in [
+        json!({"mayhemId": "111", "section": "inventory", "kind": "building",
+               "id": 1, "operation": "add", "amount": 0}),
+        json!({"mayhemId": "111", "section": "inventory", "kind": "building",
+               "id": 0, "operation": "add", "amount": 1}),
+        json!({"mayhemId": "111", "section": "inventory", "kind": "quest",
+               "id": 1, "operation": "add", "amount": 1}),
+        json!({"mayhemId": "111", "section": "quest", "id": 48014,
+               "operation": "add", "state": 1}),
+        json!({"mayhemId": "111", "section": "quest", "id": 48014,
+               "operation": "update"}),
+        json!({"mayhemId": "111", "section": "collection", "id": 777,
+               "operation": "subtract", "amount": 1, "confirmUnknown": true}),
+        json!({"mayhemId": "999", "section": "inventory", "kind": "building",
+               "id": 1, "operation": "add", "amount": 1}),
+    ] {
+        let response = call_json(
+            &fx.app,
+            "POST",
+            "/dashboard/api/savefiles/town-editor/update",
+            &auth,
+            body,
+        )
+        .await;
+        assert!(
+            matches!(
+                response.status,
+                StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND
+            ),
+            "{} {}",
+            response.status,
+            response.text()
+        );
+    }
+    assert_eq!(std::fs::read(&land_path).unwrap(), before);
+
+    // Audit obsahuje úpravy s aktérem admina.
+    let entries = fx.state.db.list_audit_log(30).unwrap();
+    let editor_entries: Vec<_> = entries
+        .iter()
+        .filter(|e| e.action == "town_editor_update")
+        .collect();
+    assert_eq!(editor_entries.len(), 6);
+    assert!(editor_entries.iter().all(|e| e.role == "admin"));
+    assert!(
+        editor_entries
+            .iter()
+            .any(|e| e.detail.contains("section=quest") && e.detail.contains("old=5"))
+    );
+}
+
+#[tokio::test]
+async fn user_town_editor_only_own_town() {
+    let fx = fixture();
+    // Bez přihlášení 401.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/town-editor",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/userdash/api/town-editor/update",
+        &[],
+        json!({"section": "inventory", "kind": "building", "id": 1,
+               "operation": "add", "amount": 1}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+
+    let land_path = fx.state.config.data_directory.join("111").join("111.land");
+    std::fs::write(&land_path, town_editor_town_bytes()).unwrap();
+    fx.state.town_cache.invalidate("111");
+    // Cizí město (222) s vlastním souborem pro kontrolu,
+    // že se podvržené mayhemId ignoruje.
+    let other_path = fx.state.config.data_directory.join("222").join("222.land");
+    std::fs::create_dir_all(other_path.parent().unwrap()).unwrap();
+    std::fs::write(&other_path, town_editor_town_bytes()).unwrap();
+    let auth = [("cookie", "userToken=token-a")];
+
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/town-editor",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["mayhemId"], "111");
+    assert_eq!(response.json()["inventory"][0]["count"], 2);
+
+    // Podvržené mayhemId v těle se ignoruje: změní se jen
+    // vlastní město (111), město hráče 222 zůstane beze změny.
+    let other_before = std::fs::read(&other_path).unwrap();
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/userdash/api/town-editor/update",
+        &auth,
+        json!({"mayhemId": "222", "section": "inventory", "kind": "building",
+               "id": 1, "operation": "add", "amount": 10}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["mayhemId"], "111");
+    assert_eq!(response.json()["inventory"][0]["count"], 12);
+    assert_eq!(std::fs::read(&other_path).unwrap(), other_before);
+
+    // Quest a kolekce vlastního města.
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/userdash/api/town-editor/update",
+        &auth,
+        json!({"section": "quest", "id": 48014, "operation": "delete"}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["quests"].as_array().unwrap().len(), 0);
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/userdash/api/town-editor/update",
+        &auth,
+        json!({"section": "collection", "id": 1, "operation": "subtract",
+               "amount": 4}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["collections"].as_array().unwrap().len(), 0);
+
+    // Audit s rolí player.
+    let entries = fx.state.db.list_audit_log(20).unwrap();
+    let editor_entries: Vec<_> = entries
+        .iter()
+        .filter(|e| e.action == "town_editor_update")
+        .collect();
+    assert_eq!(editor_entries.len(), 3);
+    assert!(editor_entries.iter().all(|e| e.role == "player"));
+    assert!(
+        editor_entries
+            .iter()
+            .all(|e| e.actor.starts_with("player:111"))
+    );
+}
+
+#[tokio::test]
+async fn town_editor_corrupt_town_is_rejected_and_kept() {
+    let fx = fixture();
+    let cookie = admin_cookie(&fx.app).await;
+    let auth = [("cookie", cookie.as_str())];
+    let land_path = fx.state.config.data_directory.join("111").join("111.land");
+    let corrupt = [0x3a, 0xff, 0xff, 0x03, 0x01];
+    std::fs::write(&land_path, corrupt).unwrap();
+    fx.state.town_cache.invalidate("111");
+
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/savefiles/town-editor?mayhemId=111",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["townStatus"], "corrupt");
+
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/savefiles/town-editor/update",
+        &auth,
+        json!({"mayhemId": "111", "section": "inventory", "kind": "building",
+               "id": 1, "operation": "add", "amount": 1}),
+    )
+    .await;
+    assert_eq!(
+        response.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        response.text()
+    );
+    // Poškozené město zůstalo bajt od bajtu a žádná záloha
+    // se nevytvořila (k zápisu vůbec nedošlo).
+    assert_eq!(std::fs::read(&land_path).unwrap(), corrupt);
+    let backups = std::fs::read_dir(land_path.parent().unwrap())
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .is_ok_and(|e| e.file_name().to_string_lossy().contains(".bak-"))
+        })
+        .count();
+    assert_eq!(backups, 0);
+}
+
 #[tokio::test]
 async fn gamedata_browser_and_dlc_check_api() {
     let fx = fixture();

@@ -180,7 +180,8 @@ Address: `/dashboard`. Main sections:
 - **Overview** – status, first-run guide and updates.
 - **Event** – game time, historical presets and event schedules.
 - **Users and Players** – accounts, roles, bans, whitelist and logins.
-- **Saved towns** – town analyzer, currency editor, timer reset.
+- **Saved towns** – town analyzer, currency editor, inventory
+  & quest editor, timer reset.
 - **Town viewer** – browse player towns.
 - **Database** – tables, rows and an admin-only SQL console.
 - **Game data** – browser for buildings, characters, jobs, quests and
@@ -196,7 +197,8 @@ Screenshots and orientation: [dashboard guide](docs/dashboard-guide.md).
 ### User dashboard
 
 Address: `/userdash`. Players manage their account and avatar, import
-and export their town, edit their own currencies, view their own town
+and export their town, edit their own currencies, inventory, quests
+and collections, view their own town
 and accepted friends' towns, and use the leaderboard, friends and
 game-data browser.
 
@@ -219,6 +221,10 @@ rate limited and actions are audit-logged. Details:
   database, existing `users.db` can be reused.
 - Currency editor in both dashboards: donuts, money and special
   currencies with real names from DLC data.
+- Inventory & quest editor in both dashboards: buildings and
+  characters in the inventory, quests and collections with DLC
+  names, warnings for unknown IDs, a town backup before every
+  change and an audit log. Players only edit their own town.
 - Town analyzer and safe town saving: validation, atomic writes,
   backups before edits and health checks.
 - Town viewer with sprites directly from DLC, friends' towns and

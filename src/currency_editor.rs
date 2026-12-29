@@ -127,15 +127,15 @@ pub fn read_town_currencies(bytes: &[u8]) -> Result<TownCurrencies, String> {
 
 /// Jedno pole protobuf zprávy jako rozsah bajtů.
 #[derive(Debug, Clone, Copy)]
-struct RawField {
-    number: u32,
-    wire_type: u32,
+pub(crate) struct RawField {
+    pub(crate) number: u32,
+    pub(crate) wire_type: u32,
     /// Začátek celého pole (včetně tagu).
-    start: usize,
+    pub(crate) start: usize,
     /// Začátek hodnoty (u length-delimited za délkou).
-    value_start: usize,
+    pub(crate) value_start: usize,
     /// Konec celého pole.
-    end: usize,
+    pub(crate) end: usize,
 }
 
 fn read_varint(bytes: &[u8], pos: &mut usize) -> Result<u64, String> {
@@ -160,7 +160,7 @@ fn read_varint(bytes: &[u8], pos: &mut usize) -> Result<u64, String> {
 /// Rozparsuje protobuf zprávu na pole (jen rozsahy, hodnoty
 /// se nekopírují). Podporuje i skupiny (wire type 3/4),
 /// aby neznámá pole šla přeskočit a zachovat.
-fn parse_fields(bytes: &[u8]) -> Result<Vec<RawField>, String> {
+pub(crate) fn parse_fields(bytes: &[u8]) -> Result<Vec<RawField>, String> {
     let mut fields = Vec::new();
     let mut pos = 0;
     while pos < bytes.len() {
@@ -281,19 +281,19 @@ fn encode_tag(number: u32, wire_type: u32, out: &mut Vec<u8>) {
     encode_varint((u64::from(number) << 3) | u64::from(wire_type), out);
 }
 
-fn encode_varint_field(number: u32, value: u64, out: &mut Vec<u8>) {
+pub(crate) fn encode_varint_field(number: u32, value: u64, out: &mut Vec<u8>) {
     encode_tag(number, 0, out);
     encode_varint(value, out);
 }
 
-fn encode_len_field(number: u32, payload: &[u8], out: &mut Vec<u8>) {
+pub(crate) fn encode_len_field(number: u32, payload: &[u8], out: &mut Vec<u8>) {
     encode_tag(number, 2, out);
     encode_varint(payload.len() as u64, out);
     out.extend_from_slice(payload);
 }
 
 /// Hodnota varint pole (wire type 0).
-fn varint_value(bytes: &[u8], field: &RawField) -> Result<u64, String> {
+pub(crate) fn varint_value(bytes: &[u8], field: &RawField) -> Result<u64, String> {
     let mut pos = field.value_start;
     read_varint(bytes, &mut pos)
 }
@@ -302,7 +302,11 @@ fn varint_value(bytes: &[u8], field: &RawField) -> Result<u64, String> {
 /// `payload` hodnotou `value` (poslední výskyt, dřívější
 /// duplicity odstraní), nebo ho na konec přidá. Ostatní
 /// pole včetně neznámých zůstanou bajt od bajtu stejná.
-fn patch_varint_field(payload: &[u8], number: u32, value: u64) -> Result<Vec<u8>, String> {
+pub(crate) fn patch_varint_field(
+    payload: &[u8],
+    number: u32,
+    value: u64,
+) -> Result<Vec<u8>, String> {
     let fields = parse_fields(payload)?;
     let mut out = Vec::with_capacity(payload.len() + 16);
     let mut replaced = false;

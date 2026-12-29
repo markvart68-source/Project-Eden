@@ -4,6 +4,32 @@
 
 ### Added
 
+- Inventory, quest and collection editor in both dashboards:
+  add/remove buildings and characters in the town inventory
+  (`inventoryItemData`), edit quests (`questData` state,
+  script state and times completed, add/delete) and
+  collections (`collectionItemsData` count/visual count),
+  with real names from the DLC dictionaries. Unknown IDs
+  need extra confirmation (`needs_confirmation`), deprecated
+  IDs are flagged, and every change backs the town up
+  (`.bak-<time>`) and writes it atomically through the
+  validated town store, preserving unknown protobuf fields;
+  `innerLandData` counts and `nextInstanceID` are kept in
+  sync. Admin/moderator endpoints
+  (`GET/POST /dashboard/api/savefiles/town-editor[/update]`)
+  match the currency editor permissions; players only ever
+  edit their own town from the session
+  (`GET/POST /userdash/api/town-editor[/update]`, any
+  `mayhemId` in the body is ignored). Both warn when the
+  player is online, are audit-logged (`town_editor_update`),
+  rate limited as heavy dashboard endpoints (players also
+  30 changes/10 min) and localized Czech/English in light
+  and dark themes. Note: `itemType` values for newly added
+  inventory items (0 = building/decoration, 1 = character)
+  are not documented in the proto file and are not yet
+  verified against a real client; existing items are always
+  edited in place and a backup is taken before every change.
+
 - Game-data browser sprite previews in both dashboards:
   buildings, decorations and characters show a lazily loaded
   thumbnail (and a larger preview in the detail) through the

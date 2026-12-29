@@ -51,6 +51,12 @@
     <span class="dash-msg" id="ce-msg"></span>
   </div>
 </section>
+<section id="town-editor" hidden>
+  <h2>{{ ui.t.town_editor }} <span id="te-player"></span></h2>
+  <p>{{ ui.t.town_editor_intro }}</p>
+  <script>window.TE_CONFIG = {mode: 'admin'};</script>
+  {% include "town_editor_fragment.html" %}
+</section>
 <section id="town-analysis" hidden>
   <h2>{{ ui.t.town_analysis }} <span id="ta-player"></span></h2>
   <div id="ta-summary"></div>
@@ -95,6 +101,7 @@ async function loadSavefiles(p){
     <td>${esc(u.DonutCount)}</td>
     <td>
       <button onclick="openCurrencyEditor('${esc(u.MayhemId)}')">${T.editCurrencies}</button>
+      <button onclick="teOpen('${esc(u.MayhemId)}')">${T.editTown}</button>
       <a href="/dashboard/api/savefiles/export?mayhemId=${encodeURIComponent(u.MayhemId)}">${T.exportTown}</a>
       <label>${T.importTown} <input type="file" accept=".land" onchange="uploadTown('${esc(u.MayhemId)}', this)"></label>
       <button onclick="resetTimers('${esc(u.MayhemId)}')">${T.resetTimers}</button>

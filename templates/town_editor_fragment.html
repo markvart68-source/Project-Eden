@@ -1,0 +1,250 @@
+{# Editor inventáře, questů a kolekcí – sdílený fragment
+   admin dashboardu (Uložená města) a user dashboardu.
+   Před include nastav window.TE_CONFIG = {mode:'admin'|'user'};
+   admin režim otevírá teOpen(mayhemId), user režim načte
+   vlastní město přes teLoad(). Jazyk a světlý/tmavý režim
+   dědí z dashboardu (ui.t + CSS proměnné). #}
+<p class="dash-msg" id="te-warning"></p>
+<div class="dash-row">
+  <input id="te-search" type="search" placeholder="{{ ui.t.search }}">
+  <span class="dash-msg" id="te-msg"></span>
+</div>
+<h3 id="te-inventory-title"></h3>
+<div class="ud-table-wrap">
+<table class="dash-table"><thead><tr>
+  <th></th><th></th><th>{{ ui.t.town_count }}</th><th>{{ ui.t.currency_amount }}</th><th></th>
+</tr></thead><tbody id="te-inventory"></tbody></table>
+</div>
+<div class="dash-row">
+  <select id="te-new-inv-kind">
+    <option value="building"></option>
+    <option value="character"></option>
+  </select>
+  <input id="te-new-inv-id" type="number" min="1" step="1" placeholder="ID">
+  <input id="te-new-inv-amount" type="number" min="1" step="1" value="1">
+  <button class="btn btn-secondary btn-small" data-te-add="inventory">{{ ui.t.add }}</button>
+</div>
+<h3 id="te-quests-title"></h3>
+<div class="ud-table-wrap">
+<table class="dash-table"><thead><tr>
+  <th></th><th>{{ ui.t.town_state }}</th><th>scriptState</th><th>timesCompleted</th><th></th>
+</tr></thead><tbody id="te-quests"></tbody></table>
+</div>
+<div class="dash-row">
+  <input id="te-new-quest-id" type="number" min="1" step="1" placeholder="ID">
+  <input id="te-new-quest-state" type="number" step="1" value="0">
+  <input id="te-new-quest-times" type="number" min="0" step="1" value="0">
+  <button class="btn btn-secondary btn-small" data-te-add="quest">{{ ui.t.add }}</button>
+</div>
+<h3 id="te-collections-title"></h3>
+<div class="ud-table-wrap">
+<table class="dash-table"><thead><tr>
+  <th></th><th>{{ ui.t.town_count }}</th><th>{{ ui.t.currency_amount }}</th><th></th>
+</tr></thead><tbody id="te-collections"></tbody></table>
+</div>
+<div class="dash-row">
+  <input id="te-new-coll-id" type="number" min="1" step="1" placeholder="ID">
+  <input id="te-new-coll-amount" type="number" min="1" step="1" value="1">
+  <button class="btn btn-secondary btn-small" data-te-add="collection">{{ ui.t.add }}</button>
+</div>
+<script>
+const TE_TEXT = document.documentElement.lang === 'en' ? {
+  inventory: 'Inventory', quests: 'Quests', collections: 'Collections',
+  building: 'Building', character: 'Character', other: 'Other type',
+  onlineAdmin: 'The player is online right now – the game client may overwrite the change on the next town save.',
+  onlineUser: 'You are in the game right now – the client may overwrite the change on the next town save. Make changes while out of the game.',
+  town: 'Town state: ', confirm: 'Really change the town?', done: 'Town updated.',
+  unknownId: 'This ID is not known in the DLC data. Continue anyway?',
+  unknown: 'unknown ID', deprecated: 'deprecated', readOnly: 'read-only',
+  shown: 'Showing first {shown} of {total} entries; add by ID still works.',
+  warnings: 'Warnings: '
+} : {
+  inventory: 'Inventář', quests: 'Questy', collections: 'Kolekce',
+  building: 'Budova', character: 'Postava', other: 'Jiný typ',
+  onlineAdmin: 'Hráč je právě online – herní klient může úpravu při dalším uložení města přepsat.',
+  onlineUser: 'Jsi právě ve hře – klient může úpravu při dalším uložení města přepsat. Úpravy dělej mimo hru.',
+  town: 'Stav města: ', confirm: 'Opravdu upravit město?', done: 'Město upraveno.',
+  unknownId: 'Tohle ID není známé v DLC datech. Pokračovat i tak?',
+  unknown: 'neznámé ID', deprecated: 'deprecated', readOnly: 'jen čtení',
+  shown: 'Zobrazeno prvních {shown} z {total} záznamů; přidání podle ID funguje dál.',
+  warnings: 'Varování: '
+};
+let teMayhemId = null;
+let teData = null;
+function teMode(){ return (window.TE_CONFIG && window.TE_CONFIG.mode) || 'user'; }
+function teLabel(name, id, known, deprecated){
+  let label = name ? name + ' (' + id + ')' : 'ID ' + id;
+  if (!known) label += ' [' + TE_TEXT.unknown + ']';
+  if (deprecated) label += ' [' + TE_TEXT.deprecated + ']';
+  return label;
+}
+function teMatches(query, name, internalName, id){
+  if (!query) return true;
+  const q = query.toLowerCase();
+  return String(id).includes(q) ||
+    (name || '').toLowerCase().includes(q) ||
+    (internalName || '').toLowerCase().includes(q);
+}
+function teCountButtons(section, kind, id){
+  const key = section + '-' + (kind || '') + '-' + id;
+  return '<input id="te-amt-' + key + '" type="number" min="0" step="1">' +
+    ' <button class="btn btn-small" data-te-op="add" data-te-section="' + section +
+      '" data-te-kind="' + esc(kind || '') + '" data-te-id="' + esc(id) + '">{{ ui.t.add }}</button>' +
+    ' <button class="btn btn-secondary btn-small" data-te-op="subtract" data-te-section="' + section +
+      '" data-te-kind="' + esc(kind || '') + '" data-te-id="' + esc(id) + '">{{ ui.t.remove }}</button>' +
+    ' <button class="btn btn-small" data-te-op="set" data-te-section="' + section +
+      '" data-te-kind="' + esc(kind || '') + '" data-te-id="' + esc(id) + '">{{ ui.t.set }}</button>' +
+    ' <button class="btn btn-secondary btn-small" data-te-op="delete" data-te-section="' + section +
+      '" data-te-kind="' + esc(kind || '') + '" data-te-id="' + esc(id) + '">{{ ui.t.delete }}</button>';
+}
+function teRender(d){
+  teData = d;
+  const query = document.getElementById('te-search').value.trim();
+  document.getElementById('te-inventory-title').textContent =
+    TE_TEXT.inventory + ' (' + d.totals.inventory + ')';
+  document.getElementById('te-quests-title').textContent =
+    TE_TEXT.quests + ' (' + d.totals.quests + ')';
+  document.getElementById('te-collections-title').textContent =
+    TE_TEXT.collections + ' (' + d.totals.collections + ')';
+  const online = d.online
+    ? (teMode() === 'admin' ? TE_TEXT.onlineAdmin : TE_TEXT.onlineUser) + ' ' : '';
+  let limitNote = '';
+  for (const section of ['inventory', 'quests', 'collections']) {
+    if (d.totals[section] > d[section].length) {
+      limitNote += ' ' + TE_TEXT.shown
+        .replace('{shown}', d[section].length).replace('{total}', d.totals[section]);
+    }
+  }
+  document.getElementById('te-warning').textContent =
+    online + TE_TEXT.town + d.townStatus + limitNote;
+  document.getElementById('te-inventory').innerHTML = (d.inventory || [])
+    .filter(item => teMatches(query, item.name, item.internal_name, item.item_id))
+    .map(item => {
+      const kindLabel = item.kind === 'building' ? TE_TEXT.building
+        : item.kind === 'character' ? TE_TEXT.character
+        : TE_TEXT.other + ' ' + (item.item_type ?? '');
+      const actions = item.kind === 'other'
+        ? esc(TE_TEXT.readOnly)
+        : teCountButtons('inventory', item.kind, item.item_id);
+      return '<tr><td>' + esc(teLabel(item.name, item.item_id, item.known, item.deprecated)) +
+        '</td><td>' + esc(kindLabel) + '</td><td>' + esc(item.count ?? '') +
+        '</td><td colspan="2">' + actions + '</td></tr>';
+    }).join('');
+  document.getElementById('te-quests').innerHTML = (d.quests || [])
+    .filter(quest => teMatches(query, quest.name, quest.internal_name, quest.quest_id))
+    .map(quest =>
+      '<tr><td>' + esc(teLabel(quest.name, quest.quest_id, quest.known, quest.deprecated)) +
+      '</td><td><input id="te-quest-state-' + esc(quest.quest_id) +
+        '" type="number" step="1" value="' + esc(quest.state ?? 0) + '"></td>' +
+      '<td><input id="te-quest-script-' + esc(quest.quest_id) +
+        '" type="number" step="1" value="' + esc(quest.script_state ?? 0) + '"></td>' +
+      '<td><input id="te-quest-times-' + esc(quest.quest_id) +
+        '" type="number" min="0" step="1" value="' + esc(quest.times_completed ?? 0) + '"></td>' +
+      '<td><button class="btn btn-small" data-te-op="update" data-te-section="quest" data-te-id="' +
+        esc(quest.quest_id) + '">{{ ui.t.set }}</button>' +
+      ' <button class="btn btn-secondary btn-small" data-te-op="delete" data-te-section="quest" data-te-id="' +
+        esc(quest.quest_id) + '">{{ ui.t.delete }}</button></td></tr>').join('');
+  document.getElementById('te-collections').innerHTML = (d.collections || [])
+    .filter(item => teMatches(query, item.name, item.internal_name, item.item_id))
+    .map(item =>
+      '<tr><td>' + esc(teLabel(item.name, item.item_id, item.known, item.deprecated)) +
+      '</td><td>' + esc(item.count ?? '') + '</td><td colspan="2">' +
+      teCountButtons('collection', '', item.item_id) + '</td></tr>').join('');
+}
+async function teLoad(){
+  const url = teMode() === 'admin'
+    ? '/dashboard/api/savefiles/town-editor?mayhemId=' + encodeURIComponent(teMayhemId)
+    : '/userdash/api/town-editor';
+  const r = await api(url);
+  if (!r.ok) {
+    document.getElementById('te-msg').textContent = (r.data && r.data.error) || r.text;
+    return;
+  }
+  teRender(r.data);
+}
+async function teOpen(mayhemId){
+  teMayhemId = mayhemId;
+  const panel = document.getElementById('town-editor');
+  if (panel) {
+    panel.hidden = false;
+    const label = document.getElementById('te-player');
+    if (label) label.textContent = mayhemId;
+  }
+  await teLoad();
+  if (panel) panel.scrollIntoView({behavior: 'smooth'});
+}
+async function tePost(body){
+  if (!confirm(TE_TEXT.confirm)) return;
+  const url = teMode() === 'admin'
+    ? '/dashboard/api/savefiles/town-editor/update'
+    : '/userdash/api/town-editor/update';
+  const payload = teMode() === 'admin'
+    ? Object.assign({mayhemId: teMayhemId}, body) : body;
+  let r = await api(url, {method: 'POST', body: JSON.stringify(payload)});
+  if (!r.ok && r.data && r.data.needs_confirmation && r.data.unknown_id) {
+    if (!confirm(TE_TEXT.unknownId + ' (' + r.data.id + ')')) {
+      document.getElementById('te-msg').textContent = r.data.error;
+      return;
+    }
+    r = await api(url, {method: 'POST',
+      body: JSON.stringify(Object.assign({}, payload, {confirmUnknown: true}))});
+  }
+  if (r.ok) {
+    const warnings = (r.data.change && r.data.change.warnings) || [];
+    document.getElementById('te-msg').textContent = TE_TEXT.done +
+      (warnings.length ? ' ' + TE_TEXT.warnings + warnings.join(', ') : '');
+    teRender(r.data);
+  } else {
+    document.getElementById('te-msg').textContent = (r.data && r.data.error) || r.text;
+  }
+}
+document.getElementById('te-search').addEventListener('input', () => {
+  if (teData) teRender(teData);
+});
+document.querySelectorAll('#te-new-inv-kind option').forEach(option => {
+  option.textContent = option.value === 'building' ? TE_TEXT.building : TE_TEXT.character;
+});
+document.addEventListener('click', event => {
+  const add = event.target.closest('[data-te-add]');
+  if (add) {
+    const section = add.dataset.teAdd;
+    if (section === 'inventory') {
+      tePost({section, operation: 'add',
+        kind: document.getElementById('te-new-inv-kind').value,
+        id: Number(document.getElementById('te-new-inv-id').value),
+        amount: Number(document.getElementById('te-new-inv-amount').value)});
+    } else if (section === 'quest') {
+      tePost({section, operation: 'add',
+        id: Number(document.getElementById('te-new-quest-id').value),
+        state: Number(document.getElementById('te-new-quest-state').value),
+        timesCompleted: Number(document.getElementById('te-new-quest-times').value)});
+    } else {
+      tePost({section, operation: 'add',
+        id: Number(document.getElementById('te-new-coll-id').value),
+        amount: Number(document.getElementById('te-new-coll-amount').value)});
+    }
+    return;
+  }
+  const button = event.target.closest('[data-te-op]');
+  if (!button) return;
+  const section = button.dataset.teSection;
+  const operation = button.dataset.teOp;
+  const id = Number(button.dataset.teId);
+  if (section === 'quest') {
+    if (operation === 'delete') {
+      tePost({section, operation, id});
+    } else {
+      tePost({section, operation, id,
+        state: Number(document.getElementById('te-quest-state-' + id).value),
+        scriptState: Number(document.getElementById('te-quest-script-' + id).value),
+        timesCompleted: Number(document.getElementById('te-quest-times-' + id).value)});
+    }
+    return;
+  }
+  const kind = button.dataset.teKind || undefined;
+  const amountInput = document.getElementById(
+    'te-amt-' + section + '-' + (kind || '') + '-' + id);
+  tePost({section, operation, kind, id,
+    amount: amountInput ? Number(amountInput.value) : 0});
+});
+</script>

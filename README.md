@@ -178,7 +178,8 @@ Adresa: `/dashboard`. Hlavní sekce:
 - **Přehled** – stav, průvodce prvním spuštěním a aktualizace.
 - **Event** – herní čas, historické předvolby a plánování eventů.
 - **Uživatelé a Hráči** – účty, role, bany, whitelist a přihlášení.
-- **Uložená města** – analyzátor města, editor měn, reset timerů.
+- **Uložená města** – analyzátor města, editor měn, editor
+  inventáře a questů, reset timerů.
 - **Town viewer** – prohlížení měst hráčů.
 - **Databáze** – přehled tabulek, řádky a SQL konzole jen pro admina.
 - **Herní data** – prohlížeč budov, postav, jobů, questů a měn
@@ -193,7 +194,8 @@ Obrázky a orientace: [průvodce dashboardy](docs/dashboard-guide.md).
 ### User dashboard
 
 Adresa: `/userdash`. Hráč tam spravuje účet a avatar, importuje a
-exportuje město, upravuje vlastní měny, prohlíží vlastní město i města
+exportuje město, upravuje vlastní měny, inventář, questy a kolekce,
+prohlíží vlastní město i města
 přijatých přátel, vidí žebříček, přátele a prohlížeč herních dat.
 
 ### Veřejný režim (volitelný)
@@ -214,6 +216,10 @@ jdou do audit logu. Detail: [docs/public-mode.md](docs/public-mode.md).
   a existující `users.db` jde použít dál.
 - Editor měn v admin i user dashboardu: donuty, peníze a speciální
   měny se skutečnými názvy z DLC dat.
+- Editor inventáře a questů v obou dashboardech: budovy a postavy
+  v inventáři, questy a kolekce s názvy z DLC dat, varováním
+  u neznámých ID, zálohou města před každou úpravou a audit logem.
+  Hráč upravuje jen vlastní město.
 - Analyzátor města a bezpečné ukládání: validace, atomický zápis,
   záloha před úpravou a zdravotní kontroly.
 - Town viewer se sprity přímo z DLC, městy přátel a pojistkami pro

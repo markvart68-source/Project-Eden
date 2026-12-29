@@ -698,4 +698,52 @@ async fn moderator_can_use_currency_editor_like_set_donuts() {
         .expect("audit záznam editoru měn");
     assert_eq!(entry.role, "moderator");
     assert_eq!(entry.actor, MOD_EMAIL);
+
+    // Editor inventáře/questů má stejná práva jako editor
+    // měn: moderátor smí číst i upravovat, audit nese roli.
+    use prost::Message;
+    let land_path = fx.state.config.data_directory.join("111").join("111.land");
+    std::fs::create_dir_all(land_path.parent().unwrap()).unwrap();
+    let town = crate::proto::data::LandMessage {
+        id: Some("111".to_owned()),
+        inventory_item_data: vec![crate::proto::data::land_message::InventoryItemData {
+            header: Some(crate::proto::data::land_message::EntityHeader { id: Some(50) }),
+            item_type: Some(crate::town_editor::ITEM_TYPE_BUILDING),
+            item_id: Some(1),
+            count: Some(2),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+    .encode_to_vec();
+    std::fs::write(&land_path, town).unwrap();
+    fx.state.town_cache.invalidate("111");
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/savefiles/town-editor?mayhemId=111",
+        &mod_auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["inventory"][0]["count"], 2);
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/savefiles/town-editor/update",
+        &mod_auth,
+        json!({"mayhemId": "111", "section": "inventory", "kind": "building",
+               "id": 1, "operation": "add", "amount": 1}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["inventory"][0]["count"], 3);
+    let entries = fx.state.db.list_audit_log(10).unwrap();
+    let entry = entries
+        .iter()
+        .find(|e| e.action == "town_editor_update")
+        .expect("audit záznam editoru města");
+    assert_eq!(entry.role, "moderator");
+    assert_eq!(entry.actor, MOD_EMAIL);
 }
