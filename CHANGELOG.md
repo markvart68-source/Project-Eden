@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+### Fixed
+
+- DLC download completeness and resume: packages and the index
+  now support `Range` requests (`206` with `Content-Range` and
+  `Accept-Ranges: bytes`, `416` for unsatisfiable ranges), so an
+  interrupted download can resume instead of restarting or
+  appending a full response to a partial file. `If-Range` (ETag
+  or date) guards the resume: if the package changed meanwhile,
+  the whole new version is sent instead of splicing old and new
+  bytes. `304` is returned only for a matching `ETag`
+  (`If-Modified-Since` alone no longer yields `304`, since its
+  one-second resolution could leave the client with a stale
+  package replaced within the same second), and the strong ETag
+  now also covers inode/ctime on Unix, so replacing a package
+  with the same size and preserved mtime still invalidates it.
+  DLC responses are never gzipped, keeping `Content-Length`,
+  ranges and the ETag exact, and the file stream is capped at
+  the declared length. A cached package whose size disagrees
+  with `DLCIndex-Main.xml` is never served (the upstream is
+  tried, otherwise `502` instead of a partial package), and an
+  upstream download is cached (atomically, unique tmp + fsync +
+  rename) only when its length matches the declared
+  `Content-Length` and its size and CRC32 match the manifest;
+  truncated or altered packages are neither cached nor sent.
+  `dlc check` now also reports packages with neither size nor
+  CRC in the manifest as `unverified` instead of counting them
+  as OK.
+
 ### Added
 
 - DLC pipeline tool `dlc build`: assembles a new DLC folder
@@ -27,8 +55,7 @@
   files are now served with `ETag`, `Last-Modified` and
   `Cache-Control` (packages one day, index files five minutes,
   both `must-revalidate`), and conditional requests
-  (`If-None-Match` / `If-Modified-Since`) return `304` instead
-  of resending the file. When the client asks for a versioned
+  (`If-None-Match`) return `304` instead of resending the file. When the client asks for a versioned
   index that is missing on the server (for example
   `DLCIndex-v4-69-5-….zip`) but a main index
   (`DLCIndex-Main.xml` / `.zip`) exists, the main index is

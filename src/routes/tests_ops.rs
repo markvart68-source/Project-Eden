@@ -283,7 +283,7 @@ async fn dlc_cache_headers_and_conditional_requests() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, b"package-bytes");
     let etag = header_str(&headers, "etag").to_owned();
-    assert!(etag.starts_with("W/\""), "{etag}");
+    assert!(etag.starts_with("\""), "{etag}");
     let last_modified = header_str(&headers, "last-modified").to_owned();
     assert!(last_modified.ends_with(" GMT"), "{last_modified}");
     assert_eq!(
@@ -295,7 +295,7 @@ async fn dlc_cache_headers_and_conditional_requests() {
     // If-None-Match (i slabý/seznam/hvězdička) -> 304 bez těla.
     for value in [
         etag.clone(),
-        etag.trim_start_matches("W/").to_owned(),
+        format!("W/{etag}"),
         format!("\"other\", {etag}"),
         "*".to_owned(),
     ] {
@@ -307,15 +307,16 @@ async fn dlc_cache_headers_and_conditional_requests() {
         assert_eq!(header_str(&headers, "last-modified"), last_modified);
     }
 
-    // If-Modified-Since na čas změny -> 304, staré datum -> 200.
+    // If-Modified-Since samo 304 nedává (sekundové rozlišení
+    // by nechalo starou verzi): plná odpověď.
     let (status, _, body) = call_full(
         &fx.app,
         "/dlc/Package-1.zip",
         &[("if-modified-since", &last_modified)],
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_MODIFIED);
-    assert!(body.is_empty());
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"package-bytes");
     let (status, _, body) = call_full(
         &fx.app,
         "/dlc/Package-1.zip",
@@ -440,4 +441,231 @@ async fn dlc_index_fallback_serves_main_zip_and_extracts_xml() {
     let fx = fixture(String::new());
     let (status, _, _) = call_full(&fx.app, "/dlc/DLCIndex-v4-69-5-abc123.zip", &[]).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn dlc_range_resume_etag_change_and_completeness() {
+    use sha2::Digest;
+    let fx = fixture(String::new());
+    let package: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(fx.dlc_dir.join("Package-1.zip"), &package).unwrap();
+
+    // Celé stažení: délka, hash, Accept-Ranges, žádný gzip.
+    let (status, headers, body) = call_full(
+        &fx.app,
+        "/dlc/Package-1.zip",
+        &[("accept-encoding", "gzip")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(header_str(&headers, "content-length"), "100000");
+    assert_eq!(header_str(&headers, "accept-ranges"), "bytes");
+    assert!(headers.get("content-encoding").is_none());
+    assert_eq!(
+        format!("{:x}", sha2::Sha256::digest(&body)),
+        format!("{:x}", sha2::Sha256::digest(&package))
+    );
+    let etag = header_str(&headers, "etag").to_owned();
+    let last_modified = header_str(&headers, "last-modified").to_owned();
+
+    // Přerušené stažení po 40 000 B a obnovení přes Range:
+    // slepenec musí dát přesně celý balíček.
+    let mut downloaded = body[..40_000].to_vec();
+    let (status, headers, rest) = call_full(
+        &fx.app,
+        "/dlc/Package-1.zip",
+        &[("range", "bytes=40000-"), ("if-range", &etag)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        header_str(&headers, "content-range"),
+        "bytes 40000-99999/100000"
+    );
+    assert_eq!(header_str(&headers, "content-length"), "60000");
+    assert_eq!(header_str(&headers, "accept-ranges"), "bytes");
+    downloaded.extend_from_slice(&rest);
+    assert_eq!(downloaded, package);
+
+    // Uzavřený rozsah, suffix a If-Range s datem.
+    let (status, headers, part) =
+        call_full(&fx.app, "/dlc/Package-1.zip", &[("range", "bytes=10-19")]).await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(header_str(&headers, "content-range"), "bytes 10-19/100000");
+    assert_eq!(part, package[10..20]);
+    let (status, _, tail) =
+        call_full(&fx.app, "/dlc/Package-1.zip", &[("range", "bytes=-5")]).await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(tail, package[99_995..]);
+    let (status, _, _) = call_full(
+        &fx.app,
+        "/dlc/Package-1.zip",
+        &[("range", "bytes=10-19"), ("if-range", &last_modified)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+
+    // If-Range s cizím ETagem / datem: celá nová verze, ne část.
+    for if_range in ["\"other\"", "Sun, 06 Nov 1994 08:49:37 GMT"] {
+        let (status, _, body) = call_full(
+            &fx.app,
+            "/dlc/Package-1.zip",
+            &[("range", "bytes=40000-"), ("if-range", if_range)],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{if_range}");
+        assert_eq!(body, package);
+    }
+
+    // Nesplnitelný rozsah -> 416 s Content-Range */délka.
+    let (status, headers, body) =
+        call_full(&fx.app, "/dlc/Package-1.zip", &[("range", "bytes=100000-")]).await;
+    assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(header_str(&headers, "content-range"), "bytes */100000");
+    assert!(body.is_empty());
+
+    // 304 jen při shodném ETagu; neshoda -> plná odpověď.
+    let (status, _, body) =
+        call_full(&fx.app, "/dlc/Package-1.zip", &[("if-none-match", &etag)]).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert!(body.is_empty());
+    let (status, _, body) = call_full(
+        &fx.app,
+        "/dlc/Package-1.zip",
+        &[("if-none-match", "\"other\"")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, package);
+
+    // Změna balíčku (jiný obsah, stejná velikost) zneplatní
+    // ETag: starý ETag už 304 nedá a If-Range se starým
+    // ETagem vrátí celou novou verzi.
+    let changed: Vec<u8> = package.iter().map(|b| b ^ 0xFF).collect();
+    std::fs::write(fx.dlc_dir.join("Package-1.zip"), &changed).unwrap();
+    let (status, headers, body) =
+        call_full(&fx.app, "/dlc/Package-1.zip", &[("if-none-match", &etag)]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, changed);
+    assert_ne!(header_str(&headers, "etag"), etag);
+    let (status, _, body) = call_full(
+        &fx.app,
+        "/dlc/Package-1.zip",
+        &[("range", "bytes=40000-"), ("if-range", &etag)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, changed);
+}
+
+#[tokio::test]
+async fn dlc_incomplete_cache_and_upstream_never_served() {
+    // Manifest říká 9 B, v cache je jen 5 B (zkrácené stažení):
+    // bez upstreamu chyba místo části balíčku.
+    let fx = fixture(String::new());
+    let crc = crate::dlc_check::crc32_bytes(b"123456789");
+    std::fs::write(
+        fx.dlc_dir.join("DLCIndex-Main.xml"),
+        format!(
+            "<DlcIndex><Package><FileSize val=\"9\" />\
+             <IndexFileCRC val=\"{crc}\" />\
+             <FileName val=\"Main:Package-1.zip\" /></Package></DlcIndex>"
+        ),
+    )
+    .unwrap();
+    std::fs::write(fx.dlc_dir.join("Package-1.zip"), b"12345").unwrap();
+    let (status, _, body) = call_full(&fx.app, "/dlc/Package-1.zip", &[]).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_ne!(body, b"12345");
+
+    // Úplný balíček podle manifestu se servíruje normálně,
+    // index se negzipuje a délka sedí.
+    std::fs::write(fx.dlc_dir.join("Package-1.zip"), b"123456789").unwrap();
+    let (status, _, body) = call_full(&fx.app, "/dlc/Package-1.zip", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"123456789");
+    let (status, headers, body) = call_full(
+        &fx.app,
+        "/dlc/DLCIndex-Main.xml",
+        &[("accept-encoding", "gzip")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers.get("content-encoding").is_none());
+    assert_eq!(
+        header_str(&headers, "content-length"),
+        body.len().to_string()
+    );
+}
+
+/// Upstream, který deklaruje delší tělo, než pošle (zkrácení),
+/// případně pošle balíček nesedící s manifestem.
+fn spawn_truncated_upstream(body: &'static [u8], declared: usize) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut buffer = [0u8; 4096];
+            let _ = stream.read(&mut buffer);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {declared}\r\n\
+                 content-type: application/zip\r\n\r\n"
+            );
+            stream.write_all(response.as_bytes()).ok();
+            stream.write_all(body).ok();
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn dlc_upstream_truncated_or_manifest_mismatch_not_cached() {
+    // Zkrácená odpověď upstreamu: 502 a nic v cache.
+    let fx = fixture(spawn_truncated_upstream(b"12345", 9));
+    let (status, _, _) = call_full(&fx.app, "/dlc/Package-1.zip", &[]).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(!fx.dlc_dir.join("Package-1.zip").exists());
+
+    // Délka sedí, ale obsah nesedí s CRC manifestu: 502, necacheuje se.
+    let fx = fixture(spawn_truncated_upstream(b"12345678X", 9));
+    let crc = crate::dlc_check::crc32_bytes(b"123456789");
+    std::fs::write(
+        fx.dlc_dir.join("DLCIndex-Main.xml"),
+        format!(
+            "<DlcIndex><Package><FileSize val=\"9\" />\
+             <IndexFileCRC val=\"{crc}\" />\
+             <FileName val=\"Main:Package-1.zip\" /></Package></DlcIndex>"
+        ),
+    )
+    .unwrap();
+    let (status, _, _) = call_full(&fx.app, "/dlc/Package-1.zip", &[]).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(!fx.dlc_dir.join("Package-1.zip").exists());
+
+    // Správný balíček z upstreamu projde a uloží se celý.
+    let fx = fixture(spawn_truncated_upstream(b"123456789", 9));
+    std::fs::write(
+        fx.dlc_dir.join("DLCIndex-Main.xml"),
+        format!(
+            "<DlcIndex><Package><FileSize val=\"9\" />\
+             <IndexFileCRC val=\"{crc}\" />\
+             <FileName val=\"Main:Package-1.zip\" /></Package></DlcIndex>"
+        ),
+    )
+    .unwrap();
+    let (status, headers, body) = call_full(&fx.app, "/dlc/Package-1.zip", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"123456789");
+    assert_eq!(header_str(&headers, "content-length"), "9");
+    assert_eq!(
+        std::fs::read(fx.dlc_dir.join("Package-1.zip")).unwrap(),
+        b"123456789"
+    );
+    // Obnovení i pro právě stažený / cacheovaný balíček.
+    let (status, headers, body) =
+        call_full(&fx.app, "/dlc/Package-1.zip", &[("range", "bytes=5-")]).await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(header_str(&headers, "content-range"), "bytes 5-8/9");
+    assert_eq!(body, b"6789");
 }

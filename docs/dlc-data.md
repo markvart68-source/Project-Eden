@@ -49,18 +49,43 @@ Soubory z `dlc/` server servíruje pod `/dlc/...` (případně
 pod `local_dlc_folder`) streamovaně s `Content-Length` a nově
 i s cache hlavičkami:
 
-- `ETag` (slabý, z velikosti a času změny souboru),
+- `ETag` (silný, z velikosti, času změny včetně nanosekund
+  a na Unixu i inode/ctime, takže i nahrazení balíčku se
+  stejnou velikostí a zachovaným mtime ho zneplatní),
   `Last-Modified` a `Cache-Control: public, …, must-revalidate`
   — balíčky `max-age=86400` (den), indexové soubory
   `DLCIndex-*` jen `max-age=300` (5 minut), protože index
   určuje, co klient stáhne.
-- Podmíněné požadavky `If-None-Match` a `If-Modified-Since`
-  vrací `304` bez těla, takže klient ani proxy balíčky
-  nestahují znovu, dokud se nezmění. `If-None-Match` má
-  přednost před `If-Modified-Since`.
-- Totéž platí pro soubory právě stažené z `dlc_upstream_url`
-  do cache; další požadavek už trefí lokální soubor a jeho
-  ETag.
+- `304` bez těla vrací jen shodný `If-None-Match`.
+  `If-Modified-Since` samo o sobě `304` nedává: má sekundové
+  rozlišení, takže balíček nahrazený ve stejné sekundě by
+  klientovi nechal starou verzi; bez ETagu odejde plná
+  odpověď. DLC odpovědi se nikdy negzipují, aby seděly
+  délky, rozsahy i ETag.
+- Přerušené stahování lze obnovit: `Range: bytes=…` vrací
+  `206` s `Content-Range`, `Accept-Ranges: bytes` a přesnou
+  délkou zbytku; `If-Range` (ETag nebo datum) hlídá, že se
+  soubor mezitím nezměnil — při neshodě odejde celá nová
+  verze (`200`), ne slepenec staré a nové. Nesplnitelný
+  rozsah vrací `416`. Stream se omezuje na deklarovanou
+  délku, takže změna souboru během odesílání nevytvoří
+  odpověď delší než `Content-Length` a zkrácení přeruší
+  spojení místo tiše neúplného balíčku.
+- Úplnost proti indexu: lokální balíček, jehož velikost
+  nesedí s manifestem `DLCIndex-Main.xml`, se z cache
+  neservíruje (zkusí se upstream, jinak `502` místo části
+  DLC). Stažení z `dlc_upstream_url` se do cache uloží
+  (atomicky, unikátní tmp + fsync + rename), jen když délka
+  sedí s deklarovaným `Content-Length` upstreamu a velikost
+  i CRC32 s manifestem, je-li v něm balíček uvedený;
+  zkrácený nebo změněný balíček se necacheuje ani nepošle.
+  Totéž platí pro cache hlavičky právě stažených souborů;
+  další požadavek už trefí lokální soubor a jeho ETag.
+- Kontrola `dlc check` navíc hlásí balíčky bez velikosti
+  i CRC v manifestu jako neověřitelné (`unverified`) a
+  nepočítá je jako OK; zkrácený balíček se projeví jako
+  neshoda velikosti i CRC, změněný stejné velikosti jako
+  neshoda CRC.
 
 Když klient žádá index pro svou verzi (například
 `DLCIndex-v4-69-5-….zip`), který na serveru chybí, ale hlavní

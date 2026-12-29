@@ -41,6 +41,9 @@ pub struct DlcCheckReport {
     pub invalid_manifest_entries: Vec<String>,
     pub extra_files: Vec<String>,
     pub extra_files_total: usize,
+    /// Balíčky bez velikosti i CRC v manifestu: úplnost
+    /// nelze ověřit, takže se nepočítají jako OK.
+    pub unverified: Vec<String>,
     pub scanned_files: usize,
     /// True, když manifest existuje a nejsou žádné nálezy
     /// (soubory navíc samy o sobě chybu nedělají).
@@ -97,6 +100,22 @@ pub(crate) fn safe_basename(file_name: &str) -> Option<String> {
     }
 }
 
+fn crc32_update(mut crc: u32, bytes: &[u8]) -> u32 {
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    crc
+}
+
+/// CRC32 (IEEE) bajtů v paměti (ověření staženého balíčku).
+pub fn crc32_bytes(bytes: &[u8]) -> u32 {
+    !crc32_update(0xFFFF_FFFF, bytes)
+}
+
 /// CRC32 (IEEE) souboru, čtené po částech.
 pub fn crc32_file(path: &Path) -> std::io::Result<u32> {
     let mut file = std::fs::File::open(path)?;
@@ -107,13 +126,7 @@ pub fn crc32_file(path: &Path) -> std::io::Result<u32> {
         if read == 0 {
             break;
         }
-        for byte in &buffer[..read] {
-            crc ^= u32::from(*byte);
-            for _ in 0..8 {
-                let mask = (crc & 1).wrapping_neg();
-                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-            }
-        }
+        crc = crc32_update(crc, &buffer[..read]);
     }
     Ok(!crc)
 }
@@ -171,6 +184,7 @@ pub fn check_dlc_directory(directory: &Path) -> DlcCheckReport {
         invalid_manifest_entries: Vec::new(),
         extra_files: Vec::new(),
         extra_files_total: 0,
+        unverified: Vec::new(),
         scanned_files: scanned.len(),
         ok: false,
     };
@@ -195,6 +209,12 @@ pub fn check_dlc_directory(directory: &Path) -> DlcCheckReport {
             continue;
         };
         let mut file_ok = true;
+        if package.size.is_none() && package.crc32.is_none() {
+            file_ok = false;
+            if report.unverified.len() < MAX_REPORT_ITEMS {
+                report.unverified.push(base.clone());
+            }
+        }
         if let Some(size) = package.size
             && metadata.len() != size
         {
@@ -244,7 +264,8 @@ pub fn check_dlc_directory(directory: &Path) -> DlcCheckReport {
         && report.missing.is_empty()
         && report.size_mismatch.is_empty()
         && report.crc_mismatch.is_empty()
-        && report.invalid_manifest_entries.is_empty();
+        && report.invalid_manifest_entries.is_empty()
+        && report.unverified.is_empty();
     report
 }
 
@@ -307,6 +328,30 @@ mod tests {
         assert_eq!(report.crc_mismatch.len(), 1);
         assert_eq!(report.invalid_manifest_entries.len(), 1);
         assert_eq!(report.extra_files, vec!["extra.txt"]);
+        assert!(!report.ok);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn truncated_changed_and_unverified_packages_reported() {
+        let dir = std::env::temp_dir().join(format!("eden-dlc-trunc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Zkrácený balíček (jen část stažená) a změněný balíček
+        // stejné velikosti; třetí bez velikosti/CRC v manifestu.
+        std::fs::write(dir.join("trunc.zip"), b"12345").unwrap();
+        std::fs::write(dir.join("changed.zip"), b"XYZ").unwrap();
+        std::fs::write(dir.join("plain.zip"), b"data").unwrap();
+        let mut text = manifest(&[("trunc.zip", b"123456789"), ("changed.zip", b"abc")]);
+        text = text.replace(
+            "</DlcIndex>",
+            "<Package><FileName val=\"Main:plain.zip\" /></Package></DlcIndex>",
+        );
+        std::fs::write(dir.join(MANIFEST_NAME), text).unwrap();
+        let report = check_dlc_directory(&dir);
+        assert_eq!(report.ok_files, 0);
+        assert_eq!(report.size_mismatch, vec!["trunc.zip: 5 != 9"]);
+        assert_eq!(report.crc_mismatch.len(), 2);
+        assert_eq!(report.unverified, vec!["plain.zip"]);
         assert!(!report.ok);
         std::fs::remove_dir_all(&dir).ok();
     }

@@ -8,12 +8,32 @@
 //! proti path traversal.
 //!
 //! Odpovědi nesou cache validátory (`ETag`, `Last-Modified`,
-//! `Cache-Control`) a podmíněné požadavky
-//! (`If-None-Match` / `If-Modified-Since`) vrací `304`, aby
-//! klient ani proxy nemuseli balíčky stahovat znovu. ETag je
-//! záměrně slabý (`W/"velikost-mtime"`): vzniká z metadat bez
-//! čtení celého balíčku a stejný soubor může odejít i gzipovaný
-//! (XML/JSON/TXT), takže silný validátor by nebyl pravdivý.
+//! `Cache-Control`) a `304` vrací jen shodný `If-None-Match`,
+//! aby klient ani proxy nemuseli balíčky stahovat znovu, ale
+//! zároveň nikdy nedostali starou verzi: `If-Modified-Since`
+//! samo o sobě `304` nedává (změna ve stejné sekundě by se
+//! nepoznala). ETag je silný, z velikosti, mtime (včetně
+//! nanosekund) a na Unixu i inode/ctime, takže i nahrazení
+//! souboru se zachovaným mtime ho zneplatní. DLC odpovědi se
+//! nikdy negzipují (komprese by rozbila délky a rozsahy),
+//! takže reprezentace jsou přesné bajty souboru.
+//!
+//! Přerušené stahování lze obnovit: `Range` vrací `206`
+//! s `Content-Range` a `Accept-Ranges: bytes`, `If-Range`
+//! (ETag nebo datum) hlídá, že se mezitím soubor nezměnil —
+//! při neshodě odejde celá nová verze (`200`), ne slepenec
+//! staré a nové. Nesplnitelný rozsah vrací `416`. Stream se
+//! omezuje na deklarovanou délku, takže ani změna souboru
+//! během odesílání nevytvoří odpověď delší než
+//! `Content-Length`; zkrácení se projeví jako přerušené
+//! spojení, ne jako tiše neúplný balíček.
+//!
+//! Úplnost proti indexu: lokální balíček, jehož velikost
+//! nesedí s manifestem `DLCIndex-Main.xml`, se z cache
+//! neservíruje (zkusí se upstream, jinak chyba místo části
+//! DLC) a stažení z upstreamu se do cache uloží, jen když
+//! délka sedí s `Content-Length` upstreamu a velikost i CRC32
+//! s manifestem, je-li v něm balíček uvedený.
 //!
 //! Když klient žádá index pro svou verzi
 //! (`DLCIndex-v4-69-5-….zip`), který na serveru chybí, ale
@@ -170,15 +190,30 @@ impl Validators {
         } else {
             format!("-{suffix}")
         };
+        // Inode + ctime (Unix) zneplatní ETag i při nahrazení
+        // souboru se stejnou velikostí a zachovaným mtime
+        // (obnova ze zálohy, rename nového balíčku).
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            format!(
+                "-{}-{}-{}",
+                metadata.ino(),
+                metadata.ctime(),
+                metadata.ctime_nsec()
+            )
+        };
+        #[cfg(not(unix))]
+        let identity = String::new();
         match metadata.modified().ok().and_then(modified_parts) {
             Some((secs, nanos)) => Self {
-                etag: format!("W/\"{}-{secs}-{nanos}{suffix}\"", metadata.len()),
+                etag: format!("\"{}-{secs}-{nanos}{identity}{suffix}\"", metadata.len()),
                 last_modified: Some(format_http_date(secs)),
                 modified_secs: Some(secs),
                 cache_control,
             },
             None => Self {
-                etag: format!("W/\"{}{suffix}\"", metadata.len()),
+                etag: format!("\"{}{identity}{suffix}\"", metadata.len()),
                 last_modified: None,
                 modified_secs: None,
                 cache_control,
@@ -200,7 +235,7 @@ impl Validators {
             .map(|duration| duration.as_secs() as i64)
             .ok();
         Self {
-            etag: format!("W/\"{hash}\""),
+            etag: format!("\"{hash}\""),
             last_modified: now.map(format_http_date),
             modified_secs: now,
             cache_control,
@@ -259,31 +294,157 @@ fn etag_matches(if_none_match: &str, etag: &str) -> bool {
     })
 }
 
-/// Má podmíněný požadavek vrátit `304`? `If-None-Match` má
-/// přednost před `If-Modified-Since`; neplatné datum se
-/// ignoruje (pošle se plná odpověď).
+/// Má podmíněný požadavek vrátit `304`? Jen při shodném
+/// `If-None-Match`. `If-Modified-Since` se záměrně neuznává:
+/// má sekundové rozlišení, takže balíček nahrazený ve stejné
+/// sekundě (nebo se zachovaným mtime) by klientovi nechal
+/// starou verzi. Bez ETagu odejde plná odpověď.
 fn is_not_modified(headers: &HeaderMap, validators: &Validators) -> bool {
-    let mut saw_if_none_match = false;
-    for value in headers.get_all(header::IF_NONE_MATCH) {
-        saw_if_none_match = true;
-        if value
+    headers.get_all(header::IF_NONE_MATCH).iter().any(|value| {
+        value
             .to_str()
             .is_ok_and(|text| etag_matches(text, &validators.etag))
-        {
-            return true;
-        }
-    }
-    if saw_if_none_match {
-        return false;
-    }
-    let Some(modified_secs) = validators.modified_secs else {
-        return false;
+    })
+}
+
+/// Rozsah bajtů z `Range: bytes=…` (jeden rozsah; vícenásobný
+/// nebo neplatný se ignoruje a odejde celá odpověď).
+#[derive(Debug, PartialEq, Eq)]
+enum RangeRequest {
+    /// Ignorovat (chybí / neplatný / vícenásobný / jiná jednotka).
+    Ignore,
+    /// Platný, ale mimo soubor -> `416`.
+    Unsatisfiable,
+    /// `[start, end]` včetně, oříznutý na velikost souboru.
+    Satisfiable(u64, u64),
+}
+
+fn parse_range(headers: &HeaderMap, len: u64) -> RangeRequest {
+    let Some(value) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) else {
+        return RangeRequest::Ignore;
     };
-    headers
-        .get(header::IF_MODIFIED_SINCE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(parse_http_date)
-        .is_some_and(|since| since >= modified_secs)
+    let Some(spec) = value.trim().strip_prefix("bytes=") else {
+        return RangeRequest::Ignore;
+    };
+    if spec.contains(',') {
+        return RangeRequest::Ignore;
+    }
+    let Some((start, end)) = spec.trim().split_once('-') else {
+        return RangeRequest::Ignore;
+    };
+    let (start, end) = (start.trim(), end.trim());
+    if start.is_empty() {
+        // Suffix: posledních N bajtů.
+        let Ok(suffix) = end.parse::<u64>() else {
+            return RangeRequest::Ignore;
+        };
+        if suffix == 0 || len == 0 {
+            return RangeRequest::Unsatisfiable;
+        }
+        return RangeRequest::Satisfiable(len.saturating_sub(suffix), len - 1);
+    }
+    let Ok(start) = start.parse::<u64>() else {
+        return RangeRequest::Ignore;
+    };
+    if start >= len {
+        return RangeRequest::Unsatisfiable;
+    }
+    if end.is_empty() {
+        return RangeRequest::Satisfiable(start, len - 1);
+    }
+    let Ok(end) = end.parse::<u64>() else {
+        return RangeRequest::Ignore;
+    };
+    if end < start {
+        return RangeRequest::Ignore;
+    }
+    RangeRequest::Satisfiable(start, end.min(len - 1))
+}
+
+/// `If-Range`: rozsah platí, jen když se soubor od částečného
+/// stažení nezměnil. ETag se porovnává silně (přesně, bez
+/// `W/`), datum musí přesně sedět s `Last-Modified`.
+fn if_range_matches(headers: &HeaderMap, validators: &Validators) -> bool {
+    let Some(value) = headers.get(header::IF_RANGE).and_then(|v| v.to_str().ok()) else {
+        return true;
+    };
+    let value = value.trim();
+    if value.starts_with('"') || value.starts_with("W/") {
+        return value == validators.etag;
+    }
+    match (parse_http_date(value), validators.modified_secs) {
+        (Some(date), Some(modified)) => date == modified,
+        _ => false,
+    }
+}
+
+/// Rozhodne rozsah pro odpověď o délce `len` včetně `If-Range`.
+fn effective_range(headers: &HeaderMap, validators: &Validators, len: u64) -> RangeRequest {
+    if !if_range_matches(headers, validators) {
+        return RangeRequest::Ignore;
+    }
+    parse_range(headers, len)
+}
+
+fn range_not_satisfiable(len: u64, validators: &Validators) -> Response {
+    metrics::counter!("dlc_requests_total", "result" => "range_not_satisfiable").increment(1);
+    let mut response = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+    let headers = response.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(&format!("bytes */{len}")) {
+        headers.insert(header::CONTENT_RANGE, value);
+    }
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+    validators.apply(&mut response);
+    response
+}
+
+fn apply_range_headers(
+    response: &mut Response,
+    range: &RangeRequest,
+    len: u64,
+    validators: &Validators,
+) {
+    let headers = response.headers_mut();
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    let length = match range {
+        RangeRequest::Satisfiable(start, end) => {
+            if let Ok(value) = HeaderValue::from_str(&format!("bytes {start}-{end}/{len}")) {
+                headers.insert(header::CONTENT_RANGE, value);
+            }
+            end - start + 1
+        }
+        _ => len,
+    };
+    if let Ok(value) = HeaderValue::from_str(&length.to_string()) {
+        headers.insert(header::CONTENT_LENGTH, value);
+    }
+    validators.apply(response);
+}
+
+/// Odpověď z bajtů v paměti (upstream / generovaný index)
+/// s podporou rozsahu pro obnovení stahování.
+fn bytes_response(
+    bytes: Bytes,
+    content_type_value: &'static str,
+    headers: &HeaderMap,
+    validators: &Validators,
+) -> Response {
+    let len = bytes.len() as u64;
+    let range = effective_range(headers, validators, len);
+    if range == RangeRequest::Unsatisfiable {
+        return range_not_satisfiable(len, validators);
+    }
+    let (status, body) = match range {
+        RangeRequest::Satisfiable(start, end) => (
+            StatusCode::PARTIAL_CONTENT,
+            bytes.slice(start as usize..=end as usize),
+        ),
+        _ => (StatusCode::OK, bytes),
+    };
+    let mut response = (status, [(header::CONTENT_TYPE, content_type_value)], body).into_response();
+    apply_range_headers(&mut response, &range, len, validators);
+    response
 }
 
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -392,14 +553,15 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 }
 
 /// Obslouží lokální soubor streamovaně s cache hlavičkami,
-/// případně `304`. `None`, když soubor neexistuje / není soubor.
+/// případně `304` / `206` / `416`. `None`, když soubor
+/// neexistuje / není soubor.
 async fn serve_local_file(
     path: &Path,
     headers: &HeaderMap,
     cache_control: &'static str,
     index_fallback: bool,
 ) -> Option<Response> {
-    let file = tokio::fs::File::open(path).await.ok()?;
+    let mut file = tokio::fs::File::open(path).await.ok()?;
     let metadata = file.metadata().await.ok()?;
     if !metadata.is_file() {
         return None;
@@ -408,32 +570,55 @@ async fn serve_local_file(
     if is_not_modified(headers, &validators) {
         return Some(validators.not_modified_response());
     }
+    let len = metadata.len();
+    let range = effective_range(headers, &validators, len);
+    if range == RangeRequest::Unsatisfiable {
+        return Some(range_not_satisfiable(len, &validators));
+    }
+    let (start, length) = match range {
+        RangeRequest::Satisfiable(start, end) => (start, end - start + 1),
+        _ => (0, len),
+    };
+    if start > 0 {
+        use tokio::io::AsyncSeekExt;
+        file.seek(std::io::SeekFrom::Start(start)).await.ok()?;
+    }
     metrics::counter!(
         "dlc_requests_total",
-        "result" => if index_fallback { "index_fallback" } else { "cache_hit" }
+        "result" => if index_fallback {
+            "index_fallback"
+        } else if start > 0 || length < len {
+            "range"
+        } else {
+            "cache_hit"
+        }
     )
     .increment(1);
     // Streamovat po blocích, nečíst celý balíček do paměti;
-    // Content-Length umožní klientovi průběh stahování.
+    // Content-Length umožní klientovi průběh stahování a
+    // strop délky brání přebytku při změně souboru za běhu.
     let stream = FileStream {
         file,
         buf: vec![0u8; 64 * 1024],
+        remaining: length,
     };
-    let mut response = Body::from_stream(stream).into_response();
+    let status = if matches!(range, RangeRequest::Satisfiable(..)) {
+        StatusCode::PARTIAL_CONTENT
+    } else {
+        StatusCode::OK
+    };
+    let mut response = (status, Body::from_stream(stream)).into_response();
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static(content_type(path)),
     );
-    if let Ok(value) = HeaderValue::from_str(&metadata.len().to_string()) {
-        response.headers_mut().insert(header::CONTENT_LENGTH, value);
-    }
     if index_fallback {
         response.headers_mut().insert(
             axum::http::HeaderName::from_static(FALLBACK_HEADER),
             HeaderValue::from_static("main-index"),
         );
     }
-    validators.apply(&mut response);
+    apply_range_headers(&mut response, &range, len, &validators);
     Some(response)
 }
 
@@ -655,20 +840,11 @@ async fn serve_index_fallback(
         main_index = %main.display(),
         "chybějící DLC index obsloužen z hlavního indexu"
     );
-    let length = body.len();
-    let mut response = Body::from(body).into_response();
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static(content_type_value),
-    );
-    if let Ok(value) = HeaderValue::from_str(&length.to_string()) {
-        response.headers_mut().insert(header::CONTENT_LENGTH, value);
-    }
+    let mut response = bytes_response(Bytes::from(body), content_type_value, headers, &validators);
     response.headers_mut().insert(
         axum::http::HeaderName::from_static(FALLBACK_HEADER),
         HeaderValue::from_static("main-index"),
     );
-    validators.apply(&mut response);
     Some(response)
 }
 
@@ -684,7 +860,13 @@ async fn serve_dlc(
     let local_path = root.join(&relative);
     let cache_control = cache_control_for_name(file_name(&relative));
 
-    if let Some(response) = serve_local_file(&local_path, &headers, cache_control, false).await {
+    // Zkrácený/změněný balíček v cache (velikost nesedí
+    // s manifestem) se neservíruje: klient by dostal jen část
+    // DLC. Zkusí se upstream, jinak chyba místo části.
+    let cache_incomplete = local_package_incomplete(&root, &relative, &local_path);
+    if !cache_incomplete
+        && let Some(response) = serve_local_file(&local_path, &headers, cache_control, false).await
+    {
         return response;
     }
 
@@ -698,6 +880,9 @@ async fn serve_dlc(
         if let Some(response) = serve_index_fallback(&root, &relative, &local_path, &headers).await
         {
             return response;
+        }
+        if cache_incomplete {
+            return (StatusCode::BAD_GATEWAY, "DLC package incomplete").into_response();
         }
         return (StatusCode::NOT_FOUND, "Do'h! Error 404").into_response();
     }
@@ -715,18 +900,7 @@ async fn serve_dlc(
             if is_not_modified(&headers, &validators) {
                 return validators.not_modified_response();
             }
-            let length = bytes.len();
-            let mut response = (
-                StatusCode::OK,
-                [(header::CONTENT_TYPE, content_type(&local_path))],
-                bytes,
-            )
-                .into_response();
-            if let Ok(value) = HeaderValue::from_str(&length.to_string()) {
-                response.headers_mut().insert(header::CONTENT_LENGTH, value);
-            }
-            validators.apply(&mut response);
-            response
+            bytes_response(bytes, content_type(&local_path), &headers, &validators)
         }
         Err(error_response) => {
             if let Some(response) =
@@ -736,6 +910,88 @@ async fn serve_dlc(
             }
             error_response
         }
+    }
+}
+
+/// Kořen DLC odvozený z lokální cesty a relativní cesty.
+fn local_path_root(local_path: &Path, relative: &Path) -> PathBuf {
+    let mut root = local_path.to_path_buf();
+    for _ in relative.components() {
+        root.pop();
+    }
+    root
+}
+
+/// Cache naparsovaného manifestu (cesta, velikost, mtime),
+/// aby se index neparsoval při každém DLC požadavku.
+type ManifestCacheEntry = (
+    PathBuf,
+    u64,
+    Option<std::time::SystemTime>,
+    Vec<crate::dlc_check::ManifestPackage>,
+);
+static MANIFEST_CACHE: std::sync::Mutex<Option<ManifestCacheEntry>> = std::sync::Mutex::new(None);
+
+/// Balíček z manifestu v kořeni DLC pro top-level soubor.
+fn manifest_package(root: &Path, relative: &Path) -> Option<crate::dlc_check::ManifestPackage> {
+    if relative.parent().is_some_and(|p| !p.as_os_str().is_empty()) {
+        return None;
+    }
+    let name = file_name(relative);
+    let manifest_path = root.join(crate::dlc_check::MANIFEST_NAME);
+    let metadata = std::fs::metadata(&manifest_path).ok()?;
+    let modified = metadata.modified().ok();
+    let mut cache = MANIFEST_CACHE.lock().ok()?;
+    let fresh = cache.as_ref().is_some_and(|(path, len, mtime, _)| {
+        *path == manifest_path && *len == metadata.len() && *mtime == modified
+    });
+    if !fresh {
+        let text = std::fs::read_to_string(&manifest_path).ok()?;
+        *cache = Some((
+            manifest_path,
+            metadata.len(),
+            modified,
+            crate::dlc_check::parse_manifest(&text),
+        ));
+    }
+    cache
+        .as_ref()?
+        .3
+        .iter()
+        .find(|package| {
+            crate::dlc_check::safe_basename(&package.file_name).as_deref() == Some(name)
+        })
+        .cloned()
+}
+
+/// Sedí bajty s velikostí a CRC32 z manifestu (co manifest uvádí)?
+fn package_matches(package: &crate::dlc_check::ManifestPackage, bytes: &[u8]) -> bool {
+    package.size.is_none_or(|size| size == bytes.len() as u64)
+        && package
+            .crc32
+            .is_none_or(|crc| crc == crate::dlc_check::crc32_bytes(bytes))
+}
+
+/// Lokální balíček, jehož velikost nesedí s manifestem, je
+/// zkrácený nebo změněný a z cache se servírovat nesmí.
+fn local_package_incomplete(root: &Path, relative: &Path, local_path: &Path) -> bool {
+    let Some(package) = manifest_package(root, relative) else {
+        return false;
+    };
+    let Some(expected) = package.size else {
+        return false;
+    };
+    match std::fs::metadata(local_path) {
+        Ok(metadata) if metadata.is_file() && metadata.len() != expected => {
+            tracing::warn!(
+                path = %local_path.display(),
+                actual = metadata.len(),
+                expected,
+                "DLC balíček v cache nesedí s manifestem, neservíruje se"
+            );
+            true
+        }
+        _ => false,
     }
 }
 
@@ -766,10 +1022,8 @@ async fn fetch_upstream(
             return Err((StatusCode::BAD_GATEWAY, "DLC download failed").into_response());
         }
     };
-    if response
-        .content_length()
-        .is_some_and(|len| len > MAX_DLC_BYTES)
-    {
+    let declared_len = response.content_length();
+    if declared_len.is_some_and(|len| len > MAX_DLC_BYTES) {
         tracing::warn!(%url, "DLC soubor je příliš velký");
         return Err((StatusCode::BAD_GATEWAY, "DLC file too large").into_response());
     }
@@ -781,14 +1035,40 @@ async fn fetch_upstream(
             return Err((StatusCode::BAD_GATEWAY, "DLC download failed").into_response());
         }
     };
+    // Úplnost: zkrácená odpověď (jiná délka, než upstream
+    // deklaroval) ani balíček nesedící s manifestem (velikost
+    // / CRC32) se do cache neuloží a klientovi nepošle.
+    if declared_len.is_some_and(|len| len != bytes.len() as u64) {
+        tracing::warn!(%url, declared = ?declared_len, actual = bytes.len(),
+            "DLC upstream poslal zkrácenou odpověď");
+        return Err((StatusCode::BAD_GATEWAY, "DLC download incomplete").into_response());
+    }
+    if let Some(package) = manifest_package(&local_path_root(local_path, relative), relative)
+        && !package_matches(&package, &bytes)
+    {
+        tracing::warn!(%url, size = bytes.len(),
+            "stažený DLC balíček nesedí s manifestem (velikost/CRC)");
+        return Err((StatusCode::BAD_GATEWAY, "DLC download incomplete").into_response());
+    }
 
-    // Uložit do cache atomicky (tmp + rename).
+    // Uložit do cache atomicky (unikátní tmp + fsync + rename),
+    // aby souběžná stažení ani pád uprostřed zápisu nenechaly
+    // v cache část balíčku pod finálním názvem.
     if let Some(parent) = local_path.parent() {
         tokio::fs::create_dir_all(parent).await.ok();
     }
-    let tmp_path = local_path.with_extension("tmp-download");
-    if tokio::fs::write(&tmp_path, &bytes).await.is_ok() {
-        tokio::fs::rename(&tmp_path, local_path).await.ok();
+    let tmp_path = local_path.with_extension(format!("tmp-download-{}", uuid::Uuid::new_v4()));
+    let saved = async {
+        use tokio::io::AsyncWriteExt;
+        let mut tmp = tokio::fs::File::create(&tmp_path).await?;
+        tmp.write_all(&bytes).await?;
+        tmp.sync_all().await?;
+        drop(tmp);
+        tokio::fs::rename(&tmp_path, local_path).await
+    }
+    .await;
+    if saved.is_err() {
+        tokio::fs::remove_file(&tmp_path).await.ok();
     }
     metrics::counter!("dlc_requests_total", "result" => "downloaded").increment(1);
     tracing::info!(%url, size = bytes.len(), "DLC staženo do cache");
@@ -799,6 +1079,8 @@ async fn fetch_upstream(
 struct FileStream {
     file: tokio::fs::File,
     buf: Vec<u8>,
+    /// Kolik bajtů ještě smí odejít (deklarovaná délka).
+    remaining: u64,
 }
 
 impl futures_core::Stream for FileStream {
@@ -807,13 +1089,24 @@ impl futures_core::Stream for FileStream {
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         use tokio::io::AsyncRead;
         let this = &mut *self;
-        let mut read_buf = tokio::io::ReadBuf::new(&mut this.buf);
+        if this.remaining == 0 {
+            return Poll::Ready(None);
+        }
+        let cap = (this.remaining as usize).min(this.buf.len());
+        let mut read_buf = tokio::io::ReadBuf::new(&mut this.buf[..cap]);
         match Pin::new(&mut this.file).poll_read(cx, &mut read_buf) {
             Poll::Ready(Ok(())) => {
                 let filled = read_buf.filled();
                 if filled.is_empty() {
-                    Poll::Ready(None)
+                    // Soubor se během odesílání zkrátil: chyba
+                    // přeruší spojení místo tiše neúplného těla
+                    // kratšího než Content-Length.
+                    Poll::Ready(Some(Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "DLC file truncated while serving",
+                    ))))
                 } else {
+                    this.remaining -= filled.len() as u64;
                     Poll::Ready(Some(Ok(Bytes::copy_from_slice(filled))))
                 }
             }
@@ -900,6 +1193,64 @@ mod tests {
         assert_eq!(
             cache_control_for_name("Package-1.zip"),
             PACKAGE_CACHE_CONTROL
+        );
+    }
+
+    #[test]
+    fn range_parsing() {
+        let headers = |value: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::RANGE, value.parse().unwrap());
+            headers
+        };
+        assert_eq!(parse_range(&HeaderMap::new(), 100), RangeRequest::Ignore);
+        assert_eq!(
+            parse_range(&headers("bytes=0-99"), 100),
+            RangeRequest::Satisfiable(0, 99)
+        );
+        assert_eq!(
+            parse_range(&headers("bytes=40-"), 100),
+            RangeRequest::Satisfiable(40, 99)
+        );
+        assert_eq!(
+            parse_range(&headers("bytes=-10"), 100),
+            RangeRequest::Satisfiable(90, 99)
+        );
+        assert_eq!(
+            parse_range(&headers("bytes=-200"), 100),
+            RangeRequest::Satisfiable(0, 99)
+        );
+        assert_eq!(
+            parse_range(&headers("bytes=90-999"), 100),
+            RangeRequest::Satisfiable(90, 99)
+        );
+        assert_eq!(
+            parse_range(&headers("bytes=100-"), 100),
+            RangeRequest::Unsatisfiable
+        );
+        assert_eq!(
+            parse_range(&headers("bytes=-0"), 100),
+            RangeRequest::Unsatisfiable
+        );
+        assert_eq!(
+            parse_range(&headers("bytes=0-"), 0),
+            RangeRequest::Unsatisfiable
+        );
+        assert_eq!(
+            parse_range(&headers("bytes=50-40"), 100),
+            RangeRequest::Ignore
+        );
+        assert_eq!(
+            parse_range(&headers("bytes=0-9,20-29"), 100),
+            RangeRequest::Ignore
+        );
+        assert_eq!(
+            parse_range(&headers("items=0-9"), 100),
+            RangeRequest::Ignore
+        );
+        assert_eq!(
+            parse_range(&headers("bytes=abc-def"), 100),
+            RangeRequest::Ignore
         );
     }
 

@@ -31,6 +31,20 @@ use crate::db::Database;
 use crate::file_cache::JsonCache;
 use crate::session::SessionManager;
 
+/// Predikát: nekomprimovat odpovědi s `Accept-Ranges`
+/// (DLC balíčky a indexy, viz `routes::dlc`).
+#[derive(Clone, Copy)]
+struct NotForAcceptRanges;
+
+impl Predicate for NotForAcceptRanges {
+    fn should_compress<B>(&self, response: &axum::http::Response<B>) -> bool
+    where
+        B: axum::body::HttpBody,
+    {
+        !response.headers().contains_key(header::ACCEPT_RANGES)
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<Config>,
@@ -193,7 +207,12 @@ pub fn router(state: AppState) -> Router {
             CompressionLayer::new().compress_when(
                 DefaultPredicate::new()
                     .and(NotForContentType::const_new("application/zip"))
-                    .and(NotForContentType::const_new("application/octet-stream")),
+                    .and(NotForContentType::const_new("application/octet-stream"))
+                    // DLC odpovědi (Accept-Ranges) se nikdy
+                    // negzipují: komprese by rozbila
+                    // Content-Length, rozsahy pro obnovení
+                    // stahování i platnost ETagu.
+                    .and(NotForAcceptRanges),
             ),
         )
         // Originál posílá Access-Control-Allow-Origin: * pro herní klient.

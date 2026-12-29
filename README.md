@@ -218,7 +218,10 @@ přijatých přátel, vidí žebříček, přátele a prohlížeč herních dat.
 `/dlc/...` a town viewer si z něj umí vytáhnout sprity. Chybějící
 soubory se při nastavené `dlc_upstream_url` stáhnou jen z ní do cache.
 Balíčky i index nesou cache hlavičky (`ETag`, `Last-Modified`,
-`Cache-Control`) a podmíněné požadavky vrací `304`. Když klient žádá
+`Cache-Control`), `304` vrací jen shodný `ETag` a přerušené
+stahování lze obnovit přes `Range` (`206`). Zkrácený balíček
+v cache ani z upstreamu se klientovi nikdy nepošle: úplnost se
+ověřuje proti manifestu (velikost a CRC32). Když klient žádá
 index pro svou verzi (`DLCIndex-v4-69-5-….zip`), který na serveru
 chybí, obslouží se místo `404` hlavní index (`DLCIndex-Main.xml` /
 `.zip`) ve formátu, který klient žádá, aby DLC dál stáhl.
