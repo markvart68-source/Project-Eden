@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.1.0-alpha.17 — 2026-12-29
 
 ### Fixed
 
@@ -63,8 +63,12 @@
   and reports every change. Signing is optional via an external
   `apksigner`/`zipalign` from Android SDK build-tools (`--sign`,
   keystore password only via environment); nothing is downloaded and
-  the input APK is never overwritten. Not yet in release packages and
-  not yet verified end-to-end with a real client.
+  the input APK is never overwritten. The standalone CLI binary is
+  not in the release packages (build it with cargo, see
+  `docs/apk-patcher.md`); patching from the admin dashboard is part
+  of the server. Verified against a real 4.69.5 APK (see Fixed
+  above); installing and running the patched client end-to-end is
+  not yet verified.
 
 - Command and resilience bundle: one command registry
   (`src/commands.rs`) drives CLI `--help`/`help` (Czech and

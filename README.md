@@ -11,22 +11,31 @@ Technická a vývojová dokumentace je v [`docs/`](docs/README.md).
 GitHub Wiki je rozcestník pro provozovatele, hráče i vývojáře a odkazuje
 do `docs/`, kde je zdroj pravdy verzovaný spolu s kódem.
 
-## Alpha release v0.1.0-alpha.16
+## Alpha release v0.1.0-alpha.17
 
 Aktuální alpha verze (29. 12. 2026) je zkompilovaná a zabalená pro Windows
 i Ubuntu, bez nutnosti instalovat Rust:
 
-- `Project-Eden-v0.1.0-alpha.16-windows-x64.zip` – rozbal a dvojklik
+- `Project-Eden-v0.1.0-alpha.17-windows-x64.zip` – rozbal a dvojklik
   na `Project-Eden.exe`, dashboard se otevře v prohlížeči.
-- `Project-Eden-v0.1.0-alpha.16-ubuntu-x64.tar.gz` – rozbal a spusť
+- `Project-Eden-v0.1.0-alpha.17-ubuntu-x64.tar.gz` – rozbal a spusť
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – kontrolní součty balíčků.
 - `sbom-server.cdx.json` a `sbom-launcher.cdx.json` – SBOM;
   balíčky i SBOM mají GitHub atestaci původu.
 
 Balíčky jsou v sekci Releases:
-[v0.1.0-alpha.16](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.16).
+[v0.1.0-alpha.17](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.17).
 Změny a známá omezení popisuje [CHANGELOG.md](CHANGELOG.md).
+
+Novinky alpha.17: rozdělená dokumentace (`docs/` + Wiki), nápověda
+a autocomplete pro CLI, SQL konzoli i dashboard, nové CLI příkazy
+(`status`, `doctor`, `backup`, `user`, `town`, `crash` a další),
+autorestart, crash log a volitelný memory dump, limity těžkých
+dashboard endpointů a úklid kopií měst a vlastní APK patcher
+v admin dashboardu ověřený na reálném APK 4.69.5. Samostatná CLI
+binárka patcheru v balíčcích není, staví se přes cargo
+(viz `docs/apk-patcher.md`).
 
 > Zatím bez end-to-end testu s reálným herním klientem. Odesílání
 > ověřovacích kódů přes SMTP/TSTO také není ověřené živě.

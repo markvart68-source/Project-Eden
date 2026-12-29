@@ -11,22 +11,31 @@ Technical and developer documentation lives in [`docs/`](docs/README.md).
 The GitHub Wiki is a landing page for operators, players and developers
 and links into `docs/`, the versioned source of truth.
 
-## Alpha release v0.1.0-alpha.16
+## Alpha release v0.1.0-alpha.17
 
 The current alpha (29 Dec 2026) is compiled and packaged for Windows and
 Ubuntu, with no need to install Rust:
 
-- `Project-Eden-v0.1.0-alpha.16-windows-x64.zip` – unzip and double-click
+- `Project-Eden-v0.1.0-alpha.17-windows-x64.zip` – unzip and double-click
   `Project-Eden.exe`; the dashboard opens in your browser.
-- `Project-Eden-v0.1.0-alpha.16-ubuntu-x64.tar.gz` – unzip and run
+- `Project-Eden-v0.1.0-alpha.17-ubuntu-x64.tar.gz` – unzip and run
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – package checksums.
 - `sbom-server.cdx.json` and `sbom-launcher.cdx.json` – SBOM files;
   packages and SBOMs carry GitHub build-provenance attestation.
 
 Packages are in Releases:
-[v0.1.0-alpha.16](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.16).
+[v0.1.0-alpha.17](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.17).
 Changes and known limitations are in [CHANGELOG.md](CHANGELOG.md).
+
+New in alpha.17: split documentation (`docs/` + Wiki), help and
+autocomplete for the CLI, SQL console and dashboard, new CLI
+commands (`status`, `doctor`, `backup`, `user`, `town`, `crash`
+and more), autorestart, crash log and optional memory dump,
+heavy dashboard endpoint limits with town copy cleanup, and the
+own APK patcher in the admin dashboard verified against a real
+4.69.5 APK. The standalone patcher CLI binary is not in the
+packages; build it with cargo (see `docs/apk-patcher.md`).
 
 > No end-to-end test with a real game client yet. Sending verification
 > codes via SMTP/TSTO has not been verified live either.

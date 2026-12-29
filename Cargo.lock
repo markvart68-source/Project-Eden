@@ -1763,7 +1763,7 @@ dependencies = [
 
 [[package]]
 name = "project-eden"
-version = "0.1.0-alpha.16"
+version = "0.1.0-alpha.17"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1810,7 +1810,7 @@ dependencies = [
 
 [[package]]
 name = "project-eden-apk-patcher"
-version = "0.1.0"
+version = "0.1.0-alpha.17"
 dependencies = [
  "sha1",
  "sha2 0.10.9",
