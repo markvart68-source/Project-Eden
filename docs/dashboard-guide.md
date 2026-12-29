@@ -48,6 +48,10 @@ Vlevo je hlavní menu. **Přehled** ukazuje stav serveru, průvodce prvním spu�
 
 **Konzole** ukazuje logy v reálném čase s filtry podle úrovně a hledáním.
 
+![APK patcher](images/admin-apk-patcher.png)
+
+**APK patcher** (jen plný admin) přesměruje nahrané Tapped Out APK na tento server a DLC: nahraješ APK, zkontroluješ náhled změn, potvrdíš patch a stáhneš výsledek. Výsledek je nepodepsaný, pokud nezapneš podpis apksignerem; podrobnosti v [apk-patcher.md](apk-patcher.md).
+
 ## User dashboard
 
 ![User dashboard](images/user-dashboard.png)
@@ -75,6 +79,7 @@ Hráč prohlíží vlastní město a města přijatých přátel. Prohlížení 
 - `admin-events.png` — event time, presets and schedules.
 - `admin-config.png` — server configuration.
 - `admin-console.png` — live server console.
+- `admin-apk-patcher.png` — APK patcher (full admin only).
 - `user-dashboard.png` — player dashboard.
 - `user-currency-editor.png` — player currency editor.
 - `user-town-viewer.png` — player town viewer for own and accepted friends' towns.

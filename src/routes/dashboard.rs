@@ -632,6 +632,427 @@ async fn database_completions(State(state): State<AppState>, headers: HeaderMap)
     .await
 }
 
+// --- APK patcher (jen plný admin) ---
+//
+// Tok: nahrání APK + náhled změn (inspect) uloží job do
+// dočasné složky `apk_patcher_temp_dir`, potvrzení (patch)
+// vytvoří výsledek a stažení (download) job smaže. Job po
+// 30 minutách expiruje a uklidí se při dalším požadavku.
+// Logiku patchování sdílí knihovna `project_eden_apk_patcher`
+// s CLI nástrojem; tady je jen HTTP vrstva, práva, limity
+// (dashboard_guard: souběžnost 1) a úklid. APK se nikam
+// neodesílá a kód z něj se nespouští.
+
+/// Největší nahrané APK (reálný klient má řádově stovky MB).
+const APK_PATCHER_MAX_UPLOAD: usize = 512 * 1024 * 1024;
+/// Platnost jobu v sekundách (nahrání → stažení).
+const APK_PATCHER_JOB_TTL_SECS: i64 = 30 * 60;
+
+#[derive(Template)]
+#[template(path = "dashboard/apkpatcher.html")]
+struct ApkPatcherPage {
+    ui: Ui,
+    server_url: String,
+}
+
+/// Předvyplněná adresa serveru podle Host hlavičky a portu
+/// z konfigurace; admin ji může přepsat (LAN/VPS adresa).
+fn apk_patcher_default_server(state: &AppState, headers: &HeaderMap) -> String {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .map(|host| host.rsplit_once(':').map_or(host, |(name, _)| name))
+        .filter(|host| !host.is_empty())
+        .unwrap_or("localhost");
+    format!("http://{host}:{}", state.config.listen_port)
+}
+
+async fn apkpatcher_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let ui = Ui::from_headers(&headers);
+    let server_url = apk_patcher_default_server(&state, &headers);
+    full_admin_page(&state, &headers, ApkPatcherPage { ui, server_url })
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ApkPatchJob {
+    owner: String,
+    created_secs: i64,
+    original_name: String,
+    patched: bool,
+    signed: bool,
+}
+
+fn apk_job_dir(state: &AppState, job: &str) -> Option<std::path::PathBuf> {
+    // Job id je UUID z inspect; cokoli jiného odmítáme, aby
+    // parametr nemohl utéct z dočasné složky.
+    uuid::Uuid::parse_str(job).ok()?;
+    Some(state.config.apk_patcher_temp_dir.join(job))
+}
+
+fn apk_job_load(
+    state: &AppState,
+    job: &str,
+    actor: &AdminIdentity,
+) -> Option<(std::path::PathBuf, ApkPatchJob)> {
+    let dir = apk_job_dir(state, job)?;
+    let text = std::fs::read_to_string(dir.join("meta.json")).ok()?;
+    let meta: ApkPatchJob = serde_json::from_str(&text).ok()?;
+    if meta.owner != actor.actor || now_secs() - meta.created_secs > APK_PATCHER_JOB_TTL_SECS {
+        return None;
+    }
+    Some((dir, meta))
+}
+
+fn apk_job_save(dir: &std::path::Path, meta: &ApkPatchJob) -> std::io::Result<()> {
+    std::fs::write(
+        dir.join("meta.json"),
+        serde_json::to_vec(meta).unwrap_or_default(),
+    )
+}
+
+/// Smaže expirované joby (best effort) při každém požadavku.
+fn apk_jobs_sweep(state: &AppState) {
+    let root = &state.config.apk_patcher_temp_dir;
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let expired = std::fs::read_to_string(path.join("meta.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<ApkPatchJob>(&text).ok())
+            .is_none_or(|meta| now_secs() - meta.created_secs > APK_PATCHER_JOB_TTL_SECS);
+        if expired {
+            std::fs::remove_dir_all(&path).ok();
+        }
+    }
+}
+
+fn apk_report_json(report: &project_eden_apk_patcher::Report) -> Value {
+    json!({
+        "entries_total": report.entries_total,
+        "entries_changed": report.entries_changed.iter()
+            .map(|(name, count)| json!({ "name": name, "replacements": count }))
+            .collect::<Vec<_>>(),
+        "replacements": report.replacements,
+        "native_patched": report.native_patched,
+        "native_unknown": report.native_unknown,
+        "signatures_removed": report.signatures_removed,
+        "dex_fixed": report.dex_fixed,
+        "warnings": report.warnings,
+    })
+}
+
+fn apk_request(
+    server: &str,
+    dlc: &str,
+    allow_unknown_native: bool,
+) -> Result<project_eden_apk_patcher::PatchRequest, Response> {
+    let (server, dlc) = project_eden_apk_patcher::normalize_urls(server, Some(dlc))
+        .map_err(|err| error_response(StatusCode::BAD_REQUEST, &err))?;
+    Ok(project_eden_apk_patcher::PatchRequest {
+        server,
+        dlc,
+        allow_unknown_native,
+    })
+}
+
+async fn apk_patcher_inspect(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    mut multipart: axum::extract::Multipart,
+) -> Response {
+    let actor = match require_full_admin(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let mut apk: Option<Vec<u8>> = None;
+    let mut original_name = String::new();
+    let mut fields = std::collections::HashMap::new();
+    loop {
+        let mut field = match multipart.next_field().await {
+            Ok(Some(field)) => field,
+            Ok(None) => break,
+            Err(err) => {
+                tracing::warn!(%err, "APK patcher: multipart upload selhal");
+                return error_response(StatusCode::BAD_REQUEST, "Upload failed");
+            }
+        };
+        let name = field.name().unwrap_or_default().to_owned();
+        if name == "apk" {
+            original_name = field
+                .file_name()
+                .map(|name| {
+                    std::path::Path::new(name)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default();
+            let mut bytes = Vec::new();
+            loop {
+                match field.chunk().await {
+                    Ok(Some(chunk)) => {
+                        if bytes.len() + chunk.len() > APK_PATCHER_MAX_UPLOAD {
+                            return error_response(
+                                StatusCode::PAYLOAD_TOO_LARGE,
+                                "APK je větší než limit 512 MiB.",
+                            );
+                        }
+                        bytes.extend_from_slice(&chunk);
+                    }
+                    Ok(None) => break,
+                    Err(err) => {
+                        tracing::warn!(%err, "APK patcher: čtení uploadu selhalo");
+                        return error_response(StatusCode::BAD_REQUEST, "Upload failed");
+                    }
+                }
+            }
+            apk = Some(bytes);
+        } else {
+            match field.text().await {
+                Ok(text) if text.len() <= 4096 => {
+                    fields.insert(name, text);
+                }
+                _ => return error_response(StatusCode::BAD_REQUEST, "Upload failed"),
+            }
+        }
+    }
+    let Some(apk) = apk.filter(|bytes| !bytes.is_empty()) else {
+        return error_response(StatusCode::BAD_REQUEST, "Chybí APK soubor.");
+    };
+    let request = match apk_request(
+        fields.get("server").map_or("", String::as_str),
+        fields.get("dlc").map_or("", String::as_str),
+        fields
+            .get("allow_unknown_native")
+            .is_some_and(|v| v == "true"),
+    ) {
+        Ok(request) => request,
+        Err(response) => return response,
+    };
+    blocking(move || {
+        apk_jobs_sweep(&state);
+        let limits = project_eden_apk_patcher::PatchLimits::default();
+        let report = match project_eden_apk_patcher::inspect_apk_bytes(&apk, &request, &limits) {
+            Ok(report) => report,
+            Err(err) => return error_response(StatusCode::BAD_REQUEST, &err),
+        };
+        let job = uuid::Uuid::new_v4().to_string();
+        let Some(dir) = apk_job_dir(&state, &job) else {
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal error");
+        };
+        let meta = ApkPatchJob {
+            owner: actor.actor.clone(),
+            created_secs: now_secs(),
+            original_name,
+            patched: false,
+            signed: false,
+        };
+        let stored = std::fs::create_dir_all(&dir)
+            .and_then(|()| std::fs::write(dir.join("input.apk"), &apk))
+            .and_then(|()| apk_job_save(&dir, &meta));
+        if let Err(err) = stored {
+            tracing::error!(%err, "APK patcher: uložení jobu selhalo");
+            std::fs::remove_dir_all(&dir).ok();
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal error");
+        }
+        audit(
+            &state,
+            &actor,
+            "apk_patcher_inspect",
+            &format!(
+                "size={} replacements={} native={}",
+                apk.len(),
+                report.replacements,
+                report.native_patched.len()
+            ),
+        );
+        json_response(
+            StatusCode::OK,
+            json!({
+                "success": true,
+                "data": { "job": job, "report": apk_report_json(&report) }
+            }),
+        )
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct ApkPatchBody {
+    job: String,
+    server: String,
+    #[serde(default)]
+    dlc: String,
+    #[serde(default)]
+    allow_unknown_native: bool,
+    #[serde(default)]
+    sign: bool,
+    #[serde(default)]
+    keystore_path: String,
+    #[serde(default)]
+    key_alias: String,
+    /// Heslo ke keystore: jen pro apksigner child proces,
+    /// neukládá se ani neloguje.
+    #[serde(default)]
+    keystore_password: Option<Zeroizing<String>>,
+}
+
+async fn apk_patcher_patch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let actor = match require_full_admin(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let parsed: ApkPatchBody = match serde_json::from_slice(&body) {
+        Ok(parsed) => parsed,
+        Err(_) => return error_response(StatusCode::BAD_REQUEST, "Neplatný požadavek."),
+    };
+    let request = match apk_request(&parsed.server, &parsed.dlc, parsed.allow_unknown_native) {
+        Ok(request) => request,
+        Err(response) => return response,
+    };
+    blocking(move || {
+        apk_jobs_sweep(&state);
+        let Some((dir, mut meta)) = apk_job_load(&state, &parsed.job, &actor) else {
+            return error_response(
+                StatusCode::NOT_FOUND,
+                "Job nenalezen nebo expiroval; nahraj APK znovu.",
+            );
+        };
+        let input = match std::fs::read(dir.join("input.apk")) {
+            Ok(input) => input,
+            Err(_) => {
+                return error_response(StatusCode::NOT_FOUND, "Nahrané APK už neexistuje.");
+            }
+        };
+        let limits = project_eden_apk_patcher::PatchLimits::default();
+        let (patched, report) =
+            match project_eden_apk_patcher::patch_apk_bytes(&input, &request, &limits) {
+                Ok(result) => result,
+                Err(err) => return error_response(StatusCode::BAD_REQUEST, &err),
+            };
+        let output = dir.join("output.apk");
+        if let Err(err) = std::fs::write(&output, &patched) {
+            tracing::error!(%err, "APK patcher: zápis výsledku selhal");
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal error");
+        }
+        let mut signed = false;
+        let mut sign_error: Option<String> = None;
+        if parsed.sign {
+            if parsed.keystore_path.trim().is_empty() {
+                sign_error = Some("Chybí cesta ke keystore.".to_owned());
+            } else {
+                match project_eden_apk_patcher::sign_apk_file(
+                    &output,
+                    std::path::Path::new(parsed.keystore_path.trim()),
+                    Some(parsed.key_alias.trim()).filter(|alias| !alias.is_empty()),
+                    None,
+                    None,
+                    parsed
+                        .keystore_password
+                        .as_ref()
+                        .map(|password| password.as_str()),
+                ) {
+                    Ok(()) => signed = true,
+                    Err(err) => sign_error = Some(err),
+                }
+            }
+        }
+        meta.patched = true;
+        meta.signed = signed;
+        apk_job_save(&dir, &meta).ok();
+        audit(
+            &state,
+            &actor,
+            "apk_patcher_patch",
+            &format!(
+                "server={} replacements={} native={} signed={signed}",
+                request.server,
+                report.replacements,
+                report.native_patched.len()
+            ),
+        );
+        json_response(
+            StatusCode::OK,
+            json!({
+                "success": true,
+                "data": {
+                    "report": apk_report_json(&report),
+                    "signed": signed,
+                    "sign_error": sign_error,
+                }
+            }),
+        )
+    })
+    .await
+}
+
+async fn apk_patcher_download(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let actor = match require_full_admin(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let Some(job) = query.get("job").cloned() else {
+        return error_response(StatusCode::BAD_REQUEST, "Chybí parametr job.");
+    };
+    blocking(move || {
+        let Some((dir, meta)) = apk_job_load(&state, &job, &actor) else {
+            return error_response(StatusCode::NOT_FOUND, "Job nenalezen nebo expiroval.");
+        };
+        if !meta.patched {
+            return error_response(StatusCode::BAD_REQUEST, "APK ještě není patchnuté.");
+        }
+        let bytes = match std::fs::read(dir.join("output.apk")) {
+            Ok(bytes) => bytes,
+            Err(_) => return error_response(StatusCode::NOT_FOUND, "Výsledek už neexistuje."),
+        };
+        // Po stažení job i nahrané APK smažeme.
+        std::fs::remove_dir_all(&dir).ok();
+        let stem = std::path::Path::new(&meta.original_name)
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .filter(|stem| {
+                !stem.is_empty()
+                    && stem
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            })
+            .unwrap_or_else(|| "tappedout".to_owned());
+        audit(
+            &state,
+            &actor,
+            "apk_patcher_download",
+            &format!("size={} signed={}", bytes.len(), meta.signed),
+        );
+        (
+            StatusCode::OK,
+            [
+                (
+                    header::CONTENT_TYPE,
+                    "application/vnd.android.package-archive".to_owned(),
+                ),
+                (
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{stem}-patched.apk\""),
+                ),
+                (header::CACHE_CONTROL, "no-store".to_owned()),
+            ],
+            bytes,
+        )
+            .into_response()
+    })
+    .await
+}
+
 // --- Průvodce prvním spuštěním (checklist na General) ---
 
 fn checklist_item(
@@ -2331,6 +2752,7 @@ pub fn router() -> Router<AppState> {
         .route("/townviewer", get(townviewer_page))
         .route("/commands", get(commands_page))
         .route("/crashes", get(crashes_page))
+        .route("/apkpatcher", get(apkpatcher_page))
         .route("/setup", post(setup))
         .route("/invite", get(invite_page))
         .route("/invite/accept", post(invite_accept))
@@ -2341,6 +2763,14 @@ pub fn router() -> Router<AppState> {
         .route("/api/database/overview", get(database_overview))
         .route("/api/database/completions", get(database_completions))
         .route("/api/crashes", get(crashes_list))
+        .route(
+            "/api/apk-patcher/inspect",
+            post(apk_patcher_inspect).layer(axum::extract::DefaultBodyLimit::max(
+                APK_PATCHER_MAX_UPLOAD + 1024 * 1024,
+            )),
+        )
+        .route("/api/apk-patcher/patch", post(apk_patcher_patch))
+        .route("/api/apk-patcher/download", get(apk_patcher_download))
         .route("/api/crashes/show", get(crashes_show))
         .route("/api/database/table", get(database_table))
         .route("/api/database/query", post(database_query))

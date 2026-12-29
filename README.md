@@ -108,8 +108,10 @@ Server: http://<adresa-serveru>:4242
 DLC:    http://<adresa-serveru>:4242/dlc/
 ```
 
-Patch vlastním nástrojem (podrobnosti a podpis v
-[docs/apk-patcher.md](docs/apk-patcher.md)):
+Nejjednodušší je stránka **APK patcher** v admin dashboardu (jen pro
+plného admina): nahraješ APK, zkontroluješ náhled změn, potvrdíš
+patch a stáhneš výsledek. Stejný patcher jde použít i z příkazové
+řádky (podrobnosti a podpis v [docs/apk-patcher.md](docs/apk-patcher.md)):
 
 ```sh
 cd tools/apk-patcher && cargo build --release

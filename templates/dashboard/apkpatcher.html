@@ -1,0 +1,127 @@
+{% extends "dashboard/base.html" %}
+{% block title %}{{ ui.t.apkpatcher_title }}{% endblock %}
+{% block content %}
+<h1>{{ ui.t.apkpatcher_title }}</h1>
+<p>{{ ui.t.apkpatcher_intro }}</p>
+<div class="dash-row">
+  <label>{{ ui.t.apkpatcher_file }}<br>
+    <input type="file" id="apk-file" accept=".apk,application/vnd.android.package-archive">
+  </label>
+</div>
+<div class="dash-row">
+  <label>{{ ui.t.apkpatcher_server }}<br>
+    <input type="text" id="apk-server" size="42" value="{{ server_url }}">
+  </label>
+  <label>{{ ui.t.apkpatcher_dlc }}<br>
+    <input type="text" id="apk-dlc" size="42" placeholder="{{ server_url }}/dlc/">
+  </label>
+</div>
+<div class="dash-row">
+  <label><input type="checkbox" id="apk-allow-unknown"> {{ ui.t.apkpatcher_allow_unknown }}</label>
+</div>
+<div class="dash-row">
+  <button id="apk-inspect" onclick="inspectApk()">{{ ui.t.apkpatcher_inspect }}</button>
+  <span class="dash-msg" id="apk-msg"></span>
+</div>
+<h2>{{ ui.t.apkpatcher_report }}</h2>
+<pre class="dash-pre" id="apk-report"></pre>
+<div class="dash-row">
+  <label><input type="checkbox" id="apk-sign" onchange="toggleSign()"> {{ ui.t.apkpatcher_sign }}</label>
+</div>
+<div id="apk-sign-fields" hidden>
+  <div class="dash-row">
+    <label>{{ ui.t.apkpatcher_keystore }}<br>
+      <input type="text" id="apk-keystore" size="42">
+    </label>
+    <label>{{ ui.t.apkpatcher_key_alias }}<br>
+      <input type="text" id="apk-key-alias" size="24">
+    </label>
+    <label>{{ ui.t.apkpatcher_keystore_password }}<br>
+      <input type="password" id="apk-keystore-password" size="24" autocomplete="off">
+    </label>
+  </div>
+</div>
+<p><strong>{{ ui.t.apkpatcher_unsigned }}</strong></p>
+<div class="dash-row">
+  <button id="apk-patch" onclick="patchApk()" disabled>{{ ui.t.apkpatcher_patch }}</button>
+  <a id="apk-download" href="#" hidden>{{ ui.t.apkpatcher_download }}</a>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+let apkJob = null;
+function apkMsg(text){ document.getElementById('apk-msg').textContent = text || ''; }
+function toggleSign(){
+  document.getElementById('apk-sign-fields').hidden =
+    !document.getElementById('apk-sign').checked;
+}
+function showReport(data){
+  document.getElementById('apk-report').textContent =
+    JSON.stringify(data, null, 2);
+}
+async function inspectApk(){
+  const file = document.getElementById('apk-file').files[0];
+  if (!file) { apkMsg('APK?'); return; }
+  const form = new FormData();
+  form.append('apk', file);
+  form.append('server', document.getElementById('apk-server').value);
+  form.append('dlc', document.getElementById('apk-dlc').value);
+  form.append('allow_unknown_native',
+    document.getElementById('apk-allow-unknown').checked ? 'true' : 'false');
+  apkMsg('…');
+  document.getElementById('apk-inspect').disabled = true;
+  try {
+    const res = await fetch('/dashboard/api/apk-patcher/inspect',
+      {method: 'POST', body: form});
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data || !data.success) {
+      apkMsg((data && data.error) || ('HTTP ' + res.status));
+      return;
+    }
+    apkJob = data.data.job;
+    showReport(data.data.report);
+    document.getElementById('apk-patch').disabled = false;
+    apkMsg('');
+  } finally {
+    document.getElementById('apk-inspect').disabled = false;
+  }
+}
+async function patchApk(){
+  if (!apkJob) return;
+  const sign = document.getElementById('apk-sign').checked;
+  const body = {
+    job: apkJob,
+    server: document.getElementById('apk-server').value,
+    dlc: document.getElementById('apk-dlc').value,
+    allow_unknown_native:
+      document.getElementById('apk-allow-unknown').checked,
+    sign: sign,
+    keystore_path: document.getElementById('apk-keystore').value,
+    key_alias: document.getElementById('apk-key-alias').value,
+    keystore_password:
+      document.getElementById('apk-keystore-password').value
+  };
+  apkMsg('…');
+  document.getElementById('apk-patch').disabled = true;
+  try {
+    const r = await api('/dashboard/api/apk-patcher/patch',
+      {method: 'POST', body: JSON.stringify(body)});
+    document.getElementById('apk-keystore-password').value = '';
+    if (!r.ok || !r.data || !r.data.success) {
+      apkMsg((r.data && r.data.error) || r.text);
+      document.getElementById('apk-patch').disabled = false;
+      return;
+    }
+    showReport(r.data.data.report);
+    const link = document.getElementById('apk-download');
+    link.href = '/dashboard/api/apk-patcher/download?job=' +
+      encodeURIComponent(apkJob);
+    link.hidden = false;
+    apkMsg(r.data.data.sign_error || '');
+  } catch (e) {
+    apkMsg(String(e));
+    document.getElementById('apk-patch').disabled = false;
+  }
+}
+</script>
+{% endblock %}

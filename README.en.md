@@ -109,7 +109,10 @@ Server: http://<server-address>:4242
 DLC:    http://<server-address>:4242/dlc/
 ```
 
-Patch with the bundled tool (details and signing in
+The easiest route is the **APK patcher** page in the admin dashboard
+(full admin only): upload the APK, review the preview of changes,
+confirm the patch and download the result. The same patcher also
+works from the command line (details and signing in
 [docs/apk-patcher.md](docs/apk-patcher.md)):
 
 ```sh

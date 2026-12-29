@@ -4,6 +4,21 @@
 
 ### Added
 
+- APK patcher in the admin dashboard (`/dashboard/apkpatcher`,
+  full admin only): upload an APK, preview the changes (changed
+  files, replacement count, native patch, warnings), confirm and
+  download the patched result, optionally signed with an external
+  `apksigner` (keystore path on the server, password never stored
+  or logged). The dashboard and the CLI tool now share one patcher
+  library (`tools/apk-patcher/src/lib.rs`). Uploads are capped at
+  512 MiB, patching runs off the async threads with concurrency 1
+  and a rate limit, zip bombs and path traversal in the APK are
+  rejected, jobs live in `apk_patcher_temp_dir`
+  (default `cache/apk-patcher`), are deleted after download and
+  expire after 30 minutes, and actions are audit-logged without
+  APK contents.
+
+
 - Heavy dashboard endpoint limits and town `.bak` cleanup,
   following the dashboard load measurement (normal clicking
   does not slow the game, unlimited heavy calls did):

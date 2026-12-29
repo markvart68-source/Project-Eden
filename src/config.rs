@@ -321,6 +321,11 @@ pub struct Config {
     /// a převedené PNG sprity. Nikdy se nezapisuje do DLC
     /// složky. Změna platí po restartu.
     pub town_viewer_cache_dir: PathBuf,
+    /// Dočasný adresář APK patcheru v admin dashboardu:
+    /// nahrané APK a výsledek patchování tu čekají na stažení
+    /// (job se po stažení nebo po 30 minutách smaže).
+    /// Změna platí po restartu.
+    pub apk_patcher_temp_dir: PathBuf,
     /// Autorestart po pádu přes launcher/watchdog (Windows
     /// Project-Eden.exe, Linux start-ubuntu.sh): true (výchozí)
     /// = watchdog server po nenulovém ukončení znovu spustí
@@ -459,6 +464,7 @@ impl Default for Config {
             town_viewer_assets_dir: PathBuf::from("assets/town-viewer"),
             town_viewer_dlc_enabled: true,
             town_viewer_cache_dir: PathBuf::from("cache/town-viewer"),
+            apk_patcher_temp_dir: PathBuf::from("cache/apk-patcher"),
             auto_restart_enabled: true,
             auto_restart_max_attempts: 5,
             auto_restart_initial_delay_secs: 2,
@@ -786,6 +792,9 @@ impl Config {
         }
         if let Ok(v) = std::env::var("GSR_TOWN_VIEWER_CACHE_DIR") {
             self.town_viewer_cache_dir = PathBuf::from(v);
+        }
+        if let Ok(v) = std::env::var("GSR_APK_PATCHER_TEMP_DIR") {
+            self.apk_patcher_temp_dir = PathBuf::from(v);
         }
         if let Ok(v) = std::env::var("GSR_TOWN_BACKUP_KEEP") {
             self.town_backup_keep = parse_env("GSR_TOWN_BACKUP_KEEP", &v)?;

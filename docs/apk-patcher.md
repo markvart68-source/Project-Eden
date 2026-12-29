@@ -6,7 +6,30 @@ Tapped Out klienta (APK, které dodá uživatel) na vlastní Project Eden
 server a DLC. Patcher neobsahuje ani nestahuje herní klient ani DLC,
 nic nikam neposílá a vstupní APK nikdy nepřepisuje.
 
-## Použití
+## V admin dashboardu
+
+Stránka **APK patcher** v admin dashboardu (`/dashboard/apkpatcher`,
+jen pro plného admina, moderátor nemá přístup) používá stejnou
+sdílenou knihovnu jako CLI nástroj:
+
+1. Nahraj APK a zkontroluj adresu serveru (předvyplní se podle
+   aktuálního serveru a portu, jde přepsat) a DLC adresu (prázdná =
+   `<server>/dlc/`).
+2. Náhled změn ukáže report: změněné soubory, počet náhrad,
+   nativní patch ano/ne a varování. Neznámá verze `libscorpio.so`
+   se odmítne už v náhledu.
+3. Potvrď patchování a stáhni výsledek. Výsledek je nepodepsaný,
+   pokud nezapneš podpis apksignerem (Android SDK na serveru, cesta
+   ke keystore na serveru, heslo se neukládá ani neloguje).
+
+Limity a bezpečnost: nahrání nejvýš 512 MiB, patchování běží mimo
+hlavní vlákna s limitem souběžnosti 1 a rate limitem, ochrana proti
+zip bombám a path traversal v APK, kód z APK se nespouští. Nahrané
+APK i výsledek čekají v dočasné složce `apk_patcher_temp_dir`
+(výchozí `cache/apk-patcher`), po stažení se job smaže a po
+30 minutách expiruje. Akce se zapisují do audit logu bez obsahu APK.
+
+## Použití z příkazové řádky
 
 Sestavení:
 
@@ -84,8 +107,9 @@ zůstane na disku. Vlastní debug klíč si vytvoříš například přes
   verze klienta potřebuje nová pravidla.
 - Adresy delší než původní v binárních souborech nejdou; typická
   LAN adresa `http://192.168.1.42:4242` je kratší a funguje.
-- Patcher zatím není součástí release balíčků serveru; staví se
-  ze zdrojů přes cargo.
+- CLI patcher zatím není součástí release balíčků serveru; staví se
+  ze zdrojů přes cargo. V admin dashboardu je patcher součástí
+  serveru.
 - Reálný klient a instalace patchnutého APK zatím nejsou ověřené
   end-to-end; patcher je testovaný na syntetických APK.
 

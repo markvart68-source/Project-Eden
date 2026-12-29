@@ -343,6 +343,12 @@ town_viewer_dlc_enabled = true
 # converted PNG sprites. Nothing is ever written into the
 # DLC folder.
 town_viewer_cache_dir = "cache/town-viewer"
+# Dočasný adresář APK patcheru v admin dashboardu: nahrané
+# APK a výsledek tu čekají na stažení, pak se smažou.
+# EN: Temporary folder for the admin dashboard APK patcher:
+# the uploaded APK and the patched result wait here for
+# download and are then deleted.
+apk_patcher_temp_dir = "cache/apk-patcher"
 
 # Autorestart po pádu přes watchdog (Windows launcher,
 # Linux start-ubuntu.sh; systemd/Docker restartují samy).

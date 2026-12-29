@@ -42,6 +42,8 @@ pub enum HeavyCategory {
     Update,
     /// Statistiky, přehledy přihlášení a logy.
     Statistics,
+    /// APK patcher v admin dashboardu (nahrání + patchování).
+    ApkPatcher,
 }
 
 impl HeavyCategory {
@@ -58,6 +60,7 @@ impl HeavyCategory {
             Self::GameData => "game_data",
             Self::Update => "update",
             Self::Statistics => "statistics",
+            Self::ApkPatcher => "apk_patcher",
         }
     }
 
@@ -81,6 +84,9 @@ impl HeavyCategory {
             Self::GameData => (180, minute, 2),
             Self::Update => (12, minute, 1),
             Self::Statistics => (180, minute, 2),
+            // Patchování APK je těžké na CPU i disk; jedno
+            // najednou, náhled i patch sdílí limit.
+            Self::ApkPatcher => (30, minute, 1),
         }
     }
 }
@@ -129,6 +135,9 @@ fn classify_api(method: &str, rest: &str, admin_mount: bool) -> Option<HeavyCate
         }
         "/uploadTown" | "/exportTown" if !admin_mount => Some(HeavyCategory::TownFile),
         "/gamedata/search" | "/gamedata/detail" => Some(HeavyCategory::GameData),
+        "/apk-patcher/inspect" | "/apk-patcher/patch" if post && admin_mount => {
+            Some(HeavyCategory::ApkPatcher)
+        }
         "/update/check" | "/update/apply" if post => Some(HeavyCategory::Update),
         "/players/statistics"
         | "/general/statistics"
@@ -178,6 +187,7 @@ impl Default for DashboardGuard {
             HeavyCategory::GameData,
             HeavyCategory::Update,
             HeavyCategory::Statistics,
+            HeavyCategory::ApkPatcher,
         ];
         Self {
             rate_limiter: Mutex::new(SlidingWindowLimiter::default()),
@@ -270,6 +280,12 @@ mod tests {
             classify("POST", "/dashboard/api/backups/restore"),
             Some(HeavyCategory::Backup)
         );
+        assert_eq!(
+            classify("POST", "/dashboard/api/apk-patcher/patch"),
+            Some(HeavyCategory::ApkPatcher)
+        );
+        // APK patcher pod userdash mountem neexistuje.
+        assert_eq!(classify("POST", "/userdash/api/apk-patcher/patch"), None);
         // Běžné stránky a herní API limit nemají.
         assert_eq!(classify("GET", "/dashboard"), None);
         assert_eq!(classify("GET", "/dashboard/api/players/current"), None);

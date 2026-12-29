@@ -23,6 +23,9 @@ COPY assets ./assets
 COPY launcher/assets/donut.ico.b64 ./launcher/assets/donut.ico.b64
 COPY configs ./configs
 COPY directions ./directions
+# Sdílená knihovna APK patcheru (path závislost serveru).
+COPY tools/apk-patcher/Cargo.toml ./tools/apk-patcher/Cargo.toml
+COPY tools/apk-patcher/src ./tools/apk-patcher/src
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target \

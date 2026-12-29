@@ -71,6 +71,7 @@ fn fixture_with_https(https_enabled: bool) -> Fixture {
         town_viewer_assets_dir: dir.join("town-viewer-assets"),
         town_viewer_cache_dir: dir.join("town-viewer-cache"),
         crash_log_directory: dir.join("crashes"),
+        apk_patcher_temp_dir: dir.join("apk-patcher"),
         memory_dump_directory: dir.join("dumps"),
         https_enabled,
         ..Config::default()
@@ -3894,4 +3895,243 @@ async fn heavy_dashboard_endpoints_rate_limited_and_bak_pruned() {
     assert_eq!(copies.len(), 5, "kopie po úklidu: {copies:?}");
     assert!(copies.contains(&backup), "nejnovější kopie zůstává");
     assert!(land_path.is_file(), "aktuální město nedotčené");
+}
+
+// --- APK patcher v admin dashboardu ---
+
+fn synthetic_apk(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    use std::io::Write;
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, data) in entries {
+        writer
+            .start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(data).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+fn apk_multipart(apk: &[u8]) -> (String, Vec<u8>) {
+    let boundary = "----gsr-apk-patcher-test-boundary";
+    let mut body = Vec::new();
+    for (name, value) in [
+        ("server", "http://192.168.1.42:4242"),
+        ("dlc", ""),
+        ("allow_unknown_native", "false"),
+    ] {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"apk\"; filename=\"game.apk\"\r\nContent-Type: application/vnd.android.package-archive\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(apk);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    (format!("multipart/form-data; boundary={boundary}"), body)
+}
+
+#[tokio::test]
+async fn apk_patcher_dashboard_flow_and_permissions() {
+    let fx = fixture();
+    let apk = synthetic_apk(&[
+        (
+            "assets/config.json",
+            br#"{"director":"https://syn-dir.sn.eamobile.com"}"#.to_vec(),
+        ),
+        ("META-INF/CERT.SF", b"signature".to_vec()),
+    ]);
+    let (content_type, body) = apk_multipart(&apk);
+
+    // Nepřihlášený: stránka nabídne setup/login, API 401.
+    let response = call(
+        &fx.app,
+        "POST",
+        "/dashboard/api/apk-patcher/inspect",
+        &[("content-type", content_type.as_str())],
+        body.clone(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+
+    // Moderátor: stránka i API 403.
+    let admin = admin_cookie(&fx.app).await;
+    fx.state
+        .db
+        .create_invited_admin_account(
+            "mod@example.com",
+            crate::admin_auth::AdminRole::Moderator,
+            &crate::admin_auth::invite_token_hash("mod-token"),
+            crate::routes::common::now_secs() + 3600,
+            ADMIN_EMAIL,
+            crate::routes::common::now_secs(),
+        )
+        .unwrap();
+    fx.state
+        .db
+        .accept_admin_invite(
+            &crate::admin_auth::invite_token_hash("mod-token"),
+            &crate::admin_auth::hash_password("mod-password-123").unwrap(),
+            crate::routes::common::now_secs(),
+        )
+        .unwrap();
+    fx.state.admin_sessions.lock().unwrap().insert(
+        "mod-session".to_owned(),
+        (std::time::Instant::now(), "mod@example.com".to_owned()),
+    );
+    let mod_auth = [("cookie", "adminSession=mod-session")];
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/apkpatcher",
+        &mod_auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::FORBIDDEN);
+    let response = call(
+        &fx.app,
+        "POST",
+        "/dashboard/api/apk-patcher/inspect",
+        &[("content-type", content_type.as_str()), mod_auth[0]],
+        body.clone(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::FORBIDDEN);
+
+    // Hráč (user dashboard session) nemá přístup.
+    let player = user_cookie(&fx.app, "homer@example.test").await;
+    let response = call(
+        &fx.app,
+        "POST",
+        "/dashboard/api/apk-patcher/inspect",
+        &[
+            ("content-type", content_type.as_str()),
+            ("cookie", player.as_str()),
+        ],
+        body.clone(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+
+    // Plný admin: stránka se předvyplněnou adresou, náhled,
+    // patch, stažení a úklid jobu po stažení.
+    let admin_auth = [("cookie", admin.as_str())];
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/apkpatcher",
+        &[admin_auth[0], ("host", "192.168.1.42:4242")],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert!(response.text().contains("http://192.168.1.42:4242"));
+
+    let response = call(
+        &fx.app,
+        "POST",
+        "/dashboard/api/apk-patcher/inspect",
+        &[("content-type", content_type.as_str()), admin_auth[0]],
+        body,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let data = response.json()["data"].clone();
+    assert_eq!(data["report"]["replacements"], 1);
+    let job = data["job"].as_str().unwrap().to_owned();
+    let job_dir = fx.dir.join("apk-patcher").join(&job);
+    assert!(job_dir.join("input.apk").is_file());
+
+    // Stažení před patchem odmítnuto, cizí job nenalezen.
+    let response = call(
+        &fx.app,
+        "GET",
+        &format!("/dashboard/api/apk-patcher/download?job={job}"),
+        &admin_auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/apk-patcher/download?job=../../etc",
+        &admin_auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::NOT_FOUND);
+
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/apk-patcher/patch",
+        &admin_auth,
+        json!({
+            "job": job,
+            "server": "http://192.168.1.42:4242",
+            "dlc": "",
+            "sign": true,
+            "keystore_path": "",
+            "keystore_password": "tajne-heslo"
+        }),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let data = response.json()["data"].clone();
+    assert_eq!(data["signed"], false);
+    assert!(data["sign_error"].as_str().is_some());
+    assert!(!response.text().contains("tajne-heslo"));
+
+    let response = call(
+        &fx.app,
+        "GET",
+        &format!("/dashboard/api/apk-patcher/download?job={job}"),
+        &admin_auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert!(
+        response
+            .headers
+            .get(header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains("game-patched.apk"))
+    );
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(response.body.clone())).unwrap();
+    let mut config = String::new();
+    {
+        use std::io::Read;
+        archive
+            .by_name("assets/config.json")
+            .unwrap()
+            .read_to_string(&mut config)
+            .unwrap();
+    }
+    assert!(config.contains("192.168.1.42"), "{config}");
+    assert!(!config.contains("eamobile.com"), "{config}");
+    // Po stažení je job smazaný.
+    assert!(!job_dir.exists());
+
+    // Neznámá nativní knihovna se odmítne už v náhledu.
+    let bad_apk = synthetic_apk(&[("lib/arm64-v8a/libscorpio.so", b"fake".to_vec())]);
+    let (content_type, body) = apk_multipart(&bad_apk);
+    let response = call(
+        &fx.app,
+        "POST",
+        "/dashboard/api/apk-patcher/inspect",
+        &[("content-type", content_type.as_str()), admin_auth[0]],
+        body,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    assert!(response.text().contains("neznámá verze"));
 }
