@@ -70,6 +70,8 @@ fn fixture_with_https(https_enabled: bool) -> Fixture {
         dlc_directory: dir.join("dlc"),
         town_viewer_assets_dir: dir.join("town-viewer-assets"),
         town_viewer_cache_dir: dir.join("town-viewer-cache"),
+        crash_log_directory: dir.join("crashes"),
+        memory_dump_directory: dir.join("dumps"),
         https_enabled,
         ..Config::default()
     };
@@ -3702,4 +3704,105 @@ async fn town_viewer_concurrent_save_and_view_consistent() {
     assert_eq!(response.status, StatusCode::OK);
     assert_eq!(response.json()["level"], 20);
     assert_eq!(response.json()["objects"].as_array().unwrap().len(), 20);
+}
+
+#[tokio::test]
+async fn commands_crashes_and_sql_completions_permissions() {
+    let fx = fixture();
+    // Bez přihlášení stránka Příkazy ukazuje login, ne nápovědu.
+    let response = call(&fx.app, "GET", "/dashboard/commands", &[], Body::empty()).await;
+    assert!(!response.text().contains("project-eden-server doctor"));
+    // Admin vidí příkazy z registru včetně kopírování.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/commands",
+        &[("x-admin-key", ADMIN_KEY)],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert!(response.text().contains("project-eden-server doctor"));
+    assert!(response.text().contains("completions install"));
+
+    // SQL autocomplete: bez admina 401, s adminem schéma bez hodnot.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/database/completions",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/database/completions",
+        &[("x-admin-key", ADMIN_KEY)],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let json = response.json();
+    assert!(
+        json["data"]["keywords"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "SELECT")
+    );
+    assert!(
+        json["data"]["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "Friends")
+    );
+    assert!(
+        json["data"]["columns"]["Friends"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "ownerMayhemId")
+    );
+    assert!(!response.text().contains("token-a"));
+
+    // Crash logy: bez admina 401, s adminem seznam a detail.
+    crate::crash::write_crash_log(&fx.state.config, "testovací pád", "frame").unwrap();
+    let response = call(&fx.app, "GET", "/dashboard/api/crashes", &[], Body::empty()).await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/crashes",
+        &[("x-admin-key", ADMIN_KEY)],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let name = response.json()["data"][0]["name"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let response = call(
+        &fx.app,
+        "GET",
+        &format!("/dashboard/api/crashes/show?name={name}"),
+        &[("x-admin-key", ADMIN_KEY)],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert!(response.text().contains("testovací pád"));
+    // Traversal názvu se odmítne.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/crashes/show?name=../config.toml",
+        &[("x-admin-key", ADMIN_KEY)],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::NOT_FOUND);
 }

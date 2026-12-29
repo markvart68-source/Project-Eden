@@ -138,6 +138,23 @@ impl AppState {
             town_viewer_dlc: Arc::new(crate::town_viewer_dlc::DlcIndexManager::default()),
             town_viewer_guard: Arc::new(crate::town_viewer_guard::TownViewerGuard::default()),
         };
+        // Diagnostický snímek pro crash dump: jen počty a
+        // stavy, nikdy tokeny, hesla ani e-maily hráčů.
+        let diagnostic_state = state.clone();
+        crate::crash::register_diagnostic_provider(move || {
+            serde_json::json!({
+                "online_players": diagnostic_state.sessions.active_player_count(),
+                "users": diagnostic_state.db.user_count().unwrap_or(-1),
+                "running": diagnostic_state.running.load(Ordering::Relaxed),
+                "lobby_time": diagnostic_state.lobby_time.load(Ordering::Relaxed),
+                "active_schedule_id": diagnostic_state.active_schedule_id.load(Ordering::Relaxed),
+                "town_cache_entries": diagnostic_state.town_cache.len(),
+                "town_cache_bytes": diagnostic_state.town_cache.bytes(),
+                "backups": diagnostic_state.backups.list_backups().len(),
+                "last_backup_ms": diagnostic_state.backups.last_backup_ms(),
+                "updater": serde_json::to_value(diagnostic_state.updater.snapshot()).unwrap_or_else(|_| serde_json::json!({})),
+            })
+        });
         // Naplánovaný event v okně se zapne hned při startu
         // (plány jsou v databázi, přežijí restart).
         crate::event_schedule::reconcile(&state, crate::routes::common::now_secs());

@@ -1,0 +1,53 @@
+{% extends "dashboard/base.html" %}
+{% block title %}{{ ui.t.commands_title }}{% endblock %}
+{% block content %}
+<h1>{{ ui.t.commands_title }}</h1>
+<p>{{ ui.t.commands_intro }}</p>
+<div class="dash-row">
+  <input id="command-search" type="search" placeholder="{{ ui.t.commands_search_ph }}" oninput="filterCommands()" style="min-width:280px">
+  <span class="dash-msg" id="copy-msg"></span>
+</div>
+{% for group in groups %}
+<h2>{{ group.category }}</h2>
+<div class="db-table-wrap">
+<table class="dash-table command-table">
+  <tbody>
+  {% for command in group.commands %}
+    <tr class="command-row" data-search="{{ command.search }}">
+      <td>
+        <code>project-eden-server {{ command.usage }}</code>
+        {% if command.destructive %}<br><small>{{ ui.t.commands_destructive }}</small>{% endif %}
+      </td>
+      <td>{{ command.description }}<br><small>{{ ui.t.commands_example }}: <code>{{ command.example }}</code></small></td>
+      <td><button onclick="copyCommand(this)" data-command="{{ command.example }}">{{ ui.t.commands_copy }}</button></td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endfor %}
+{% endblock %}
+{% block scripts %}
+<script>
+function filterCommands(){
+  const query = document.getElementById('command-search').value.toLowerCase();
+  document.querySelectorAll('.command-row').forEach(row => {
+    row.hidden = query && !row.dataset.search.includes(query);
+  });
+}
+async function copyCommand(button){
+  const text = button.dataset.command;
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch(e) {
+    const area = document.createElement('textarea');
+    area.value = text;
+    document.body.appendChild(area);
+    area.select();
+    document.execCommand('copy');
+    area.remove();
+  }
+  document.getElementById('copy-msg').textContent = '{{ ui.t.commands_copied }}: ' + text;
+}
+</script>
+{% endblock %}

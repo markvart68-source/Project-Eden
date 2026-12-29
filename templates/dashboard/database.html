@@ -36,7 +36,16 @@
 
 <h2>{{ ui.t.db_sql_title }}</h2>
 <p>{{ ui.t.db_sql_intro }}</p>
-<textarea id="sql" class="db-sql" rows="6" placeholder="{{ ui.t.db_sql_placeholder }}"></textarea>
+<p><small>{{ ui.t.db_sql_hint }}</small></p>
+<div style="position:relative">
+<textarea id="sql" class="db-sql" rows="6" placeholder="{{ ui.t.db_sql_placeholder }}" autocomplete="off" spellcheck="false"></textarea>
+<div id="sql-completions" class="db-sql-completions" hidden></div>
+</div>
+<style>
+.db-sql-completions{position:absolute;left:0;right:0;top:100%;z-index:20;background:var(--card-bg,#fff);color:inherit;border:1px solid #888;max-height:240px;overflow:auto}
+.db-sql-completions div{padding:.35rem .6rem;cursor:pointer;font-family:monospace}
+.db-sql-completions div.active{background:#2563eb;color:#fff}
+</style>
 <div class="dash-row">
   <label><input type="checkbox" id="confirm-destructive"> {{ ui.t.db_confirm_destructive }}</label>
 </div>
@@ -155,6 +164,100 @@ async function runAction(action){
     (r.data.data.backup ? ' (backup: ' + r.data.data.backup + ')' : '');
   loadOverview();
 }
+// Autocomplete SQL konzole: klíčová slova, tabulky a sloupce
+// z /api/database/completions (jen admin, bez hodnot).
+let sqlCompletionData = null;
+let sqlCompletionItems = [];
+let sqlCompletionIndex = 0;
+let sqlCompletionRange = null;
+async function loadSqlCompletions(){
+  const r = await api('/dashboard/api/database/completions');
+  if (r.ok) sqlCompletionData = r.data.data;
+}
+function hideSqlCompletions(){
+  document.getElementById('sql-completions').hidden = true;
+  sqlCompletionItems = [];
+}
+function sqlTokenBeforeCursor(){
+  const area = document.getElementById('sql');
+  const before = area.value.slice(0, area.selectionStart);
+  const match = before.match(/([A-Za-z_][A-Za-z0-9_]*)(?:\.([A-Za-z0-9_]*))?$/);
+  if (!match) return null;
+  return {
+    table: match[2] !== undefined ? match[1] : null,
+    prefix: match[2] !== undefined ? match[2] : match[1],
+    start: area.selectionStart - (match[2] !== undefined ? match[2].length : match[1].length),
+    end: area.selectionStart
+  };
+}
+function showSqlCompletions(){
+  if (!sqlCompletionData) return;
+  const token = sqlTokenBeforeCursor();
+  if (!token || (!token.table && token.prefix.length < 1)) { hideSqlCompletions(); return; }
+  let candidates = [];
+  if (token.table) {
+    const table = Object.keys(sqlCompletionData.columns)
+      .find(name => name.toLowerCase() === token.table.toLowerCase());
+    candidates = table ? sqlCompletionData.columns[table] : [];
+  } else {
+    const columns = [...new Set(Object.values(sqlCompletionData.columns).flat())];
+    candidates = [...sqlCompletionData.keywords, ...sqlCompletionData.tables, ...columns];
+  }
+  const prefix = token.prefix.toLowerCase();
+  sqlCompletionItems = [...new Set(candidates)]
+    .filter(item => item.toLowerCase().startsWith(prefix) && item.toLowerCase() !== prefix)
+    .slice(0, 12);
+  sqlCompletionRange = token;
+  sqlCompletionIndex = 0;
+  const box = document.getElementById('sql-completions');
+  if (!sqlCompletionItems.length) { hideSqlCompletions(); return; }
+  box.innerHTML = sqlCompletionItems.map((item, index) =>
+    '<div data-index="' + index + '" class="' + (index === 0 ? 'active' : '') + '">' + esc(item) + '</div>'
+  ).join('');
+  box.hidden = false;
+  box.querySelectorAll('div').forEach(div => {
+    div.addEventListener('mousedown', event => {
+      event.preventDefault();
+      applySqlCompletion(Number(div.dataset.index));
+    });
+  });
+}
+function markSqlCompletion(){
+  document.querySelectorAll('#sql-completions div').forEach((div, index) => {
+    div.classList.toggle('active', index === sqlCompletionIndex);
+  });
+}
+function applySqlCompletion(index){
+  const item = sqlCompletionItems[index];
+  if (!item || !sqlCompletionRange) return;
+  const area = document.getElementById('sql');
+  area.value = area.value.slice(0, sqlCompletionRange.start) + item +
+    area.value.slice(sqlCompletionRange.end);
+  const cursor = sqlCompletionRange.start + item.length;
+  area.focus();
+  area.setSelectionRange(cursor, cursor);
+  hideSqlCompletions();
+}
+document.getElementById('sql').addEventListener('input', showSqlCompletions);
+document.getElementById('sql').addEventListener('keydown', event => {
+  if (!sqlCompletionItems.length) return;
+  if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    sqlCompletionIndex = Math.min(sqlCompletionItems.length - 1, sqlCompletionIndex + 1);
+    markSqlCompletion();
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    sqlCompletionIndex = Math.max(0, sqlCompletionIndex - 1);
+    markSqlCompletion();
+  } else if (event.key === 'Tab' || event.key === 'Enter') {
+    event.preventDefault();
+    applySqlCompletion(sqlCompletionIndex);
+  } else if (event.key === 'Escape') {
+    hideSqlCompletions();
+  }
+});
+document.getElementById('sql').addEventListener('blur', () => setTimeout(hideSqlCompletions, 150));
+loadSqlCompletions();
 loadOverview();
 </script>
 {% endblock %}

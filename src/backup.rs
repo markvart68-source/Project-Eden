@@ -225,6 +225,67 @@ impl BackupManager {
         backups
     }
 
+    /// Ověří zálohu bez obnovy: metadata, existence archivu,
+    /// povolené položky a čitelnost (CRC) všech souborů.
+    /// Vrací (metadata, počet položek, rozbalené bajty).
+    pub fn verify_backup(&self, name: &str) -> Result<(BackupMetadata, usize, u64), BackupError> {
+        validate_backup_name(name)?;
+        let zip_path = self.backup_dir.join(format!("{name}.zip"));
+        let metadata_path = self.backup_dir.join(format!("{name}.json"));
+        if !zip_path.is_file() || !metadata_path.is_file() {
+            return Err(BackupError::NotFound(name.to_owned()));
+        }
+        let metadata: BackupMetadata =
+            serde_json::from_str(&std::fs::read_to_string(&metadata_path)?)?;
+        let file = File::open(&zip_path)?;
+        let mut archive = zip::ZipArchive::new(file)?;
+        if archive.len() > MAX_EXTRACT_ENTRIES {
+            return Err(BackupError::TooLarge);
+        }
+        let mut total: u64 = 0;
+        let mut has_data = false;
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index)?;
+            let Some(enclosed) = entry.enclosed_name() else {
+                return Err(BackupError::UnsafeEntry(entry_name(&entry)));
+            };
+            let allowed = match enclosed.components().next() {
+                Some(Component::Normal(first)) => {
+                    first == "data" || enclosed == Path::new("user.db")
+                }
+                _ => false,
+            };
+            if !allowed {
+                return Err(BackupError::UnsafeEntry(entry_name(&entry)));
+            }
+            if enclosed.starts_with("data") || enclosed == Path::new("user.db") {
+                has_data = true;
+            }
+            if let Some(mode) = entry.unix_mode()
+                && mode & 0o170000 == 0o120000
+            {
+                return Err(BackupError::UnsafeEntry(entry_name(&entry)));
+            }
+            if !entry.is_dir() {
+                total = total.saturating_add(entry.size());
+                if total > MAX_EXTRACT_BYTES {
+                    return Err(BackupError::TooLarge);
+                }
+                // Přečtení ověří CRC32 položky.
+                std::io::copy(
+                    &mut entry.by_ref().take(MAX_EXTRACT_BYTES),
+                    &mut std::io::sink(),
+                )?;
+            }
+        }
+        if !has_data {
+            return Err(BackupError::UnsafeEntry(
+                "archiv neobsahuje data/ ani user.db".to_owned(),
+            ));
+        }
+        Ok((metadata, archive.len(), total))
+    }
+
     pub fn delete_backup(&self, name: &str) -> Result<bool, BackupError> {
         validate_backup_name(name)?;
         let mut deleted = false;

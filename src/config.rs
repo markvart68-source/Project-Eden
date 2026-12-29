@@ -321,6 +321,44 @@ pub struct Config {
     /// a převedené PNG sprity. Nikdy se nezapisuje do DLC
     /// složky. Změna platí po restartu.
     pub town_viewer_cache_dir: PathBuf,
+    /// Autorestart po pádu přes launcher/watchdog (Windows
+    /// Project-Eden.exe, Linux start-ubuntu.sh): true (výchozí)
+    /// = watchdog server po nenulovém ukončení znovu spustí
+    /// s rostoucí prodlevou a stropem pokusů. Čisté ukončení
+    /// (exit 0) a úmyslný restart (exit 75) se jako pád
+    /// nepočítají. Přímé spuštění serveru bez watchdogu
+    /// autorestart nemá; v Dockeru restartuje restart policy
+    /// a v systemd jednotka. Změna platí po restartu watchdogu.
+    pub auto_restart_enabled: bool,
+    /// Nejvíc po sobě jdoucích restartů po pádu, než watchdog
+    /// vzdá další pokusy. 0 = autorestart fakticky vypnutý.
+    pub auto_restart_max_attempts: u32,
+    /// První prodleva před restartem po pádu v sekundách;
+    /// každá další se zdvojnásobí až do maxima níže.
+    pub auto_restart_initial_delay_secs: u64,
+    /// Nejdelší prodleva před restartem po pádu v sekundách.
+    pub auto_restart_max_delay_secs: u64,
+    /// Jak dlouho musí server běžet, aby se počítadlo pádů
+    /// vynulovalo (stabilní běh).
+    pub auto_restart_stable_secs: u64,
+    /// Adresář crash logů po pádu (panic i neočekávané
+    /// ukončení). Relativní cesta je vůči pracovnímu adresáři.
+    pub crash_log_directory: PathBuf,
+    /// Kolik nejnovějších crash logů se drží; starší se mažou.
+    pub crash_log_keep: u32,
+    /// Diagnostický memory dump při pádu: false (výchozí) =
+    /// žádný dump. true = při pádu se lokálně uloží bezpečný
+    /// diagnostický snímek stavu (metriky, cache, připojení,
+    /// konfigurace bez tajemství), nikdy se sám neposílá.
+    /// Plný procesní dump bez unsafe kódu/externích nástrojů
+    /// projekt záměrně nedělá, viz docs/operations.md.
+    pub memory_dump_enabled: bool,
+    /// Adresář diagnostických dumpů (jen lokální soubory).
+    pub memory_dump_directory: PathBuf,
+    /// Největší velikost jednoho dumpu v MiB; větší se ořízne.
+    pub memory_dump_max_mb: u64,
+    /// Kolik nejnovějších dumpů se drží; starší se mažou.
+    pub memory_dump_keep: u32,
 }
 
 /// Debug záměrně nevypisuje tajemství (admin_key, jwt_secret,
@@ -413,6 +451,17 @@ impl Default for Config {
             town_viewer_assets_dir: PathBuf::from("assets/town-viewer"),
             town_viewer_dlc_enabled: true,
             town_viewer_cache_dir: PathBuf::from("cache/town-viewer"),
+            auto_restart_enabled: true,
+            auto_restart_max_attempts: 5,
+            auto_restart_initial_delay_secs: 2,
+            auto_restart_max_delay_secs: 60,
+            auto_restart_stable_secs: 60,
+            crash_log_directory: PathBuf::from("logs/crashes"),
+            crash_log_keep: 20,
+            memory_dump_enabled: false,
+            memory_dump_directory: PathBuf::from("logs/dumps"),
+            memory_dump_max_mb: 16,
+            memory_dump_keep: 5,
         }
     }
 }
@@ -501,6 +550,76 @@ impl Config {
     /// Cesta k databázi uživatelů – stejně jako originál `data/users.db`.
     pub fn database_path(&self) -> PathBuf {
         self.data_directory.join("users.db")
+    }
+
+    /// Sémantická kontrola účinné konfigurace pro `config
+    /// validate` a `doctor`: vrací české nálezy (prázdné =
+    /// v pořádku). Nikdy nevypisuje hodnoty tajemství.
+    pub fn validate(&self) -> Vec<String> {
+        let mut issues = Vec::new();
+        if self.listen_port == 0 {
+            issues.push("listen_port nesmí být 0".to_owned());
+        }
+        if self.https_enabled && self.https_port == self.listen_port {
+            issues.push("https_port se musí lišit od listen_port".to_owned());
+        }
+        if self.ip.parse::<std::net::IpAddr>().is_err() {
+            issues.push(format!("ip {:?} není platná IP adresa", self.ip));
+        }
+        if self.admin_key.is_empty() {
+            issues.push("admin_key je prázdný (při startu se vygeneruje)".to_owned());
+        }
+        if self.use_smtp && self.smtp_host.trim().is_empty() {
+            issues.push("use_smtp je zapnuté, ale smtp_host je prázdný".to_owned());
+        }
+        if self.use_tsto_api
+            && (self.tsto_api_key.trim().is_empty() || self.tsto_api_team.trim().is_empty())
+        {
+            issues.push(
+                "use_tsto_api je zapnuté, ale chybí tsto_api_key nebo tsto_api_team".to_owned(),
+            );
+        }
+        if self.auto_restart_enabled && self.auto_restart_max_attempts == 0 {
+            issues.push(
+                "auto_restart_enabled je zapnuté, ale auto_restart_max_attempts = 0".to_owned(),
+            );
+        }
+        if self.auto_restart_max_delay_secs < self.auto_restart_initial_delay_secs {
+            issues.push(
+                "auto_restart_max_delay_secs je menší než auto_restart_initial_delay_secs"
+                    .to_owned(),
+            );
+        }
+        if self.crash_log_keep == 0 {
+            issues.push("crash_log_keep = 0 smaže i právě zapsaný crash log".to_owned());
+        }
+        if self.memory_dump_enabled && self.memory_dump_max_mb == 0 {
+            issues.push("memory_dump_enabled je zapnuté, ale memory_dump_max_mb = 0".to_owned());
+        }
+        if self.memory_dump_enabled && self.memory_dump_keep == 0 {
+            issues.push("memory_dump_enabled je zapnuté, ale memory_dump_keep = 0".to_owned());
+        }
+        issues
+    }
+
+    /// Účinná konfigurace jako JSON s maskovanými tajemstvími
+    /// (pro `config show`, doctor i diagnostický dump).
+    pub fn redacted_json(&self) -> serde_json::Value {
+        let mut value = serde_json::to_value(self).unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(object) = value.as_object_mut() {
+            for field in [
+                "admin_key",
+                "jwt_secret",
+                "tsto_api_key",
+                "smtp_pass",
+                "backup_remote_password",
+            ] {
+                if object.contains_key(field) {
+                    object.insert(field.to_owned(), serde_json::json!("<redacted>"));
+                }
+            }
+        }
+        value
     }
 
     fn apply_env(&mut self) -> Result<(), ConfigError> {
@@ -657,6 +776,40 @@ impl Config {
         }
         if let Ok(v) = std::env::var("GSR_TOWN_VIEWER_CACHE_DIR") {
             self.town_viewer_cache_dir = PathBuf::from(v);
+        }
+        if let Ok(v) = std::env::var("GSR_AUTO_RESTART_ENABLED") {
+            self.auto_restart_enabled = parse_env("GSR_AUTO_RESTART_ENABLED", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_AUTO_RESTART_MAX_ATTEMPTS") {
+            self.auto_restart_max_attempts = parse_env("GSR_AUTO_RESTART_MAX_ATTEMPTS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_AUTO_RESTART_INITIAL_DELAY_SECS") {
+            self.auto_restart_initial_delay_secs =
+                parse_env("GSR_AUTO_RESTART_INITIAL_DELAY_SECS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_AUTO_RESTART_MAX_DELAY_SECS") {
+            self.auto_restart_max_delay_secs = parse_env("GSR_AUTO_RESTART_MAX_DELAY_SECS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_AUTO_RESTART_STABLE_SECS") {
+            self.auto_restart_stable_secs = parse_env("GSR_AUTO_RESTART_STABLE_SECS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_CRASH_LOG_DIRECTORY") {
+            self.crash_log_directory = PathBuf::from(v);
+        }
+        if let Ok(v) = std::env::var("GSR_CRASH_LOG_KEEP") {
+            self.crash_log_keep = parse_env("GSR_CRASH_LOG_KEEP", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_MEMORY_DUMP_ENABLED") {
+            self.memory_dump_enabled = parse_env("GSR_MEMORY_DUMP_ENABLED", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_MEMORY_DUMP_DIRECTORY") {
+            self.memory_dump_directory = PathBuf::from(v);
+        }
+        if let Ok(v) = std::env::var("GSR_MEMORY_DUMP_MAX_MB") {
+            self.memory_dump_max_mb = parse_env("GSR_MEMORY_DUMP_MAX_MB", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_MEMORY_DUMP_KEEP") {
+            self.memory_dump_keep = parse_env("GSR_MEMORY_DUMP_KEEP", &v)?;
         }
         Ok(())
     }

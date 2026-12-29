@@ -415,6 +415,32 @@ struct TownViewerPage {
     ui: Ui,
 }
 
+struct CommandRow {
+    usage: &'static str,
+    description: &'static str,
+    example: &'static str,
+    destructive: bool,
+    search: String,
+}
+
+struct CommandGroup {
+    category: &'static str,
+    commands: Vec<CommandRow>,
+}
+
+#[derive(Template)]
+#[template(path = "dashboard/commands.html")]
+struct CommandsPage {
+    ui: Ui,
+    groups: Vec<CommandGroup>,
+}
+
+#[derive(Template)]
+#[template(path = "dashboard/crashes.html")]
+struct CrashesPage {
+    ui: Ui,
+}
+
 /// Stránka statistik: SVG grafy se generují na serveru
 /// (viz [`crate::stats`]), bez JS knihoven.
 #[derive(Template)]
@@ -510,6 +536,101 @@ page_handler!(logins_page, LoginsPage);
 page_handler!(gamedata_page, GameDataPage);
 page_handler!(dlc_page, DlcPage);
 page_handler!(townviewer_page, TownViewerPage);
+
+/// Nápověda k příkazům z registru `commands` (stejný zdroj
+/// jako CLI --help a shell completions); admin i moderátor.
+async fn commands_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let ui = Ui::from_headers(&headers);
+    let english = Lang::from_headers(&headers) == Lang::En;
+    let mut groups: Vec<CommandGroup> = Vec::new();
+    for spec in crate::commands::COMMANDS {
+        let category = spec.category(english);
+        if groups.last().map(|g: &CommandGroup| g.category) != Some(category) {
+            groups.push(CommandGroup {
+                category,
+                commands: Vec::new(),
+            });
+        }
+        groups
+            .last_mut()
+            .expect("skupina příkazů")
+            .commands
+            .push(CommandRow {
+                usage: spec.usage,
+                description: spec.description(english),
+                example: spec.example,
+                destructive: spec.destructive,
+                search: format!(
+                    "{} {} {} {}",
+                    spec.name(),
+                    spec.usage,
+                    spec.description_cs,
+                    spec.description_en
+                )
+                .to_lowercase(),
+            });
+    }
+    admin_page(&state, &headers, CommandsPage { ui, groups })
+}
+
+/// Crash logy a dumpy – jen plný admin.
+async fn crashes_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let ui = Ui::from_headers(&headers);
+    full_admin_page(&state, &headers, CrashesPage { ui })
+}
+
+async fn crashes_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_full_admin(&state, &headers) {
+        return response;
+    }
+    blocking(move || {
+        json_response(
+            StatusCode::OK,
+            json!({ "success": true, "data": crate::crash::list_crash_files(&state.config) }),
+        )
+    })
+    .await
+}
+
+async fn crashes_show(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    if let Err(response) = require_full_admin(&state, &headers) {
+        return response;
+    }
+    let Some(name) = query.get("name").filter(|v| !v.is_empty()).cloned() else {
+        return error_response(StatusCode::BAD_REQUEST, "Chybí parametr name.");
+    };
+    blocking(
+        move || match crate::crash::read_crash_file(&state.config, &name) {
+            Some(text) => json_response(
+                StatusCode::OK,
+                json!({ "success": true, "data": { "name": name, "text": text } }),
+            ),
+            None => error_response(StatusCode::NOT_FOUND, "Crash log/dump nenalezen."),
+        },
+    )
+    .await
+}
+
+/// Data pro autocomplete SQL konzole (jen plný admin).
+async fn database_completions(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_full_admin(&state, &headers) {
+        return response;
+    }
+    blocking(
+        move || match crate::db_admin::schema_completions(&state.db) {
+            Ok(completions) => json_response(
+                StatusCode::OK,
+                json!({ "success": true, "data": completions }),
+            ),
+            Err(err) => db_error_response(&err),
+        },
+    )
+    .await
+}
 
 // --- Průvodce prvním spuštěním (checklist na General) ---
 
@@ -2181,6 +2302,8 @@ pub fn router() -> Router<AppState> {
         .route("/gamedata", get(gamedata_page))
         .route("/dlc", get(dlc_page))
         .route("/townviewer", get(townviewer_page))
+        .route("/commands", get(commands_page))
+        .route("/crashes", get(crashes_page))
         .route("/setup", post(setup))
         .route("/invite", get(invite_page))
         .route("/invite/accept", post(invite_accept))
@@ -2189,6 +2312,9 @@ pub fn router() -> Router<AppState> {
         .route("/logout", post(logout))
         .route("/api/audit", get(audit_list))
         .route("/api/database/overview", get(database_overview))
+        .route("/api/database/completions", get(database_completions))
+        .route("/api/crashes", get(crashes_list))
+        .route("/api/crashes/show", get(crashes_show))
         .route("/api/database/table", get(database_table))
         .route("/api/database/query", post(database_query))
         .route("/api/database/action", post(database_action))

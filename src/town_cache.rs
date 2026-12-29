@@ -201,6 +201,11 @@ impl TownCache {
         self.len() == 0
     }
 
+    /// Celková velikost cachovaných měst v bajtech (diagnostika).
+    pub fn bytes(&self) -> u64 {
+        self.lock().total_bytes
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().expect("town cache mutex je otrávený")
     }

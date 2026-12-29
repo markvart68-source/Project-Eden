@@ -336,6 +336,16 @@ pub fn take_pending_restart() -> Option<PathBuf> {
     PENDING_RESTART.lock().expect("restart mutex").take()
 }
 
+/// Úmyslný restart z dashboardu: graceful shutdown přes
+/// stejný kanál jako autoupdater; main pak buď spustí novou
+/// instanci sám, nebo pod watchdogem skončí kódem 75 a novou
+/// instanci spustí watchdog (nepočítá se jako pád).
+pub fn request_intentional_restart() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    request_restart(exe);
+    Ok(())
+}
+
 fn request_restart(exe: PathBuf) {
     *PENDING_RESTART.lock().expect("restart mutex") = Some(exe);
     if let Some(tx) = SHUTDOWN_TX.get() {
@@ -344,7 +354,11 @@ fn request_restart(exe: PathBuf) {
         // Bez registrovaného kanálu (nemělo by nastat) aspoň tvrdý exit;
         // záloha dat už je hotová.
         tracing::warn!("updater: chybí shutdown kanál, ukončuji proces přímo");
-        std::process::exit(0);
+        std::process::exit(if crate::crash::supervised() {
+            crate::crash::INTENTIONAL_RESTART_EXIT
+        } else {
+            0
+        });
     }
 }
 

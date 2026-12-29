@@ -2242,21 +2242,15 @@ async fn config_restart(State(state): State<AppState>, headers: HeaderMap) -> Re
         Ok(actor) => actor,
         Err(response) => return response,
     };
-    let exe = match std::env::current_exe() {
-        Ok(exe) => exe,
-        Err(err) => {
-            tracing::error!(%err, "restart: nelze zjistit cestu k binárce");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response();
-        }
-    };
-    let args: Vec<String> = std::env::args().skip(1).collect();
     audit(&state, &actor, "server_restart", "");
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         tracing::info!("restartuji server z dashboardu");
-        match std::process::Command::new(&exe).args(&args).spawn() {
-            Ok(_) => std::process::exit(0),
-            Err(err) => tracing::error!(%err, "restart: spuštění nové instance selhalo"),
+        // Graceful shutdown přes updater kanál; pod watchdogem
+        // main skončí kódem 75 a novou instanci spustí watchdog,
+        // jinak ji spustí main sám. Nepočítá se jako pád.
+        if let Err(err) = crate::updater::request_intentional_restart() {
+            tracing::error!(%err, "restart: nelze zjistit cestu k binárce");
         }
     });
     (StatusCode::OK, "Restarting server").into_response()

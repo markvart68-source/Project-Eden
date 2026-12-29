@@ -333,3 +333,35 @@ town_viewer_dlc_enabled = true
 # converted PNG sprites. Nothing is ever written into the
 # DLC folder.
 town_viewer_cache_dir = "cache/town-viewer"
+
+# Autorestart po pádu přes watchdog (Windows launcher,
+# Linux start-ubuntu.sh; systemd/Docker restartují samy).
+# Čisté ukončení watchdog zastaví, úmyslný restart
+# z dashboardu/autoupdateru se jako pád nepočítá.
+# EN: Crash autorestart via the watchdog (Windows launcher,
+# Linux start-ubuntu.sh; systemd/Docker restart on their own).
+# Clean exit stops the watchdog; intentional dashboard or
+# auto-updater restarts do not count as crashes.
+auto_restart_enabled = true
+auto_restart_max_attempts = 5
+auto_restart_initial_delay_secs = 2
+auto_restart_max_delay_secs = 60
+auto_restart_stable_secs = 60
+# Crash logy po pádu (čas, verze, důvod, backtrace) a kolik
+# nejnovějších se drží. Zobrazení v admin dashboardu.
+# EN: Crash logs after a crash (time, version, reason,
+# backtrace) and how many newest are kept. Shown in the
+# admin dashboard.
+crash_log_directory = "logs/crashes"
+crash_log_keep = 20
+# Diagnostický memory dump při pádu: výchozí vypnutý, jen
+# lokální JSON snímek stavu bez tajemství, nikdy se sám
+# neposílá. Není to plný procesní dump (viz docs/operations.md).
+# EN: Diagnostic memory dump on crash: off by default, a
+# local JSON state snapshot without secrets, never sent
+# anywhere by itself. Not a full process dump (see
+# docs/operations.md).
+memory_dump_enabled = false
+memory_dump_directory = "logs/dumps"
+memory_dump_max_mb = 16
+memory_dump_keep = 5

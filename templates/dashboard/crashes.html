@@ -1,0 +1,36 @@
+{% extends "dashboard/base.html" %}
+{% block title %}{{ ui.t.crashes_title }}{% endblock %}
+{% block content %}
+<h1>{{ ui.t.crashes_title }}</h1>
+<p>{{ ui.t.crashes_intro }}</p>
+<div class="dash-row">
+  <button onclick="loadCrashes()">{{ ui.t.refresh }}</button>
+  <span class="dash-msg" id="msg"></span>
+</div>
+<div class="db-table-wrap">
+<table class="dash-table">
+  <tbody id="crashes"></tbody>
+</table>
+</div>
+<pre class="dash-pre" id="crash-detail"></pre>
+{% endblock %}
+{% block scripts %}
+<script>
+async function loadCrashes(){
+  const r = await api('/dashboard/api/crashes');
+  if (!r.ok) { document.getElementById('msg').textContent = r.text; return; }
+  const files = r.data.data;
+  document.getElementById('msg').textContent = files.length ? '' : '{{ ui.t.crashes_empty }}';
+  document.getElementById('crashes').innerHTML = files.map(f =>
+    '<tr><td><button onclick="showCrash(this)" data-name="' + esc(f.name) + '">' + esc(f.name) +
+    '</button></td><td>' + esc(f.kind) + '</td><td>' + f.size + ' B</td></tr>'
+  ).join('');
+}
+async function showCrash(button){
+  const r = await api('/dashboard/api/crashes/show?name=' + encodeURIComponent(button.dataset.name));
+  document.getElementById('crash-detail').textContent =
+    r.ok ? r.data.data.text : ((r.data && r.data.error) || r.text);
+}
+loadCrashes();
+</script>
+{% endblock %}

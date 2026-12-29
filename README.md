@@ -198,6 +198,29 @@ Kontrola v admin dashboardu v sekci **DLC** porovná složku proti
 [docs/dlc-data.md](docs/dlc-data.md) a
 [docs/town-viewer.md](docs/town-viewer.md).
 
+## Příkazy a odolnost
+
+Server má příkazy pro terminál i bez běžícího serveru:
+`project-eden-server --help`, `status`, `doctor`,
+`config validate|show`, `backup create|list|verify`,
+`user list|search|ban|unban`, `town export|import|analyze`,
+`dlc check|index`, `update check`, `logs tail`,
+`crash list|show|dump`, `event list|schedule` a `db …`.
+Autocomplete pro bash, zsh, fish a PowerShell nainstaluje
+`project-eden-server completions install <shell>`. Stejná
+nápověda je v admin dashboardu v sekci **Příkazy** a SQL
+konzole našeptává klíčová slova, tabulky a sloupce.
+
+Po pádu server znovu spustí watchdog (Windows launcher,
+Linux `start-ubuntu.sh`, systemd nebo Docker restart policy)
+s rostoucí prodlevou a stropem pokusů; úmyslný restart
+z dashboardu ani autoupdater se jako pád nepočítá. Crash
+logy se ukládají do `logs/crashes/` a jsou vidět v admin
+dashboardu. Volitelný diagnostický memory dump je výchozí
+vypnutý a zůstává jen lokálně. Detail:
+[docs/commands.md](docs/commands.md) a
+[docs/operations.md](docs/operations.md).
+
 ## Řešení častých problémů
 
 - **Dashboard se neotevře:** zkontroluj, že server běží, port 4242 je

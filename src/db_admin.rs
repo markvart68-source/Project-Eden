@@ -323,6 +323,42 @@ pub struct SqlResult {
     pub elapsed_ms: u64,
 }
 
+/// Data pro autocomplete SQL konzole: klíčová slova,
+/// tabulky a sloupce z aktuálního schématu. Žádné hodnoty.
+#[derive(Debug, Clone, Serialize)]
+pub struct SqlCompletions {
+    pub keywords: Vec<&'static str>,
+    pub tables: Vec<String>,
+    pub columns: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+pub fn schema_completions(db: &Database) -> Result<SqlCompletions, DbAdminError> {
+    db.with_connection(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT name FROM sqlite_master
+             WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%'
+             ORDER BY name",
+        )?;
+        let tables = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+        let mut columns = std::collections::BTreeMap::new();
+        for table in &tables {
+            let mut stmt = conn.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
+            let names = stmt
+                .query_map([table], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            columns.insert(table.clone(), names);
+        }
+        Ok(SqlCompletions {
+            keywords: crate::commands::SQL_KEYWORDS.to_vec(),
+            tables,
+            columns,
+        })
+    })
+}
+
 fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }

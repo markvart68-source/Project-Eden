@@ -201,6 +201,29 @@ The admin dashboard **DLC** section compares the folder against
 [docs/dlc-data.md](docs/dlc-data.md) and
 [docs/town-viewer.md](docs/town-viewer.md).
 
+## Commands and resilience
+
+The server has terminal commands that also work without a
+running server: `project-eden-server --help`, `status`,
+`doctor`, `config validate|show`, `backup create|list|verify`,
+`user list|search|ban|unban`, `town export|import|analyze`,
+`dlc check|index`, `update check`, `logs tail`,
+`crash list|show|dump`, `event list|schedule` and `db …`.
+Install bash, zsh, fish or PowerShell completions with
+`project-eden-server completions install <shell>`. The same
+help is in the admin dashboard **Commands** section, and the
+SQL console autocompletes keywords, tables and columns.
+
+After a crash a watchdog restarts the server with growing
+delay and an attempt cap (Windows launcher, Linux
+`start-ubuntu.sh`, systemd or the Docker restart policy);
+intentional dashboard/auto-updater restarts do not count as
+crashes. Crash logs go to `logs/crashes/` and are visible in
+the admin dashboard. The optional diagnostic memory dump is
+off by default and stays local. Details:
+[docs/commands.md](docs/commands.md) and
+[docs/operations.md](docs/operations.md).
+
 ## Troubleshooting
 
 - **Dashboard does not open:** check the server is running, port 4242 is

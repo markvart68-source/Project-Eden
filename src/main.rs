@@ -18,32 +18,55 @@ use project_eden::db::Database;
 use project_eden::session::{CLEANUP_INTERVAL, SessionManager};
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() {
+    project_eden::crash::install_panic_hook();
+    match run_server().await {
+        Ok(()) => {}
+        Err(err) => {
+            let reason = format!("server skončil chybou: {err:#}");
+            eprintln!("{reason}");
+            project_eden::crash::record_crash_registered(
+                &reason,
+                &std::backtrace::Backtrace::force_capture().to_string(),
+            );
+            std::process::exit(1);
+        }
+    }
+}
+
+async fn run_server() -> anyhow::Result<()> {
     // Skrytý příkaz launcheru/elevace pro nastavení Windows
     // Firewallu; normální start ho nemá a pokračuje dál.
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(code) = project_eden::firewall::handle_cli_args(&args) {
         std::process::exit(code);
     }
-    // Správa databáze z terminálu: `project-eden-server db …`
-    // (viz db_cli; server se při ní nespouští).
-    if let Some(code) = project_eden::db_cli::handle_cli_args(&args) {
+    // Sjednocené CLI: `project-eden-server <příkaz> …`
+    // (viz cli/commands; server se při něm nespouští).
+    if let Some(code) = project_eden::cli::handle_cli_args(&args) {
         std::process::exit(code);
     }
-    // Analyzátor města z terminálu: `project-eden-server town …`
-    if let Some(code) = project_eden::town_cli::handle_cli_args(&args) {
-        std::process::exit(code);
-    }
-    // Kontrola úplnosti DLC: `project-eden-server dlc check`
-    if let Some(code) = project_eden::dlc_cli::handle_cli_args(&args) {
-        std::process::exit(code);
-    }
-    let config_path = std::env::args()
-        .nth(1)
+    let config_path = args
+        .iter()
+        .position(|arg| arg == "--config")
+        .and_then(|index| args.get(index + 1))
+        .cloned()
+        .or_else(|| {
+            args.iter()
+                .find(|arg| arg.starts_with("--config="))
+                .map(|arg| arg.trim_start_matches("--config=").to_owned())
+        })
+        .or_else(|| args.iter().find(|arg| !arg.starts_with('-')).cloned())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("config.toml"));
     let config = Config::load_or_create(&config_path)
         .with_context(|| format!("konfigurace {}", config_path.display()))?;
+    project_eden::crash::register_config(&config);
+    // Skrytý testovací pád pro smoke test autorestartu a
+    // crash logu; v nápovědě záměrně není.
+    if args.iter().any(|arg| arg == "--simulate-crash") {
+        panic!("simulovaný pád (--simulate-crash)");
+    }
 
     project_eden::logging::init(config.verbose);
 
@@ -178,6 +201,12 @@ async fn main() -> anyhow::Result<()> {
     // Restart po automatické aktualizaci: spusť novou binárku
     // se stejnými argumenty (port je už uvolněný).
     if let Some(exe) = project_eden::updater::take_pending_restart() {
+        if project_eden::crash::supervised() {
+            // Watchdog spustí novou instanci sám; exit 75
+            // znamená úmyslný restart, ne pád.
+            tracing::info!("úmyslný restart pod watchdogem, ukončuji kódem 75");
+            std::process::exit(project_eden::crash::INTENTIONAL_RESTART_EXIT);
+        }
         let args: Vec<String> = std::env::args().skip(1).collect();
         tracing::info!(exe = %exe.display(), "spouštím aktualizovanou verzi serveru");
         let mut command = std::process::Command::new(&exe);

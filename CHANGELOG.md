@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+### Added
+
+- Command and resilience bundle: one command registry
+  (`src/commands.rs`) drives CLI `--help`/`help` (Czech and
+  English), shell completions for bash/zsh/fish/PowerShell
+  (`completions <shell>|install`, own generator, no new
+  dependency) and the new admin dashboard **Commands** page
+  with search and copy buttons. SQL console autocomplete
+  suggests keywords, tables and columns from the live schema
+  (admin-only completions API, keyboard navigation, no CDN).
+  New commands: `status`, `doctor`, `config validate|show`
+  (secrets masked), `backup create|list|verify`,
+  `user list|search|ban|unban`, `town export|import`
+  (preview without `--yes`, backup plus validated atomic
+  import with it), `dlc index`, `update check`, `logs tail`,
+  `crash list|show|dump` and `event list|schedule`.
+  Destructive commands require `--yes` and back up first.
+- Autorestart watchdog in the Windows launcher and
+  `start-ubuntu.sh` (systemd/Docker keep their restart
+  policies): exponential backoff, attempt cap, stable-run
+  reset, clean exit stops, intentional dashboard/auto-updater
+  restart uses exit code 75 and does not count as a crash.
+  Crash logs (panic, startup/runtime error, watchdog-recorded
+  unexpected termination) with time, version, reason and
+  backtrace, secret redaction and rotation, visible in the
+  admin dashboard. Optional diagnostic memory dump, off by
+  default, local JSON state snapshot without secrets with
+  size/count limits; a full process dump is deliberately not
+  implemented without unsafe code or external tools.
+
 ### Changed
 
 - Documentation split: root README files are now operator/player
