@@ -193,6 +193,16 @@ fn print_analysis(analysis: &TownAnalysis, out: &mut dyn Write) {
             analysis.land_blocks_unlocked.unwrap_or(0)
         );
     }
+    if !analysis.spendables.is_empty() {
+        let _ = writeln!(out, "Speciální měny:");
+        for spendable in &analysis.spendables {
+            let label = match spendable.name {
+                Some(name) => format!("{name} ({})", spendable.spendable_type),
+                None => format!("Typ {}", spendable.spendable_type),
+            };
+            let _ = writeln!(out, "  {label}: {}", spendable.amount);
+        }
+    }
     if !analysis.parts.is_empty() {
         let _ = writeln!(out, "Největší části města:");
         for part in analysis.parts.iter().take(12) {
@@ -266,6 +276,14 @@ mod tests {
                 level: Some(3),
                 ..Default::default()
             }),
+            spendables_data: Some(crate::proto::data::land_message::SpendablesData {
+                header: None,
+                spendable: vec![crate::proto::data::SpendableElement {
+                    r#type: Some(105_000),
+                    amount: Some(42),
+                    ..Default::default()
+                }],
+            }),
             ..Default::default()
         };
         let path = dir.join("111.land");
@@ -282,6 +300,7 @@ mod tests {
         assert_eq!(code, 0);
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("Úroveň: 3"), "{text}");
+        assert!(text.contains("Real Estate Value (105000): 42"), "{text}");
 
         let mut out = Vec::new();
         let mut err = Vec::new();

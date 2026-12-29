@@ -45,6 +45,18 @@ pub struct TownPart {
     pub percent: f64,
 }
 
+/// Jedna speciální měna města s názvem ze slovníku
+/// (`currency_names`), pokud je typ známý.
+#[derive(Debug, Clone, Serialize)]
+pub struct TownSpendable {
+    #[serde(rename = "type")]
+    pub spendable_type: u32,
+    pub name: Option<&'static str>,
+    pub internal_name: Option<&'static str>,
+    pub amount: u32,
+    pub next_time: Option<i64>,
+}
+
 /// Výsledek analýzy města.
 #[derive(Debug, Clone, Serialize)]
 pub struct TownAnalysis {
@@ -70,6 +82,7 @@ pub struct TownAnalysis {
     pub friend_list_entries: usize,
     pub game_objects: usize,
     pub special_events: usize,
+    pub spendables: Vec<TownSpendable>,
     pub land_block_width: Option<u32>,
     pub land_block_height: Option<u32>,
     pub land_blocks_unlocked: Option<usize>,
@@ -102,6 +115,7 @@ impl TownAnalysis {
             friend_list_entries: 0,
             game_objects: 0,
             special_events: 0,
+            spendables: Vec::new(),
             land_block_width: None,
             land_block_height: None,
             land_blocks_unlocked: None,
@@ -605,6 +619,26 @@ pub fn analyze_town(bytes: &[u8]) -> TownAnalysis {
             .as_ref()
             .map(|events| events.special_event.len())
             .unwrap_or(0),
+        spendables: land
+            .spendables_data
+            .as_ref()
+            .map(|data| {
+                data.spendable
+                    .iter()
+                    .map(|element| {
+                        let spendable_type = element.r#type.unwrap_or(0);
+                        let known = crate::currency_names::currency_name(spendable_type);
+                        TownSpendable {
+                            spendable_type,
+                            name: known.map(|entry| entry.name),
+                            internal_name: known.map(|entry| entry.internal_name),
+                            amount: element.amount.unwrap_or(0),
+                            next_time: element.next_time,
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
         land_block_width: inner.and_then(|i| i.land_block_width),
         land_block_height: inner.and_then(|i| i.land_block_height),
         land_blocks_unlocked,
@@ -694,6 +728,21 @@ mod tests {
                 friend_id: Some("222".to_owned()),
                 ..Default::default()
             }],
+            spendables_data: Some(lm::SpendablesData {
+                header: header(60),
+                spendable: vec![
+                    data::SpendableElement {
+                        r#type: Some(105_000),
+                        amount: Some(1234),
+                        ..Default::default()
+                    },
+                    data::SpendableElement {
+                        r#type: Some(999_999_999),
+                        amount: Some(7),
+                        ..Default::default()
+                    },
+                ],
+            }),
             ..Default::default()
         };
         land.encode_to_vec()
@@ -712,6 +761,11 @@ mod tests {
         assert_eq!(analysis.jobs, 1);
         assert_eq!(analysis.quests, 1);
         assert_eq!(analysis.land_blocks_unlocked, Some(2));
+        assert_eq!(analysis.spendables.len(), 2);
+        assert_eq!(analysis.spendables[0].spendable_type, 105_000);
+        assert_eq!(analysis.spendables[0].name, Some("Real Estate Value"));
+        assert_eq!(analysis.spendables[0].amount, 1234);
+        assert_eq!(analysis.spendables[1].name, None);
         assert_eq!(analysis.error_count(), 0);
         assert_eq!(analysis.warn_count(), 0);
         assert!(analysis.gzip_bytes > 0);

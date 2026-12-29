@@ -2450,6 +2450,14 @@ async fn town_analysis_api_requires_admin_and_reports_states() {
             build_state: Some(5),
             ..Default::default()
         }],
+        spendables_data: Some(crate::proto::data::land_message::SpendablesData {
+            header: None,
+            spendable: vec![crate::proto::data::SpendableElement {
+                r#type: Some(105_000),
+                amount: Some(777),
+                next_time: None,
+            }],
+        }),
         ..Default::default()
     };
     let land_path = fx.state.config.data_directory.join("111").join("111.land");
@@ -2468,6 +2476,9 @@ async fn town_analysis_api_requires_admin_and_reports_states() {
     assert_eq!(json["status"], "ok");
     assert_eq!(json["level"], 9);
     assert_eq!(json["buildings"], 1);
+    assert_eq!(json["spendables"][0]["type"], 105_000);
+    assert_eq!(json["spendables"][0]["name"], "Real Estate Value");
+    assert_eq!(json["spendables"][0]["amount"], 777);
     assert!(json["parts"].as_array().is_some_and(|p| !p.is_empty()));
     assert!(json["checks"].as_array().is_some_and(|c| !c.is_empty()));
 
@@ -2562,7 +2573,17 @@ async fn admin_currency_editor_balances_updates_backup_and_audit() {
     assert_eq!(json["donuts"], 25);
     assert_eq!(json["money"], 1234);
     assert_eq!(json["spendables"][0]["type"], 10);
+    assert_eq!(json["spendables"][0]["name"], "Shattered Token");
+    assert_eq!(json["spendables"][0]["internalName"], "ShatteredToken");
     assert_eq!(json["spendables"][0]["amount"], 50);
+    // Slovník pro našeptávání nového typu v editoru.
+    let names = json["currencyNames"].as_array().unwrap();
+    assert!(names.len() > 400);
+    assert!(
+        names
+            .iter()
+            .any(|pair| pair[0] == 105_000 && pair[1] == "Real Estate Value")
+    );
 
     // Donuty add přes currency_store.
     let response = call_json(

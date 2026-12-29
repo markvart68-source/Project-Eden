@@ -1226,8 +1226,11 @@ pub(super) fn currency_balances(state: &AppState, user: &UserRecord) -> Value {
                         .spendables
                         .iter()
                         .map(|s| {
+                            let known = crate::currency_names::currency_name(s.spendable_type);
                             json!({
                                 "type": s.spendable_type,
+                                "name": known.map(|entry| entry.name),
+                                "internalName": known.map(|entry| entry.internal_name),
                                 "amount": s.amount,
                                 "nextTime": s.next_time,
                             })
@@ -1249,6 +1252,12 @@ pub(super) fn currency_balances(state: &AppState, user: &UserRecord) -> Value {
         "donuts": donuts,
         "money": money,
         "spendables": spendables,
+        // Slovník známých měn pro našeptávání nového typu
+        // v editoru (datalist): [typ, název].
+        "currencyNames": crate::currency_names::CURRENCY_NAMES
+            .iter()
+            .map(|entry| json!([entry.spendable_type, entry.name]))
+            .collect::<Vec<_>>(),
     })
 }
 

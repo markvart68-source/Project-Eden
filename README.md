@@ -719,6 +719,19 @@ v konfiguraci):
   z parametru, takže cizí účet upravit nejde. Změny mají
   rate limit 30 úprav za 10 minut na hráče.
 
+Speciální měny se v editoru i analyzátoru města ukazují
+s názvem a typem, například *Real Estate Value (105000)*;
+při přidávání nového typu editor názvy našeptává. Slovník
+548 měn (`src/currency_names.rs`) je vygenerovaný z DLC
+gamescriptů projektu
+[Project-Springfield-DLC](https://github.com/Project-Springfield/Project-Springfield-DLC)
+(commit `d78e8af`, licence MIT); neznámý typ se ukáže jako
+*Typ <id>*. Přegenerování po aktualizaci DLC dat:
+
+```text
+python3 tools/generate_currency_names.py <cesta>/Main/gamescripts
+```
+
 Donuty jdou dál přes `donuts.txt` (zdroj pravdy) se
 synchronizací `.currency`; nastavení přesné hodnoty zapíše
 i `total_awarded`, přidání zvýší obojí, odebrání sníží jen

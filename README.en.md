@@ -752,6 +752,20 @@ Both dashboards include a currency editor, always enabled
   parameter, so another account cannot be changed. Changes
   are rate limited to 30 edits per 10 minutes per player.
 
+Special currencies are shown with a name and type in the
+editor and the town analyzer, for example
+*Real Estate Value (105000)*; when adding a new type the
+editor suggests names. The dictionary of 548 currencies
+(`src/currency_names.rs`) is generated from the DLC
+gamescripts of
+[Project-Springfield-DLC](https://github.com/Project-Springfield/Project-Springfield-DLC)
+(commit `d78e8af`, MIT license); an unknown type is shown as
+*Type <id>*. Regenerate after updating the DLC data:
+
+```text
+python3 tools/generate_currency_names.py <path>/Main/gamescripts
+```
+
 Donuts still go through `donuts.txt` (source of truth) with
 `.currency` synchronization; setting an exact value also
 writes `total_awarded`, adding increases both, subtracting
