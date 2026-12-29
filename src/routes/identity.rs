@@ -119,9 +119,11 @@ fn checked_user(state: &AppState, headers: &HeaderMap, who: &str) -> Result<User
 }
 
 async fn no_mediator() -> Response {
+    // Klient 4.69.5 volá prázdné pid při startu; 404 ho shazovalo,
+    // prázdný seznam person je bezpečná odpověď.
     (
-        StatusCode::NOT_FOUND,
-        axum::Json(json!({ "error": "not_found", "error_description": "no mediator found" })),
+        StatusCode::OK,
+        axum::Json(json!({ "personas": { "persona": [] } })),
     )
         .into_response()
 }

@@ -28,6 +28,10 @@ pub fn router() -> Router<AppState> {
             post(create_whole_land_token),
         )
         .route(
+            "/bg_gameserver_plugin/protoWholeLandToken/{mayhem_id}/",
+            post(create_whole_land_token),
+        )
+        .route(
             "/bg_gameserver_plugin/checkToken/{mayhem_id}/protoWholeLandToken/",
             get(check_whole_land_token),
         )
@@ -45,6 +49,10 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/bg_gameserver_plugin/protoland/{land_id}",
+            get(get_land).post(save_land).put(save_land),
+        )
+        .route(
+            "/bg_gameserver_plugin/protoland/{land_id}/",
             get(get_land).post(save_land).put(save_land),
         )
 }

@@ -30,6 +30,10 @@ pub fn router() -> Router<AppState> {
             get(get_currency),
         )
         .route(
+            "/bg_gameserver_plugin/protocurrency/{land_id}/",
+            get(get_currency),
+        )
+        .route(
             "/bg_gameserver_plugin/extraLandUpdate/{land_id}/protoland/",
             post(extra_land_update),
         )

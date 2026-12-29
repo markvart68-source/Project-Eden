@@ -89,6 +89,7 @@ pub fn router(config: &crate::config::Config) -> Router<AppState> {
         .nest("/director/api", platform::director_router())
         .nest("/user/api", platform::user_router())
         .nest("/tracking/api", telemetry::tracking_api_router())
+        .merge(telemetry::pin_events_router())
         // Fáze 3: /probe, /connect/* a /proxy/identity/*
         .merge(connect::router())
         .nest("/proxy/identity", identity::router())

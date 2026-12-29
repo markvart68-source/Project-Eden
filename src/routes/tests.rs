@@ -809,3 +809,35 @@ async fn save_land_rejects_invalid_and_empty_over_existing() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(std::fs::read(&land_path).unwrap(), new_land);
 }
+
+#[tokio::test]
+async fn client_469_startup_endpoints_with_trailing_slashes() {
+    let fx = fixture();
+    let base = "/mh/games/bg_gameserver_plugin";
+
+    // Přesná cesta klienta 4.69.5 včetně lomítka a force parametru.
+    let (status, body) = call(
+        &fx.app,
+        "POST",
+        &format!("{base}/protoWholeLandToken/111/?force=1"),
+        Some("token-a"),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let created = data::WholeLandTokenResponse::decode(body.as_slice()).unwrap();
+    assert!(created.token.is_some_and(|token| !token.is_empty()));
+    assert_eq!(created.conflict, Some(false));
+
+    // trackinglog s lomítkem a pinEvents přijmou a vrátí OK XML.
+    let log = data::ClientLogMessage::default().encode_to_vec();
+    for uri in [
+        format!("{base}/trackinglog/"),
+        "/pinEvents".to_owned(),
+        "/pinEvents/".to_owned(),
+    ] {
+        let (status, body) = call(&fx.app, "POST", &uri, None, Body::from(log.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert!(text(&body).contains("<URI>OK</URI>"), "{uri}");
+    }
+}

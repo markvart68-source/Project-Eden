@@ -327,8 +327,13 @@ async fn identity_personas_geo_links_and_progreg() {
         Body::empty(),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(json(&body)["error"], "not_found");
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        json(&body)["personas"]["persona"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 
     // Hledání person (přesné i wildcard) a prázdný výsledek.
     for uri in [

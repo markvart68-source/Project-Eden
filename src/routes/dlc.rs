@@ -9,7 +9,11 @@
 
 use std::path::{Component, PathBuf};
 
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
 use axum::Router;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -86,14 +90,26 @@ async fn serve_dlc(State(state): State<AppState>, Path(path): Path<String>) -> R
     };
     let local_path = dlc_dir(&state).join(&relative);
 
-    if let Ok(bytes) = tokio::fs::read(&local_path).await {
+    if let Ok(file) = tokio::fs::File::open(&local_path).await
+        && let Ok(metadata) = file.metadata().await
+        && metadata.is_file()
+    {
         metrics::counter!("dlc_requests_total", "result" => "cache_hit").increment(1);
-        return (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, content_type(&local_path))],
-            bytes,
-        )
-            .into_response();
+        // Streamovat po blocích, nečíst celý balíček do paměti;
+        // Content-Length umožní klientovi průběh stahování.
+        let stream = FileStream {
+            file,
+            buf: vec![0u8; 64 * 1024],
+        };
+        let mut response = Body::from_stream(stream).into_response();
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static(content_type(&local_path)),
+        );
+        if let Ok(value) = axum::http::HeaderValue::from_str(&metadata.len().to_string()) {
+            response.headers_mut().insert(header::CONTENT_LENGTH, value);
+        }
+        return response;
     }
 
     // Chybí lokálně: stáhnout jen z konfigurovaného upstreamu.
@@ -152,6 +168,34 @@ async fn serve_dlc(State(state): State<AppState>, Path(path): Path<String>) -> R
         bytes,
     )
         .into_response()
+}
+
+/// Stream souboru po blocích pro DLC balíčky.
+struct FileStream {
+    file: tokio::fs::File,
+    buf: Vec<u8>,
+}
+
+impl futures_core::Stream for FileStream {
+    type Item = Result<Bytes, std::io::Error>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        use tokio::io::AsyncRead;
+        let this = &mut *self;
+        let mut read_buf = tokio::io::ReadBuf::new(&mut this.buf);
+        match Pin::new(&mut this.file).poll_read(cx, &mut read_buf) {
+            Poll::Ready(Ok(())) => {
+                let filled = read_buf.filled();
+                if filled.is_empty() {
+                    Poll::Ready(None)
+                } else {
+                    Poll::Ready(Some(Ok(Bytes::copy_from_slice(filled))))
+                }
+            }
+            Poll::Ready(Err(err)) => Poll::Ready(Some(Err(err))),
+            Poll::Pending => Poll::Pending,
+        }
+    }
 }
 
 #[cfg(test)]

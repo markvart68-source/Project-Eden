@@ -4,6 +4,17 @@
 
 ### Fixed
 
+- Real client 4.69.5 startup endpoints: trailing-slash variants
+  of `protoWholeLandToken` (including `?force=1`), `protoland`,
+  `protocurrency`, `trackinglog` and `trackingmetrics` now match
+  instead of returning 404, `POST /pinEvents` telemetry is
+  accepted with the OK resources response, and
+  `GET /proxy/identity/pids//personas` with an empty pid returns
+  an empty persona list instead of 404. DLC packages are now
+  streamed in blocks with `Content-Length` instead of being read
+  whole into memory, and zip/octet-stream responses are excluded
+  from gzip compression so large DLC packages are not recompressed.
+
 - APK patcher startup crash fixes found on a real device: the
   `armeabi-v7a/libscorpio.so` length-instruction offsets were
   `0x10000` too high (public rules), so the patch overwrote

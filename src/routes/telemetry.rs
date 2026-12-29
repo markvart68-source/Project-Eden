@@ -30,8 +30,13 @@ pub fn tracking_api_router() -> Router<AppState> {
 pub fn games_router() -> Router<AppState> {
     Router::new()
         .route("/bg_gameserver_plugin/trackinglog", post(tracking_log))
+        .route("/bg_gameserver_plugin/trackinglog/", post(tracking_log))
         .route(
             "/bg_gameserver_plugin/trackingmetrics",
+            post(tracking_metrics),
+        )
+        .route(
+            "/bg_gameserver_plugin/trackingmetrics/",
             post(tracking_metrics),
         )
 }
@@ -56,5 +61,16 @@ async fn tracking_log(body: Bytes) -> Response {
 }
 
 async fn tracking_metrics() -> Response {
+    xml_response(OK_RESOURCES_XML)
+}
+
+/// Mount `/pinEvents` – telemetrie klienta 4.69.5, přijmout a zahodit.
+pub fn pin_events_router() -> Router<AppState> {
+    Router::new()
+        .route("/pinEvents", post(pin_events))
+        .route("/pinEvents/", post(pin_events))
+}
+
+async fn pin_events() -> Response {
     xml_response(OK_RESOURCES_XML)
 }
