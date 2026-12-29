@@ -74,3 +74,17 @@ pub fn pin_events_router() -> Router<AppState> {
 async fn pin_events() -> Response {
     xml_response(OK_RESOURCES_XML)
 }
+
+/// Registrace zařízení pro push notifikace klienta 4.69.5.
+/// Originál endpoint nemá; klient volá `POST /games/48302/devices`
+/// po načtení města a 404 je zbytečná chyba v logu. Registraci
+/// přijmeme a zahodíme, push notifikace server neposílá.
+pub fn devices_router() -> Router<AppState> {
+    Router::new()
+        .route("/games/{game_id}/devices", post(register_device))
+        .route("/games/{game_id}/devices/", post(register_device))
+}
+
+async fn register_device() -> Response {
+    axum::Json(json!({"status": "ok"})).into_response()
+}

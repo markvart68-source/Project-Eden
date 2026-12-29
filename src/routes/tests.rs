@@ -840,4 +840,11 @@ async fn client_469_startup_endpoints_with_trailing_slashes() {
         assert_eq!(status, StatusCode::OK, "{uri}");
         assert!(text(&body).contains("<URI>OK</URI>"), "{uri}");
     }
+
+    // Registrace zařízení po načtení města, obě varianty cesty.
+    for uri in ["/games/48302/devices", "/games/48302/devices/"] {
+        let (status, body) = call(&fx.app, "POST", uri, None, Body::empty()).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(text(&body), "{\"status\":\"ok\"}", "{uri}");
+    }
 }

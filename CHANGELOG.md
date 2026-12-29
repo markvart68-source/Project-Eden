@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Real client 4.69.5 device registration after town load:
+  `POST /games/48302/devices` (and the trailing-slash variant)
+  is now accepted with a JSON `{"status":"ok"}` response
+  instead of returning 404. The original server has no such
+  endpoint; registration data is accepted and discarded, the
+  server sends no push notifications.
+
 ## v0.1.0-alpha.18 — 2026-12-29
 
 ### Fixed
