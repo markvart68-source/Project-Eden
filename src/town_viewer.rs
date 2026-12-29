@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use prost::Message;
@@ -106,8 +106,9 @@ struct CachedCatalog {
     path: PathBuf,
     modified: Option<SystemTime>,
     len: u64,
-    catalog: Option<SpriteCatalog>,
+    catalog: Option<Arc<SpriteCatalog>>,
     error: Option<String>,
+    version: String,
 }
 
 /// Cache sprite katalogu s přenačtením při změně souboru
@@ -119,8 +120,11 @@ pub struct TownViewerAssets {
 }
 
 pub struct CatalogState {
-    pub catalog: Option<SpriteCatalog>,
+    pub catalog: Option<Arc<SpriteCatalog>>,
     pub error: Option<String>,
+    /// Otisk katalogu (obsah souboru, případně chyba/chybění)
+    /// pro klíč cache rozložení a základy názvů spritů.
+    pub version: String,
 }
 
 impl TownViewerAssets {
@@ -138,23 +142,33 @@ impl TownViewerAssets {
             return CatalogState {
                 catalog: cached.catalog.clone(),
                 error: cached.error.clone(),
+                version: cached.version.clone(),
             };
         }
-        let (catalog, error) = match metadata {
-            None => (None, None),
+        let (catalog, error, version) = match metadata {
+            None => (None, None, format!("missing:{}", path.display())),
             Some(meta) if meta.len() > MAX_CATALOG_BYTES => (
                 None,
                 Some(format!(
                     "sprite_catalog.json is larger than {} MiB",
                     MAX_CATALOG_BYTES / 1024 / 1024
                 )),
+                format!("too-large:{}:{len}", path.display()),
             ),
             Some(_) => match std::fs::read(&path) {
-                Ok(bytes) => match serde_json::from_slice::<SpriteCatalog>(&bytes) {
-                    Ok(catalog) => (Some(catalog), None),
-                    Err(err) => (None, Some(format!("sprite_catalog.json: {err}"))),
-                },
-                Err(err) => (None, Some(format!("sprite_catalog.json: {err}"))),
+                Ok(bytes) => {
+                    use sha2::{Digest, Sha256};
+                    let version = format!("{:x}", Sha256::digest(&bytes));
+                    match serde_json::from_slice::<SpriteCatalog>(&bytes) {
+                        Ok(catalog) => (Some(Arc::new(catalog)), None, version),
+                        Err(err) => (None, Some(format!("sprite_catalog.json: {err}")), version),
+                    }
+                }
+                Err(err) => (
+                    None,
+                    Some(format!("sprite_catalog.json: {err}")),
+                    format!("unreadable:{}:{len}", path.display()),
+                ),
             },
         };
         *cache = Some(CachedCatalog {
@@ -163,8 +177,13 @@ impl TownViewerAssets {
             len,
             catalog: catalog.clone(),
             error: error.clone(),
+            version: version.clone(),
         });
-        CatalogState { catalog, error }
+        CatalogState {
+            catalog,
+            error,
+            version,
+        }
     }
 }
 
@@ -308,6 +327,18 @@ pub struct TownLayout {
     pub dlc_packages: usize,
     pub dlc_entries: usize,
     pub dlc_error: Option<String>,
+    /// Čas snímku města (mtime souboru, jinak čas načtení),
+    /// unix milisekundy. Viewer ukazuje statický snímek,
+    /// ne živý pohled; nové uložení hráče se projeví až
+    /// po ručním obnovení.
+    pub snapshot_at_ms: i64,
+    /// Krátký otisk bajtů města (prvních 16 hex znaků
+    /// SHA-256) – verze snímku pro UI/API.
+    pub snapshot_id: String,
+    /// Velikost snímku města v bajtech.
+    pub snapshot_bytes: usize,
+    /// "hit" | "miss" – zda rozložení přišlo z cache.
+    pub layout_cache: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -383,7 +414,7 @@ pub fn town_layout(bytes: &[u8], catalog_state: &CatalogState) -> TownLayout {
         terrain: Vec::new(),
         bounds: None,
         catalog_installed: catalog.is_some_and(|c| !c.is_empty()),
-        catalog_entries: catalog.map_or(0, SpriteCatalog::len),
+        catalog_entries: catalog.map_or(0, |catalog| catalog.len()),
         catalog_error: catalog_state.error.clone(),
         objects_with_sprite: 0,
         sprite_source: "schematic",
@@ -391,6 +422,10 @@ pub fn town_layout(bytes: &[u8], catalog_state: &CatalogState) -> TownLayout {
         dlc_packages: 0,
         dlc_entries: 0,
         dlc_error: None,
+        snapshot_at_ms: 0,
+        snapshot_id: String::new(),
+        snapshot_bytes: bytes.len(),
+        layout_cache: "miss",
     };
     if bytes.is_empty() {
         layout.status = "empty";
@@ -571,8 +606,9 @@ mod tests {
     fn layout_with_and_without_catalog() {
         let catalog: SpriteCatalog = serde_json::from_str(catalog_json()).unwrap();
         let state = CatalogState {
-            catalog: Some(catalog),
+            catalog: Some(Arc::new(catalog)),
             error: None,
+            version: "test".to_owned(),
         };
         let layout = town_layout(&town_bytes(), &state);
         assert_eq!(layout.status, "ok");
@@ -591,6 +627,7 @@ mod tests {
         let empty = CatalogState {
             catalog: None,
             error: None,
+            version: "empty".to_owned(),
         };
         let layout = town_layout(&town_bytes(), &empty);
         assert!(!layout.catalog_installed);
@@ -609,7 +646,7 @@ mod tests {
         assert!(assets.catalog(&dir).catalog.is_none());
         std::fs::write(dir.join("sprite_catalog.json"), catalog_json()).unwrap();
         let state = assets.catalog(&dir);
-        assert_eq!(state.catalog.as_ref().map(SpriteCatalog::len), Some(2));
+        assert_eq!(state.catalog.as_ref().map(|catalog| catalog.len()), Some(2));
         // Poškozený katalog: chyba, ne pád.
         std::fs::write(dir.join("sprite_catalog.json"), "{oops").unwrap();
         let state = assets.catalog(&dir);

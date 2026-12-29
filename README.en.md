@@ -869,6 +869,19 @@ touch pan, wheel/pinch/button zoom, building search by
 name, click-for-detail, toggles for labels, roads/rivers,
 decorations and snow sprite variants, and view reset.
 Only the visible area is drawn and sprites load lazily.
+The viewer shows a static town snapshot: the UI reports
+"state as of HH:MM:SS" and a new save by an actively
+playing player appears only after the *Refresh* button,
+with no automatic live redraw. Safeguards for actively
+played towns: layouts are cached by town byte fingerprint
+plus catalog/DLC index version (LRU, 32 MiB cap; the API
+reports `snapshotAtMs`, `snapshotId` and `layoutCache`),
+parsing runs off the async threads and concurrent layout
+generation is semaphore-limited (503 + `Retry-After` when
+busy, cache hits need no permit), viewing is rate limited
+(player 60/min, admin 180/min, 429 + `Retry-After`), and
+the friends' town list caches status and level by file
+mtime+size so unchanged towns are not re-read or decoded.
 
 The sprite catalog and images are not part of Project
 Eden. **Complete DLC in `dlc/` is enough** and the viewer

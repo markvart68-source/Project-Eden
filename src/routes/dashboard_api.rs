@@ -2978,93 +2978,210 @@ async fn gamedata_detail(
 
 // --- Town viewer ---
 
-/// Extra sprite názvy z dodaného katalogu pro DLC index
-/// (aby se indexovaly i sprity, které slovník BSv2 nezná).
-fn catalog_sprite_stems(
-    catalog: Option<&crate::town_viewer::SpriteCatalog>,
-) -> std::collections::HashSet<String> {
-    let mut stems = std::collections::HashSet::new();
-    if let Some(catalog) = catalog {
-        for entry in catalog
-            .buildings
-            .values()
-            .chain(catalog.decorations.values())
-        {
-            if !entry.sprite.is_empty() {
-                stems.insert(entry.sprite.to_ascii_lowercase());
-            }
-        }
-    }
-    stems
-}
-
 /// Stav DLC indexu; při zapnutém DLC zdroji indexaci spustí
-/// na pozadí (dashboard na ni nečeká).
+/// na pozadí (dashboard na ni nečeká). Základy názvů spritů
+/// z dodaného katalogu se počítají jen při změně katalogu
+/// (cache v `town_viewer_guard`), ne při každém požadavku.
 fn dlc_index_status(
     state: &AppState,
-    extra: &std::collections::HashSet<String>,
+    supplied: &crate::town_viewer::CatalogState,
 ) -> crate::town_viewer_dlc::DlcIndexStatus {
     if !state.config.town_viewer_dlc_enabled {
         return crate::town_viewer_dlc::DlcIndexStatus::disabled();
     }
+    let extra = state
+        .town_viewer_guard
+        .catalog_stems(&supplied.version, supplied.catalog.as_deref());
     state.town_viewer_dlc.ensure_background(
         &state.config.dlc_directory,
         &state.config.town_viewer_cache_dir,
-        extra,
+        &extra,
     )
 }
 
+/// Generování rozložení je přetížené (semafor vieweru);
+/// handler vrátí 503 + `Retry-After`.
+#[derive(Debug)]
+pub(super) struct TownViewerBusy;
+
+/// 503 odpověď při přetížení generování rozložení.
+pub(super) fn town_viewer_busy_response() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(header::RETRY_AFTER, "2")],
+        axum::Json(json!({
+            "success": false,
+            "error": "Town viewer is busy, try again shortly"
+        })),
+    )
+        .into_response()
+}
+
+/// 429 odpověď rate limitu prohlížení měst.
+pub(super) fn town_viewer_rate_limited_response(retry_after: std::time::Duration) -> Response {
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        [(
+            header::RETRY_AFTER,
+            retry_after.as_secs().max(1).to_string(),
+        )],
+        axum::Json(json!({
+            "success": false,
+            "error": "Too many town views, slow down"
+        })),
+    )
+        .into_response()
+}
+
 /// Rozložení města hráče pro town viewer (admin i user
-/// dashboard; oprávnění řeší volající handler).
+/// dashboard; oprávnění a rate limit řeší volající handler).
+/// Volat jen z `spawn_blocking` (handlery to dělají přes
+/// `blocking`), parsování města nikdy neběží na async
+/// vláknech a nové generování navíc drží semafor guardu.
+///
+/// Pojistky pro aktivně hraná města: čte se jeden snímek
+/// bajtů z town cache/disku (uložení města je atomické,
+/// takže snímek je vždy celá stará, nebo celá nová verze),
+/// rozložení se cachuje podle otisku bajtů + verze katalogu
+/// a DLC indexu a odpověď nese čas a otisk snímku.
 ///
 /// Priorita zdrojů spritů: 1) dodané sprity
 /// v `town_viewer_assets_dir`, 2) přímé DLC
 /// z `dlc_directory` (včetně syntetického katalogu, když
 /// provozovatel katalog nedodal), 3) schematický režim.
-pub(super) fn town_layout_json(state: &AppState, user: &UserRecord) -> Value {
+pub(super) fn town_layout_json(
+    state: &AppState,
+    user: &UserRecord,
+) -> Result<Value, TownViewerBusy> {
+    use sha2::{Digest, Sha256};
     let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
     let supplied = state
         .town_viewer_assets
         .catalog(&state.config.town_viewer_assets_dir);
-    let extra = catalog_sprite_stems(supplied.catalog.as_ref());
-    let dlc_status = dlc_index_status(state, &extra);
+    let dlc_status = dlc_index_status(state, &supplied);
     let dlc_ready = if state.config.town_viewer_dlc_enabled {
         state.town_viewer_dlc.ready()
     } else {
         None
     };
     // Bez dodaného katalogu použijeme syntetický z DLC.
-    let catalog_state = if supplied
+    let (catalog_state, catalog_version) = if supplied
         .catalog
         .as_ref()
         .is_some_and(|catalog| !catalog.is_empty())
     {
-        supplied
+        let version = format!("supplied:{}", supplied.version);
+        (supplied, version)
     } else if let Some((_, synthetic)) = &dlc_ready
         && !synthetic.is_empty()
     {
-        crate::town_viewer::CatalogState {
-            catalog: Some((**synthetic).clone()),
-            error: supplied.error.clone(),
-        }
+        let version = format!("synthetic:{}", supplied.version);
+        (
+            crate::town_viewer::CatalogState {
+                catalog: Some(std::sync::Arc::clone(synthetic)),
+                error: supplied.error.clone(),
+                version: supplied.version.clone(),
+            },
+            version,
+        )
     } else {
-        supplied
+        let version = format!("none:{}", supplied.version);
+        (supplied, version)
     };
-    let bytes = land_path(state, user)
-        .and_then(|path| state.town_cache.read(&mayhem_id, &path).ok())
+    let dlc_version = match &dlc_ready {
+        Some((index, _)) => format!("ready:{}", index.fingerprint),
+        None => format!(
+            "{}:{}:{}:{}",
+            dlc_status.state,
+            dlc_status.packages,
+            dlc_status.entries,
+            dlc_status.error.as_deref().unwrap_or_default()
+        ),
+    };
+
+    // Snímek města: metadata před i po čtení; když se soubor
+    // mezitím změnil (hráč právě uložil), čas snímku je čas
+    // načtení a otisk pořád přesně odpovídá přečteným bajtům.
+    let path = land_path(state, user);
+    let metadata_before = path.as_ref().and_then(|path| std::fs::metadata(path).ok());
+    let bytes = path
+        .as_ref()
+        .and_then(|path| state.town_cache.read(&mayhem_id, path).ok())
         .unwrap_or_default();
-    let mut layout = crate::town_viewer::town_layout(&bytes, &catalog_state);
+    let metadata_after = path.as_ref().and_then(|path| std::fs::metadata(path).ok());
+    let snapshot_at_ms = match (&metadata_before, &metadata_after) {
+        (Some(before), Some(after))
+            if before.len() == after.len()
+                && before.modified().ok() == after.modified().ok()
+                && after.len() == bytes.len() as u64 =>
+        {
+            after
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|duration| i64::try_from(duration.as_millis()).ok())
+                .unwrap_or_else(now_ms)
+        }
+        _ => now_ms(),
+    };
+    let town_hash = format!("{:x}", Sha256::digest(&bytes));
+    let snapshot_id = town_hash.chars().take(16).collect::<String>();
+    let cache_key = crate::town_viewer_guard::LayoutCacheKey {
+        mayhem_id: mayhem_id.clone(),
+        town_hash,
+        town_len: bytes.len(),
+        catalog_version,
+        dlc_version,
+    };
+    let (cached, cache_hit) = match state.town_viewer_guard.layout_get(&cache_key) {
+        Some(cached) => (cached, true),
+        None => {
+            // Nové generování jen s permitem; cache zásahy
+            // permit nepotřebují a přetížení vrací 503.
+            let _permit = state
+                .town_viewer_guard
+                .try_acquire_layout()
+                .ok_or(TownViewerBusy)?;
+            // Mezitím mohl stejné město vygenerovat jiný divák.
+            match state.town_viewer_guard.layout_get(&cache_key) {
+                Some(cached) => (cached, true),
+                None => {
+                    let layout = crate::town_viewer::town_layout(&bytes, &catalog_state);
+                    let estimated_bytes =
+                        crate::town_viewer_guard::estimate_layout_bytes(&layout, bytes.len());
+                    let cached = std::sync::Arc::new(crate::town_viewer_guard::CachedLayout {
+                        layout,
+                        snapshot_at_ms,
+                        snapshot_id: snapshot_id.clone(),
+                        estimated_bytes,
+                    });
+                    state
+                        .town_viewer_guard
+                        .layout_put(cache_key, std::sync::Arc::clone(&cached));
+                    (cached, false)
+                }
+            }
+        }
+    };
+    let mut layout = cached.layout.clone();
+    // Čas snímku z aktuálního statu (stejný obsah uložený
+    // znovu má novější mtime), otisk vždy z bajtů.
+    layout.snapshot_at_ms = snapshot_at_ms;
+    layout.snapshot_id = snapshot_id;
+    layout.snapshot_bytes = bytes.len();
+    layout.layout_cache = if cache_hit { "hit" } else { "miss" };
     layout.dlc_index_status = dlc_status.state;
     layout.dlc_packages = dlc_status.packages;
     layout.dlc_entries = dlc_status.entries;
     layout.dlc_error = dlc_status.error.clone();
     // Zdroj každého sprite: dodaný soubor > DLC > indexace >
-    // schematický.
+    // schematický. Existence dodaných souborů se krátce
+    // cachuje v guardu, ne statuje při každém požadavku.
     let mut sources = std::collections::HashSet::new();
     for sprite in layout.sprites.values_mut() {
         let supplied_file = sprite.paths.get("neutral").is_some_and(|path| {
             crate::town_viewer::safe_sprite_path(&state.config.town_viewer_assets_dir, path)
-                .is_some_and(|full| full.is_file())
+                .is_some_and(|full| state.town_viewer_guard.supplied_sprite_exists(&full))
         });
         sprite.source = if supplied_file {
             "assets"
@@ -3111,7 +3228,7 @@ pub(super) fn town_layout_json(state: &AppState, user: &UserRecord) -> Value {
     value["playerName"] = json!(user.user_name);
     value["assetsDir"] = json!(state.config.town_viewer_assets_dir.display().to_string());
     value["dlcDir"] = json!(state.config.dlc_directory.display().to_string());
-    value
+    Ok(value)
 }
 
 /// Souhrn města pro výběr v town vieweru hráče: jméno,
@@ -3127,23 +3244,50 @@ pub(super) fn town_viewer_summary(
         Some(path) => PathBuf::from(path),
         None => user_dir(state, mayhem_id).join(format!("{mayhem_id}.land")),
     };
-    let bytes = state.town_cache.read(mayhem_id, &path).unwrap_or_default();
-    let (status, level) = if bytes.is_empty() {
-        ("missing", None)
-    } else {
-        match crate::proto::data::LandMessage::decode(&bytes[..]) {
-            Ok(land) => (
-                "exists",
-                land.user_data.as_ref().and_then(|user| user.level),
-            ),
-            Err(_) => ("corrupt", None),
+    // Stav a úroveň se cachují podle mtime+velikosti souboru:
+    // seznam přátel pak při nezměněných městech nic nečte
+    // ani nedekóduje, jen statuje soubory.
+    let metadata = std::fs::metadata(&path).ok();
+    let modified = metadata.as_ref().and_then(|meta| meta.modified().ok());
+    let len = metadata.as_ref().map_or(0, std::fs::Metadata::len);
+    let summary = match state
+        .town_viewer_guard
+        .summary_get(mayhem_id, &path, modified, len)
+    {
+        Some(summary) => summary,
+        None => {
+            let bytes = if len == 0 {
+                Vec::new()
+            } else {
+                state
+                    .town_cache
+                    .read(mayhem_id, &path)
+                    .map(|bytes| bytes.to_vec())
+                    .unwrap_or_default()
+            };
+            let (status, level) = if bytes.is_empty() {
+                ("missing", None)
+            } else {
+                match crate::proto::data::LandMessage::decode(&bytes[..]) {
+                    Ok(land) => (
+                        "exists",
+                        land.user_data.as_ref().and_then(|user| user.level),
+                    ),
+                    Err(_) => ("corrupt", None),
+                }
+            };
+            let summary = crate::town_viewer_guard::TownSummary { status, level };
+            state
+                .town_viewer_guard
+                .summary_put(mayhem_id, &path, modified, len, summary.clone());
+            summary
         }
     };
     json!({
         "mayhemId": mayhem_id,
         "username": user_name,
-        "level": level,
-        "townStatus": status,
+        "level": summary.level,
+        "townStatus": summary.status,
         "isSelf": is_self,
     })
 }
@@ -3161,12 +3305,22 @@ async fn savefiles_town_layout(
     let Some(mayhem_id) = query.mayhem_id else {
         return currency_error(StatusCode::BAD_REQUEST, "No mayhemId given");
     };
+    let actor = admin_actor(&state, &headers).actor;
     blocking(move || {
+        if let Some(retry_after) = state.town_viewer_guard.check_rate(
+            &format!("town-viewer-admin:{actor}"),
+            crate::town_viewer_guard::ADMIN_VIEW_LIMIT_PER_MINUTE,
+        ) {
+            return town_viewer_rate_limited_response(retry_after);
+        }
         let user = match state.db.user_by_mayhem_id(&mayhem_id) {
             Ok(Some(user)) => user,
             _ => return currency_error(StatusCode::NOT_FOUND, "No such player"),
         };
-        axum::Json(town_layout_json(&state, &user)).into_response()
+        match town_layout_json(&state, &user) {
+            Ok(value) => axum::Json(value).into_response(),
+            Err(TownViewerBusy) => town_viewer_busy_response(),
+        }
     })
     .await
 }
@@ -3229,6 +3383,9 @@ async fn town_viewer_sprite(
         if let Ok(metadata) = std::fs::metadata(&path)
             && metadata.is_file()
         {
+            state
+                .town_viewer_guard
+                .remember_supplied_sprite(&path, true);
             if metadata.len() > crate::town_viewer::MAX_SPRITE_BYTES {
                 return currency_error(StatusCode::PAYLOAD_TOO_LARGE, "Sprite too large");
             }
@@ -3263,6 +3420,9 @@ async fn town_viewer_sprite(
             };
         }
         // 2) Přímo z DLC.
+        state
+            .town_viewer_guard
+            .remember_supplied_sprite(&path, false);
         if !state.config.town_viewer_dlc_enabled {
             return currency_error(StatusCode::NOT_FOUND, "Sprite not found");
         }
@@ -3272,8 +3432,7 @@ async fn town_viewer_sprite(
         let supplied = state
             .town_viewer_assets
             .catalog(&state.config.town_viewer_assets_dir);
-        let extra = catalog_sprite_stems(supplied.catalog.as_ref());
-        let status = dlc_index_status(&state, &extra);
+        let status = dlc_index_status(&state, &supplied);
         let Some((index, _)) = state.town_viewer_dlc.ready() else {
             // Indexace běží na pozadí; klient to zkusí znovu.
             let mut response = (

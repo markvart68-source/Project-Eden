@@ -15,6 +15,7 @@
     <button type="button" id="tv-zoom-in">+</button>
     <button type="button" id="tv-zoom-out">−</button>
     <button type="button" id="tv-reset"></button>
+    <button type="button" id="tv-refresh"></button>
     <label><input type="checkbox" id="tv-labels"> <span id="tv-labels-t"></span></label>
     <label><input type="checkbox" id="tv-roads" checked> <span id="tv-roads-t"></span></label>
     <label><input type="checkbox" id="tv-decor" checked> <span id="tv-decor-t"></span></label>
@@ -30,7 +31,7 @@
 const cfg = window.TV_CONFIG || {};
 const en = document.documentElement.lang === 'en';
 const L = en ? {
-  search:'Building name…', find:'Find', reset:'Reset view', labels:'Labels',
+  search:'Building name…', find:'Find', reset:'Reset view', refresh:'Refresh', snapshot:'state as of', labels:'Labels',
   roads:'Roads/rivers', decor:'Decorations', snow:'Snow', loading:'Loading town…',
   objects:'objects', withSprite:'with sprite', level:'level', player:'Player',
   schematic:'No sprites found, drawing schematically. Put complete DLC into ', schematic2:' or sprite_catalog.json and sprite images into ',
@@ -40,7 +41,7 @@ const L = en ? {
   type:'Type', position:'Position', state:'Build state', skin:'Skin', instance:'Instance',
   notFound:'Building not found.', empty:'Town is empty or missing.', corrupt:'Town file is corrupt.'
 } : {
-  search:'Název budovy…', find:'Najít', reset:'Reset pohledu', labels:'Popisky',
+  search:'Název budovy…', find:'Najít', reset:'Reset pohledu', refresh:'Obnovit', snapshot:'stav z', labels:'Popisky',
   roads:'Silnice/řeky', decor:'Dekorace', snow:'Sníh', loading:'Načítám město…',
   objects:'objektů', withSprite:'se spritem', level:'úroveň', player:'Hráč',
   schematic:'Sprity se nenašly, kreslím schematicky. Úplné DLC patří do ', schematic2:' nebo sprite_catalog.json a obrázky spritů do ',
@@ -54,6 +55,7 @@ const $ = id => document.getElementById(id);
 $('tv-search').placeholder = L.search;
 $('tv-find').textContent = L.find;
 $('tv-reset').textContent = L.reset;
+$('tv-refresh').textContent = L.refresh;
 $('tv-labels-t').textContent = L.labels;
 $('tv-roads-t').textContent = L.roads;
 $('tv-decor-t').textContent = L.decor;
@@ -274,6 +276,11 @@ function updateInfo(){
     ' · ' + (data.objectsWithSprite || 0) + ' ' + L.withSprite +
     ' · ' + L.sprites + ' ' + spritesLoaded + ' ' + L.loaded +
     (spritesFailed ? ', ' + spritesFailed + ' ' + L.failed : '');
+  if (data.snapshotAtMs) {
+    const t = new Date(data.snapshotAtMs);
+    const pad = n => String(n).padStart(2, '0');
+    text += ' · ' + L.snapshot + ' ' + pad(t.getHours()) + ':' + pad(t.getMinutes()) + ':' + pad(t.getSeconds());
+  }
   if (data.spriteSource === 'assets') text += ' · ' + L.sourceAssets;
   else if (data.spriteSource === 'dlc') text += ' · ' + L.sourceDlc;
   else if (data.spriteSource === 'mixed') text += ' · ' + L.sourceMixed;
@@ -283,8 +290,10 @@ function updateInfo(){
   else if (data.spriteSource === 'schematic') text += ' · ' + L.schematic + (data.dlcDir || 'dlc') + L.schematic2 + (data.assetsDir || 'assets/town-viewer');
   $('tv-info').textContent = text;
 }
-async function load(url){
+let currentUrl = null;
+async function load(url, keepCamera){
   const seq = ++loadSeq;
+  currentUrl = url;
   $('tv-info').textContent = L.loading;
   const res = await fetch(url);
   const json = await res.json().catch(() => null);
@@ -299,15 +308,12 @@ async function load(url){
   $('tv-names').innerHTML = names.map(n =>
     '<option value="' + n.replace(/&/g,'&amp;').replace(/"/g,'&quot;') + '"></option>').join('');
   updateInfo();
-  fit();
-  if (data.dlcIndexStatus === 'indexing' && loadRetries < 60) {
-    loadRetries++;
-    setTimeout(() => { if (seq === loadSeq) load(url); }, 10000);
-  } else {
-    loadRetries = 0;
-  }
+  // Žádné automatické živé překreslování: viewer ukazuje
+  // statický snímek města a nové uložení hráče se projeví
+  // až po ručním Obnovit (i po doběhnutí indexace DLC).
+  if (keepCamera) draw(); else fit();
 }
-let loadRetries = 0, loadSeq = 0;
+let loadSeq = 0;
 window.tvLoad = load;
 function centerOn(obj){
   const [vw, vh] = viewSize();
@@ -342,6 +348,7 @@ function findBuilding(){
 $('tv-find').addEventListener('click', findBuilding);
 $('tv-search').addEventListener('keydown', e => { if (e.key === 'Enter') findBuilding(); });
 $('tv-reset').addEventListener('click', fit);
+$('tv-refresh').addEventListener('click', () => { if (currentUrl) load(currentUrl, true); });
 $('tv-zoom-in').addEventListener('click', () => zoomAt(viewSize()[0]/2, viewSize()[1]/2, 1.3));
 $('tv-zoom-out').addEventListener('click', () => zoomAt(viewSize()[0]/2, viewSize()[1]/2, 1/1.3));
 for (const id of ['tv-labels','tv-roads','tv-decor','tv-snow']) {

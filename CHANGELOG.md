@@ -4,6 +4,21 @@
 
 ### Added
 
+- Town viewer safeguards for actively played towns: layout
+  cache keyed by town byte fingerprint plus catalog/DLC
+  index version (LRU, 32 MiB cap, hit/miss metrics),
+  layout generation off the async threads and limited by a
+  semaphore (503 + `Retry-After` when busy, cache hits need
+  no permit), viewing rate limits (player 60/min, admin
+  180/min, 429 + `Retry-After`), snapshot version in the
+  API (`snapshotAtMs`, `snapshotId`, `snapshotBytes`,
+  `layoutCache`) with "state as of HH:MM:SS" and a manual
+  Refresh button in the UI (no automatic live redraw),
+  friends' town summaries cached by file mtime+size, and
+  supplied-sprite source checks cached briefly instead of
+  stat-ing hundreds of files per request. Concurrent
+  save/view consistency is covered by a deterministic test.
+
 - Town viewer in both dashboards (admin *Town viewer* page
   with player picker, user dashboard *Town viewer* with a
   picker for the player's own town and accepted friends'

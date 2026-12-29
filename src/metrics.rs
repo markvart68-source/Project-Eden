@@ -61,6 +61,22 @@ fn describe() {
     );
     metrics::describe_counter!("emails_sent_total", "Verification e-mails sent via SMTP");
     metrics::describe_counter!("dlc_requests_total", "DLC file requests by result");
+    metrics::describe_counter!(
+        "town_viewer_layout_cache_hits_total",
+        "Town viewer layout cache hits"
+    );
+    metrics::describe_counter!(
+        "town_viewer_layout_cache_misses_total",
+        "Town viewer layout cache misses"
+    );
+    metrics::describe_gauge!(
+        "town_viewer_layout_cache_entries",
+        "Layouts held in the town viewer layout cache"
+    );
+    metrics::describe_gauge!(
+        "town_viewer_layout_cache_bytes",
+        "Estimated bytes held in the town viewer layout cache"
+    );
 }
 
 /// Zaznamená jeden HTTP požadavek jako middleware originálu.

@@ -827,6 +827,20 @@ kolečkem, pinch i tlačítky, vyhledávání budovy podle názvu,
 klik na budovu s detailem, přepínače popisků, silnic/řek,
 dekorací a sněhové varianty spritů a reset pohledu.
 Kreslí se jen viditelná oblast a sprity se načítají líně.
+Viewer ukazuje statický snímek města: UI uvádí „stav z
+HH:MM:SS“ a nové uložení aktivně hrajícího hráče se projeví
+až po tlačítku *Obnovit*, žádné automatické živé
+překreslování. Pojistky pro aktivně hraná města:
+rozložení se cachuje podle otisku bajtů města a verze
+katalogu/DLC indexu (LRU, strop 32 MiB; API uvádí
+`snapshotAtMs`, `snapshotId` a `layoutCache`), parsování
+běží mimo async vlákna a současná generování nových
+rozložení omezuje semafor (při přetížení 503 +
+`Retry-After`, cache zásahy permit nepotřebují),
+prohlížení má rate limit (hráč 60/min, admin 180/min,
+429 + `Retry-After`) a seznam měst přátel cachuje stav
+a úroveň podle mtime+velikosti souboru, takže nezměněná
+města se znovu nečtou ani nedekódují.
 
 Sprite katalog a obrázky nejsou součástí Project Eden.
 **Stačí mít úplné DLC v `dlc/`** a viewer si sprity vytáhne

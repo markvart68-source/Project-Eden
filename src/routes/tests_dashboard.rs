@@ -3441,3 +3441,265 @@ async fn town_viewer_sprites_directly_from_dlc() {
     .await;
     assert_eq!(response.json()["spriteSource"], "assets");
 }
+
+#[tokio::test]
+async fn town_viewer_guard_cache_snapshot_rate_limit_and_busy() {
+    use prost::Message;
+    let fx = fixture();
+    let town = |level: u32, buildings: u32| {
+        crate::proto::data::LandMessage {
+            id: Some("111".to_owned()),
+            user_data: Some(crate::proto::data::land_message::UserData {
+                level: Some(level),
+                ..Default::default()
+            }),
+            building_data: (0..buildings)
+                .map(|i| crate::proto::data::land_message::BuildingData {
+                    header: Some(crate::proto::data::land_message::EntityHeader {
+                        id: Some(i + 1),
+                    }),
+                    building: Some(1),
+                    position_x: Some(i as f32),
+                    position_y: Some(1.0),
+                    build_state: Some(5),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }
+        .encode_to_vec()
+    };
+    let land_path = fx.state.config.data_directory.join("111").join("111.land");
+    crate::town_store::save_town(&land_path, &town(10, 1)).unwrap();
+    fx.state.town_cache.invalidate("111");
+    let user_auth = [("cookie", "userToken=token-a")];
+
+    // První prohlížení generuje (miss), druhé je z cache a
+    // nese stejný otisk snímku; čas snímku je v API.
+    let first = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/town-layout",
+        &user_auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.text());
+    let first = first.json();
+    assert_eq!(first["layoutCache"], "miss");
+    assert_eq!(first["level"], 10);
+    assert!(first["snapshotAtMs"].as_i64().unwrap() > 0);
+    assert_eq!(first["snapshotId"].as_str().unwrap().len(), 16);
+    let second = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/town-layout",
+        &user_auth,
+        Body::empty(),
+    )
+    .await;
+    let second = second.json();
+    assert_eq!(second["layoutCache"], "hit");
+    assert_eq!(second["snapshotId"], first["snapshotId"]);
+
+    // Nové uložení města (aktivní hráč) cache mine a obnovení
+    // ukáže novou verzi s jiným otiskem.
+    let v2 = town(11, 2);
+    crate::town_store::save_town(&land_path, &v2).unwrap();
+    fx.state.town_cache.store("111", &land_path, &v2);
+    let third = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/town-layout",
+        &user_auth,
+        Body::empty(),
+    )
+    .await;
+    let third = third.json();
+    assert_eq!(third["layoutCache"], "miss");
+    assert_eq!(third["level"], 11);
+    assert_eq!(third["objects"].as_array().unwrap().len(), 2);
+    assert_ne!(third["snapshotId"], first["snapshotId"]);
+
+    // Přetížení generování: všechny permity drží test, nové
+    // město (cache miss) dostane 503 + Retry-After; po
+    // uvolnění projde. Cache zásah permit nepotřebuje.
+    let v3 = town(12, 3);
+    crate::town_store::save_town(&land_path, &v3).unwrap();
+    fx.state.town_cache.store("111", &land_path, &v3);
+    let permits: Vec<_> = (0..crate::town_viewer_guard::MAX_CONCURRENT_LAYOUTS)
+        .map(|_| fx.state.town_viewer_guard.try_acquire_layout().unwrap())
+        .collect();
+    let busy = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/town-layout",
+        &user_auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(busy.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(busy.headers.contains_key(header::RETRY_AFTER));
+    drop(permits);
+    let after = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/town-layout",
+        &user_auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(after.status, StatusCode::OK);
+    assert_eq!(after.json()["level"], 12);
+
+    // Rate limit hráče: kvótu vyčerpáme přímo v guardu
+    // (deterministické, bez stovek requestů) a další
+    // prohlížení dostane 429 + Retry-After.
+    for _ in 0..crate::town_viewer_guard::USER_VIEW_LIMIT_PER_MINUTE {
+        let _ = fx.state.town_viewer_guard.check_rate(
+            "town-viewer-user:111",
+            crate::town_viewer_guard::USER_VIEW_LIMIT_PER_MINUTE,
+        );
+    }
+    let limited = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/town-layout",
+        &user_auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(limited.headers.contains_key(header::RETRY_AFTER));
+    // Seznam měst sdílí stejný limit.
+    let limited = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/town-viewer/towns",
+        &user_auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn town_viewer_concurrent_save_and_view_consistent() {
+    use prost::Message;
+    let fx = fixture();
+    // Dvě verze města se liší úrovní i počtem budov, takže
+    // smíchaný/poškozený snímek by test poznal.
+    let town = |level: u32| {
+        crate::proto::data::LandMessage {
+            id: Some("111".to_owned()),
+            user_data: Some(crate::proto::data::land_message::UserData {
+                level: Some(level),
+                ..Default::default()
+            }),
+            building_data: (0..level)
+                .map(|i| crate::proto::data::land_message::BuildingData {
+                    header: Some(crate::proto::data::land_message::EntityHeader {
+                        id: Some(i + 1),
+                    }),
+                    building: Some(1),
+                    position_x: Some(i as f32),
+                    position_y: Some(1.0),
+                    build_state: Some(5),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }
+        .encode_to_vec()
+    };
+    let v10 = town(10);
+    let v20 = town(20);
+    let land_path = fx.state.config.data_directory.join("111").join("111.land");
+    crate::town_store::save_town(&land_path, &v10).unwrap();
+    fx.state.town_cache.store("111", &land_path, &v10);
+
+    // Zapisovač střídá verze přes town_store (atomický zápis
+    // jako protoland) a write-through cache; diváci mezitím
+    // opakovaně prohlížejí přes admin API. Žádné sleepy –
+    // pevný počet iterací, start společně přes bariéru.
+    let barrier = Arc::new(tokio::sync::Barrier::new(5));
+    let writer = {
+        let state = fx.state.clone();
+        let path = land_path.clone();
+        let (a, b) = (v10.clone(), v20.clone());
+        let barrier = Arc::clone(&barrier);
+        tokio::spawn(async move {
+            barrier.wait().await;
+            for i in 0..60 {
+                let bytes = if i % 2 == 0 { b.clone() } else { a.clone() };
+                let state = state.clone();
+                let path = path.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::town_store::save_town(&path, &bytes).unwrap();
+                    state.town_cache.store("111", &path, &bytes);
+                })
+                .await
+                .unwrap();
+            }
+        })
+    };
+    let mut viewers = Vec::new();
+    for _ in 0..4 {
+        let app = fx.app.clone();
+        let barrier = Arc::clone(&barrier);
+        viewers.push(tokio::spawn(async move {
+            barrier.wait().await;
+            let mut ok = 0;
+            for _ in 0..25 {
+                let response = call(
+                    &app,
+                    "GET",
+                    "/dashboard/api/savefiles/town-layout?mayhemId=111",
+                    &[("x-admin-key", ADMIN_KEY)],
+                    Body::empty(),
+                )
+                .await;
+                // Přetížení generování je v pořádku (503),
+                // poškozený/smíchaný snímek nikdy.
+                if response.status == StatusCode::SERVICE_UNAVAILABLE {
+                    continue;
+                }
+                assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+                let json = response.json();
+                assert_eq!(json["status"], "ok");
+                let level = json["level"].as_u64().unwrap();
+                assert!(level == 10 || level == 20, "level {level}");
+                assert_eq!(
+                    json["objects"].as_array().unwrap().len() as u64,
+                    level,
+                    "snímek musí být konzistentní celá verze"
+                );
+                ok += 1;
+            }
+            ok
+        }));
+    }
+    writer.await.unwrap();
+    let mut total_ok = 0;
+    for viewer in viewers {
+        total_ok += viewer.await.unwrap();
+    }
+    assert!(total_ok > 0, "aspoň část prohlížení musí projít");
+
+    // Poslední uložení je přesně poslední verze a viewer ji
+    // po obnovení ukáže; nic se neztratilo.
+    crate::town_store::save_town(&land_path, &v20).unwrap();
+    fx.state.town_cache.store("111", &land_path, &v20);
+    assert_eq!(std::fs::read(&land_path).unwrap(), v20);
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/savefiles/town-layout?mayhemId=111",
+        &[("x-admin-key", ADMIN_KEY)],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.json()["level"], 20);
+    assert_eq!(response.json()["objects"].as_array().unwrap().len(), 20);
+}

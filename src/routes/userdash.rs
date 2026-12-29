@@ -31,7 +31,8 @@ use serde_json::{Value, json};
 use super::common::{blocking, now_secs};
 use super::dashboard::{cookie_secure_suffix, cookie_value};
 use super::dashboard_api::{
-    apply_currency_update, currency_balances, export_town_file, read_town_upload, town_layout_json,
+    TownViewerBusy, apply_currency_update, currency_balances, export_town_file, read_town_upload,
+    town_layout_json, town_viewer_busy_response, town_viewer_rate_limited_response,
     town_viewer_summary, write_town_file,
 };
 use super::dashboard_ui::Ui;
@@ -766,6 +767,12 @@ async fn town_viewer_towns(State(state): State<AppState>, headers: HeaderMap) ->
             return not_logged_in();
         };
         let my_mayhem = me.mayhem_id.clone().unwrap_or_default();
+        if let Some(retry_after) = state.town_viewer_guard.check_rate(
+            &format!("town-viewer-user:{my_mayhem}"),
+            crate::town_viewer_guard::USER_VIEW_LIMIT_PER_MINUTE,
+        ) {
+            return town_viewer_rate_limited_response(retry_after);
+        }
         let mut towns = vec![town_viewer_summary(
             &state,
             &my_mayhem,
@@ -824,14 +831,24 @@ async fn town_layout(
             return not_logged_in();
         };
         let my_mayhem = me.mayhem_id.clone().unwrap_or_default();
+        if let Some(retry_after) = state.town_viewer_guard.check_rate(
+            &format!("town-viewer-user:{my_mayhem}"),
+            crate::town_viewer_guard::USER_VIEW_LIMIT_PER_MINUTE,
+        ) {
+            return town_viewer_rate_limited_response(retry_after);
+        }
         let target_id = query
             .mayhem_id
             .filter(|id| !id.is_empty())
             .unwrap_or_else(|| my_mayhem.clone());
         if target_id == my_mayhem {
-            let mut value = town_layout_json(&state, &me);
-            value["isSelf"] = json!(true);
-            return axum::Json(value).into_response();
+            return match town_layout_json(&state, &me) {
+                Ok(mut value) => {
+                    value["isSelf"] = json!(true);
+                    axum::Json(value).into_response()
+                }
+                Err(TownViewerBusy) => town_viewer_busy_response(),
+            };
         }
         let allowed = state
             .db
@@ -851,11 +868,13 @@ async fn town_layout(
                 .into_response();
         }
         match state.db.user_by_mayhem_id(&target_id) {
-            Ok(Some(friend)) => {
-                let mut value = town_layout_json(&state, &friend);
-                value["isSelf"] = json!(false);
-                axum::Json(value).into_response()
-            }
+            Ok(Some(friend)) => match town_layout_json(&state, &friend) {
+                Ok(mut value) => {
+                    value["isSelf"] = json!(false);
+                    axum::Json(value).into_response()
+                }
+                Err(TownViewerBusy) => town_viewer_busy_response(),
+            },
             _ => (
                 StatusCode::NOT_FOUND,
                 axum::Json(json!({"success": false, "error": "No such player"})),

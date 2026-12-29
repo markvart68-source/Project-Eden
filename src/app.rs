@@ -86,6 +86,10 @@ pub struct AppState {
     /// Indexace DLC balíčků pro sprity town vieweru na pozadí
     /// (viz `town_viewer_dlc`).
     pub town_viewer_dlc: Arc<crate::town_viewer_dlc::DlcIndexManager>,
+    /// Pojistky town vieweru: cache rozložení/souhrnů/zdrojů
+    /// spritů, semafor generování a rate limit prohlížení
+    /// (viz `town_viewer_guard`).
+    pub town_viewer_guard: Arc<crate::town_viewer_guard::TownViewerGuard>,
 }
 
 impl AppState {
@@ -132,6 +136,7 @@ impl AppState {
             console: crate::logging::console_hub(),
             town_viewer_assets: Arc::new(crate::town_viewer::TownViewerAssets::default()),
             town_viewer_dlc: Arc::new(crate::town_viewer_dlc::DlcIndexManager::default()),
+            town_viewer_guard: Arc::new(crate::town_viewer_guard::TownViewerGuard::default()),
         };
         // Naplánovaný event v okně se zapne hned při startu
         // (plány jsou v databázi, přežijí restart).
