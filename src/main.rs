@@ -30,6 +30,10 @@ async fn main() -> anyhow::Result<()> {
     if let Some(code) = project_eden::db_cli::handle_cli_args(&args) {
         std::process::exit(code);
     }
+    // Analyzátor města z terminálu: `project-eden-server town …`
+    if let Some(code) = project_eden::town_cli::handle_cli_args(&args) {
+        std::process::exit(code);
+    }
     let config_path = std::env::args()
         .nth(1)
         .map(PathBuf::from)

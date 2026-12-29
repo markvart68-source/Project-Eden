@@ -698,6 +698,42 @@ nothing extra needs to be installed.
   but the backup packs the whole `data/` folder – for
   destructive changes it is safer to stop the server first.
 
+### Town analyzer and safe town saving
+
+- The **Saved towns** section has an **Analyze town**
+  button for every player (admin and moderator): level,
+  experience, money, counts of buildings (including unique
+  types), characters, jobs, quests, inventory,
+  notifications and other parts, a size breakdown by
+  top-level part (`buildingData`, `gameObjectInfo`,
+  `specialEventsData`…) and health checks – header counts
+  vs actual collections, duplicate instance IDs, job
+  references to missing characters/buildings,
+  `nextInstanceID`, `landBlocks` and terrain map sizes.
+  The analyzer never modifies anything. The same analysis
+  is available in the terminal (read-only, respects
+  `config.toml`, or `--config <path>`):
+
+  ```text
+  project-eden-server town analyze data/<mayhemId>/<mayhemId>.land
+  project-eden-server town analyze --player <mayhemId>
+  project-eden-server town help
+  ```
+
+- **Safe town saving:** every `.land` write (game client,
+  import in the admin and user dashboards, timer reset,
+  new-player initialization) is validated first and
+  written atomically (temporary file in the same directory
+  + `fsync` + rename). A non-empty body must decode as a
+  `LandMessage` and must not exceed 10 MiB; a corrupt,
+  truncated or oversized upload is rejected and the last
+  good town stays unchanged. An empty body is accepted
+  only for a new player without a town – it never
+  overwrites an existing town. Raw bytes are stored
+  unchanged so unknown fields from a newer client are not
+  lost. Rejected saves are counted by the
+  `town_save_rejected_total` metric in `/metrics`.
+
 ## Operations (Phase 5)
 
 - **Backups (module 24):** a ZIP of the `data/` directory

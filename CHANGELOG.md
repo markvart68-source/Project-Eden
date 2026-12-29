@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **Analyzátor města a bezpečné ukládání města**: v sekci
+  Uložená města přibylo tlačítko Analyzovat město (admin
+  i moderátor) – úroveň, peníze, počty budov/postav/jobů/
+  questů a dalších částí, rozpad velikosti podle top-level
+  částí LandMessage a zdravotní kontroly (počty v hlavičce
+  vs skutečnost, duplicitní instance ID, reference jobů,
+  nextInstanceID, landBlocks, terén). Stejná analýza
+  v terminálu: `project-eden-server town analyze <cesta>`
+  nebo `town analyze --player <mayhemId>` (jen čtení).
+  Ukládání města (herní klient, import, reset timerů,
+  inicializace hráče) je nově validované a atomické
+  (tmp soubor + fsync + rename): poškozený/usknutý/příliš
+  velký upload (limit 10 MiB) se odmítne a poslední dobré
+  město zůstane beze změny, prázdné tělo existující město
+  nepřepíše (přijme se jen pro nového hráče), raw bajty se
+  ukládají beze změny. Metrika odmítnutých uložení
+  `town_save_rejected_total`.
+
 - **Správa databáze a plná SQL konzole**: nová sekce
   Databáze v admin dashboardu (`/dashboard/database`, jen
   role `admin`) s přehledem `users.db`, schématem tabulek,

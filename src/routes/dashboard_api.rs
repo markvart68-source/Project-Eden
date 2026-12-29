@@ -1216,9 +1216,8 @@ async fn savefiles_get(State(state): State<AppState>, headers: HeaderMap, body: 
     .await
 }
 
-/// Největší přijímaný import města (stejný limit jako
-/// protobuf těla herního API, 50 MiB).
-pub const MAX_TOWN_BYTES: usize = 52_428_800;
+/// Největší přijímaný import města (viz town_store).
+pub const MAX_TOWN_BYTES: usize = crate::town_store::MAX_TOWN_BYTES;
 
 /// Přečte multipart formulář: pole `town` (soubor) a textová pole.
 pub async fn read_town_upload(
@@ -1261,12 +1260,12 @@ pub async fn read_town_upload(
 /// protobuf `LandMessage` (formát exportu z originálu).
 /// Neplatný soubor se odmítne dřív, než se cokoli přepíše.
 pub fn validate_town_bytes(bytes: &[u8]) -> Result<(), Response> {
-    use prost::Message;
-    if bytes.is_empty() || bytes.len() > MAX_TOWN_BYTES {
+    if bytes.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "Invalid town file").into_response());
     }
-    crate::proto::data::LandMessage::decode(bytes).map_err(|err| {
-        tracing::warn!(%err, "import města odmítnut: neplatný LandMessage");
+    crate::town_store::validate_town(bytes).map_err(|err| {
+        tracing::warn!(%err, size = bytes.len(), "import města odmítnut");
+        metrics::counter!("town_save_rejected_total").increment(1);
         (StatusCode::BAD_REQUEST, "Invalid town file").into_response()
     })?;
     Ok(())
@@ -1307,17 +1306,14 @@ pub fn write_town_file(
         std::fs::copy(path, &candidate).map_err(|err| internal(err, "záloha původního města"))?;
         backup = Some(candidate);
     }
-    // Atomický zápis: dočasný soubor + rename ve stejném adresáři.
-    let tmp = PathBuf::from(format!(
-        "{}.import-tmp-{}",
-        path.display(),
-        std::process::id()
-    ));
-    std::fs::write(&tmp, bytes).map_err(|err| internal(err, "zápis dočasného města"))?;
-    if let Err(err) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(internal(err, "přesun importovaného města"));
-    }
+    // Atomický zápis s fsync (town_store), unikátní tmp soubor.
+    crate::town_store::atomic_write(path, bytes).map_err(|err| match err {
+        crate::town_store::TownSaveError::Io(io) => internal(io, "zápis importovaného města"),
+        other => {
+            tracing::warn!(%other, "import města odmítnut");
+            (StatusCode::BAD_REQUEST, "Invalid town file").into_response()
+        }
+    })?;
     // Write-through: importované město je na disku, cache
     // drží stejné bajty (jinak by servírovala předchozí město).
     if let Some((cache, mayhem_id)) = cache {
@@ -1431,6 +1427,64 @@ async fn savefiles_export(
                 export_town_file(&state, &mayhem_id, Path::new(path))
             }
             None => (StatusCode::INTERNAL_SERVER_ERROR, "Land not found").into_response(),
+        }
+    })
+    .await
+}
+
+/// GET /dashboard/api/savefiles/town-analysis?mayhemId=… –
+/// analyzátor města hráče (admin i moderátor, jako správa
+/// hráčů; pod userdash mountem chrání is_admin stejně).
+/// Chybějící/prázdné/poškozené město vrací srozumitelný
+/// stav v JSON, ne 500.
+async fn savefiles_town_analysis(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<MayhemQuery>,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let Some(mayhem_id) = query.mayhem_id else {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"status": "missing", "error": "No mayhemId given"})),
+        )
+            .into_response();
+    };
+    blocking(move || {
+        let user = match state.db.user_by_mayhem_id(&mayhem_id) {
+            Ok(Some(user)) => user,
+            _ => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    axum::Json(json!({"status": "missing", "error": "No such player"})),
+                )
+                    .into_response();
+            }
+        };
+        let Some(path) = user
+            .land_save_path
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+        else {
+            return axum::Json(json!({
+                "status": "missing",
+                "error": "Player has no saved town yet",
+            }))
+            .into_response();
+        };
+        match state.town_cache.read(&mayhem_id, &path) {
+            Ok(bytes) => {
+                let analysis = crate::town_analysis::analyze_town(&bytes);
+                axum::Json(serde_json::to_value(&analysis).unwrap_or_default()).into_response()
+            }
+            Err(_) => axum::Json(json!({
+                "status": "missing",
+                "error": "Town file not found",
+            }))
+            .into_response(),
         }
     })
     .await
@@ -2376,6 +2430,7 @@ pub fn router() -> Router<AppState> {
         .route("/savefiles/upload", post(savefiles_upload))
         .route("/savefiles/export", get(savefiles_export))
         .route("/savefiles/delete", post(savefiles_delete))
+        .route("/savefiles/town-analysis", get(savefiles_town_analysis))
         .route("/logs", get(logs_get))
         .route("/logs/stream", get(logs_stream))
         .route("/console/stream", get(console_stream))

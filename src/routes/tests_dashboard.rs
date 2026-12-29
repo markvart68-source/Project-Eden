@@ -2422,3 +2422,88 @@ async fn dashboards_send_security_headers_game_api_does_not() {
     assert!(response.headers.get("content-security-policy").is_none());
     assert!(response.headers.get("x-frame-options").is_none());
 }
+
+#[tokio::test]
+async fn town_analysis_api_requires_admin_and_reports_states() {
+    use prost::Message;
+    let fx = fixture();
+    // Bez přihlášení odmítnuto (i pod userdash mountem).
+    for uri in [
+        "/dashboard/api/savefiles/town-analysis?mayhemId=111",
+        "/userdash/api/savefiles/town-analysis?mayhemId=111",
+    ] {
+        let response = call(&fx.app, "GET", uri, &[], Body::empty()).await;
+        assert_eq!(response.status, StatusCode::UNAUTHORIZED, "{uri}");
+    }
+    let cookie = admin_cookie(&fx.app).await;
+    // Platné město hráče 111.
+    let land = crate::proto::data::LandMessage {
+        id: Some("111".to_owned()),
+        user_data: Some(crate::proto::data::land_message::UserData {
+            level: Some(9),
+            money: Some(1234),
+            ..Default::default()
+        }),
+        building_data: vec![crate::proto::data::land_message::BuildingData {
+            header: Some(crate::proto::data::land_message::EntityHeader { id: Some(1) }),
+            building: Some(1002),
+            build_state: Some(5),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let land_path = fx.state.config.data_directory.join("111").join("111.land");
+    std::fs::write(&land_path, land.encode_to_vec()).unwrap();
+    fx.state.town_cache.invalidate("111");
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/savefiles/town-analysis?mayhemId=111",
+        &[("cookie", &cookie)],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let json = response.json();
+    assert_eq!(json["status"], "ok");
+    assert_eq!(json["level"], 9);
+    assert_eq!(json["buildings"], 1);
+    assert!(json["parts"].as_array().is_some_and(|p| !p.is_empty()));
+    assert!(json["checks"].as_array().is_some_and(|c| !c.is_empty()));
+
+    // Hráč bez města a neexistující hráč: srozumitelný stav.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/savefiles/town-analysis?mayhemId=222",
+        &[("cookie", &cookie)],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.json()["status"], "missing");
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/savefiles/town-analysis?mayhemId=999",
+        &[("cookie", &cookie)],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::NOT_FOUND);
+    assert_eq!(response.json()["status"], "missing");
+
+    // Poškozené město: status corrupt, ne 500.
+    std::fs::write(&land_path, [0x3a, 0xff, 0xff, 0x03, 0x01]).unwrap();
+    fx.state.town_cache.invalidate("111");
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/savefiles/town-analysis?mayhemId=111",
+        &[("cookie", &cookie)],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.json()["status"], "corrupt");
+}

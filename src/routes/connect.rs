@@ -123,12 +123,15 @@ fn initialize_player_data(state: &AppState, mayhem_id: &str) -> Option<(String, 
         }
         match template {
             Some(template_path) => {
-                std::fs::copy(&template_path, &land_path)?;
+                let template_bytes = std::fs::read(&template_path)?;
+                crate::town_store::atomic_write(&land_path, &template_bytes)
+                    .map_err(|err| std::io::Error::other(err.to_string()))?;
                 tracing::info!(mayhem_id, template = %template_path.display(), "land inicializován z template");
             }
             None => {
                 tracing::warn!(mayhem_id, "žádný template land, vytvářím prázdný");
-                std::fs::write(&land_path, [])?;
+                crate::town_store::atomic_write(&land_path, &[])
+                    .map_err(|err| std::io::Error::other(err.to_string()))?;
             }
         }
         // Donuty: donuts.txt + .currency se starting_donuts.

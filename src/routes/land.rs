@@ -310,8 +310,10 @@ fn visitor_friend_list(
         .collect()
 }
 
-/// POST/PUT protoland – uloží raw LandMessage (originál obsah nevaliduje
-/// ani neověřuje WholeLandToken).
+/// POST/PUT protoland – uloží raw LandMessage. Na rozdíl od
+/// originálu se obsah validuje a zapisuje atomicky (viz
+/// town_store): poškozené/prázdné tělo existující město
+/// nepřepíše. WholeLandToken se jako v originálu neověřuje.
 async fn save_land(
     State(state): State<AppState>,
     AxumPath(land_id): AxumPath<String>,
@@ -366,9 +368,24 @@ async fn save_land(
             tracing::error!(%err, dir = %parent.display(), "nelze vytvořit adresář landu");
             return internal_error();
         }
-        if let Err(err) = std::fs::write(&save_path, &body) {
-            tracing::error!(%err, path = %save_path.display(), "zápis landu selhal");
-            return internal_error();
+        if let Err(err) = crate::town_store::save_town(&save_path, &body) {
+            // Jen velikost a důvod, nikdy obsah města.
+            tracing::warn!(
+                %err,
+                mayhem_id = land_id,
+                size = body.len(),
+                "uložení města odmítnuto/selhalo, původní město beze změny"
+            );
+            metrics::counter!("town_save_rejected_total").increment(1);
+            return match err {
+                crate::town_store::TownSaveError::Io(_) => internal_error(),
+                _ => xml_error(
+                    StatusCode::BAD_REQUEST,
+                    400,
+                    "INVALID_REQUEST",
+                    "INVALID_LAND",
+                ),
+            };
         }
         // Write-through: disk je zapsaný, cache drží stejné bajty.
         state.town_cache.store(&land_id, &save_path, &body);

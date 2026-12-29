@@ -758,3 +758,54 @@ async fn server_status_middleware() {
     let (status, _) = call(&fx.app, "GET", "/health", None, Body::empty()).await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn save_land_rejects_invalid_and_empty_over_existing() {
+    let fx = fixture();
+    let base = "/mh/games/bg_gameserver_plugin";
+    let land_path = fx.state.config.data_directory.join("111").join("111.land");
+    let original = std::fs::read(&land_path).unwrap();
+    assert!(!original.is_empty());
+
+    // Useknutý protobuf nesmí přepsat dobré město.
+    let (status, _) = call(
+        &fx.app,
+        "PUT",
+        &format!("{base}/protoland/111"),
+        Some("token-a"),
+        Body::from(vec![0x3a, 0xff, 0xff, 0x03, 0x01]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(std::fs::read(&land_path).unwrap(), original);
+
+    // Prázdné tělo také ne.
+    let (status, _) = call(
+        &fx.app,
+        "PUT",
+        &format!("{base}/protoland/111"),
+        Some("token-a"),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(std::fs::read(&land_path).unwrap(), original);
+
+    // Platné město projde a uloží se raw beze změny.
+    let new_land = data::LandMessage {
+        id: Some("111".to_owned()),
+        debug_land: Some(true),
+        ..Default::default()
+    }
+    .encode_to_vec();
+    let (status, _) = call(
+        &fx.app,
+        "PUT",
+        &format!("{base}/protoland/111"),
+        Some("token-a"),
+        Body::from(new_land.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(std::fs::read(&land_path).unwrap(), new_land);
+}

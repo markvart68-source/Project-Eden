@@ -14,6 +14,15 @@
 <table class="dash-table"><thead><tr>
 <th>UserName</th><th>UserEmail</th><th>MayhemId</th><th>{{ ui.t.col_donuts }}</th><th></th>
 </tr></thead><tbody id="body"></tbody></table>
+<section id="town-analysis" hidden>
+  <h2>{{ ui.t.town_analysis }} <span id="ta-player"></span></h2>
+  <div id="ta-summary"></div>
+  <h3>{{ ui.t.town_largest_parts }}</h3>
+  <table class="dash-table"><thead><tr><th></th><th>B</th><th>%</th><th>×</th></tr></thead>
+  <tbody id="ta-parts"></tbody></table>
+  <h3>{{ ui.t.town_checks }}</h3>
+  <ul id="ta-checks"></ul>
+</section>
 {% endblock %}
 {% block scripts %}
 <script>
@@ -33,6 +42,7 @@ async function loadSavefiles(p){
       <label>${T.importTown} <input type="file" accept=".land" onchange="uploadTown('${esc(u.MayhemId)}', this)"></label>
       <button onclick="resetTimers('${esc(u.MayhemId)}')">${T.resetTimers}</button>
       <button onclick="deleteTown('${esc(u.MayhemId)}')">${T.deleteTown}</button>
+      <button onclick="analyzeTown('${esc(u.MayhemId)}')">${T.analyzeTown}</button>
     </td></tr>`).join('');
 }
 async function setDonuts(mayhemId){
@@ -60,6 +70,62 @@ async function deleteTown(mayhemId){
   const r = await api('/dashboard/api/savefiles/delete?mayhemId=' + encodeURIComponent(mayhemId),
     {method:'POST', body:'{}'});
   document.getElementById('msg').textContent = r.text; loadSavefiles(page);
+}
+const CHECK_TEXT = document.documentElement.lang === 'en' ? {
+  decode_ok:'Town decodes as LandMessage', decode_failed:'Town cannot be decoded (corrupt file)',
+  empty_town:'Town is empty (new player)', town_too_large:'Town exceeds the save size limit',
+  inner_counts_ok:'Header counts match the actual collections', inner_counts_mismatch:'Header counts do not match',
+  instance_ids_unique:'Instance IDs are unique', instance_ids_duplicate:'Duplicate instance IDs',
+  job_refs_ok:'Job references to characters and buildings exist', job_refs_missing:'Jobs reference missing characters/buildings',
+  next_instance_id_ok:'nextInstanceID is above used IDs', next_instance_id_low:'nextInstanceID is not above used IDs',
+  land_blocks_ok:'landBlocks dimensions match', land_blocks_mismatch:'landBlocks dimensions do not match',
+  terrain_ok:'Terrain map sizes match', terrain_mismatch:'Terrain map sizes do not match'
+} : {
+  decode_ok:'Město jde dekódovat jako LandMessage', decode_failed:'Město nejde dekódovat (poškozený soubor)',
+  empty_town:'Město je prázdné (nový hráč)', town_too_large:'Město je větší než limit pro ukládání',
+  inner_counts_ok:'Počty v hlavičce sedí se skutečností', inner_counts_mismatch:'Počty v hlavičce nesedí',
+  instance_ids_unique:'Instance ID jsou unikátní', instance_ids_duplicate:'Duplicitní instance ID',
+  job_refs_ok:'Reference jobů na postavy a budovy existují', job_refs_missing:'Joby odkazují na chybějící postavy/budovy',
+  next_instance_id_ok:'nextInstanceID je nad použitými ID', next_instance_id_low:'nextInstanceID není nad použitými ID',
+  land_blocks_ok:'Rozměry landBlocks sedí', land_blocks_mismatch:'Rozměry landBlocks nesedí',
+  terrain_ok:'Velikosti terénních map sedí', terrain_mismatch:'Velikosti terénních map nesedí'
+};
+async function analyzeTown(mayhemId){
+  const r = await api('/dashboard/api/savefiles/town-analysis?mayhemId=' + encodeURIComponent(mayhemId));
+  const panel = document.getElementById('town-analysis');
+  panel.hidden = false;
+  document.getElementById('ta-player').textContent = mayhemId;
+  const a = r.data || {};
+  if (!r.ok || a.status === 'missing') {
+    document.getElementById('ta-summary').textContent = a.error || r.text;
+    document.getElementById('ta-parts').innerHTML = '';
+    document.getElementById('ta-checks').innerHTML = '';
+    return;
+  }
+  const rows = [
+    ['status', a.status], ['size B / gzip B', a.size_bytes + ' / ' + a.gzip_bytes],
+    ['level', a.level ?? ''], ['experience', a.experience ?? ''], ['money', a.money ?? ''],
+    ['buildings (types)', a.buildings + ' (' + a.building_types + ')'],
+    ['characters', a.characters], ['jobs', a.jobs], ['quests', a.quests],
+    ['inventory', a.inventory_items], ['notifications', a.notifications],
+    ['memorabilia', a.memorabilia_items], ['premium unlocks', a.premium_unlocks],
+    ['character unlocks', a.character_unlocks], ['consumables', a.consumables],
+    ['friend list', a.friend_list_entries], ['game objects', a.game_objects],
+    ['special events', a.special_events],
+    ['map', (a.land_block_width ?? '?') + '×' + (a.land_block_height ?? '?') +
+      ' (' + (a.land_blocks_unlocked ?? 0) + ')']
+  ];
+  document.getElementById('ta-summary').innerHTML =
+    '<table class="dash-table"><tbody>' +
+    rows.map(row => '<tr><td>' + esc(row[0]) + '</td><td>' + esc(row[1]) + '</td></tr>').join('') +
+    '</tbody></table>';
+  document.getElementById('ta-parts').innerHTML = (a.parts || []).slice(0, 12).map(part =>
+    '<tr><td>' + esc(part.name) + '</td><td>' + esc(part.bytes) + '</td><td>' +
+    esc(part.percent) + '</td><td>' + esc(part.count) + '</td></tr>').join('');
+  document.getElementById('ta-checks').innerHTML = (a.checks || []).map(c =>
+    '<li>[' + esc(c.level.toUpperCase()) + '] ' + esc(CHECK_TEXT[c.code] || c.code) +
+    (c.detail ? ' (' + esc(c.detail) + ')' : '') + '</li>').join('');
+  panel.scrollIntoView({behavior:'smooth'});
 }
 loadSavefiles(1);
 </script>

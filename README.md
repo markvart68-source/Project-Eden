@@ -667,6 +667,41 @@ prost-build a vendored protoc, takže není potřeba nic instalovat navíc.
   složku `data/` – pro destruktivní zásahy je jistější
   server nejdřív zastavit.
 
+### Analyzátor města a bezpečné ukládání
+
+- V sekci **Uložená města** je u každého hráče tlačítko
+  **Analyzovat město** (admin i moderátor): úroveň,
+  zkušenosti, peníze, počty budov (i unikátních typů),
+  postav, jobů, questů, inventáře, notifikací a dalších
+  částí, rozpad velikosti města podle top-level částí
+  (`buildingData`, `gameObjectInfo`, `specialEventsData`…)
+  a zdravotní kontroly – počty v hlavičce vs skutečnost,
+  duplicitní instance ID, reference jobů na chybějící
+  postavy/budovy, `nextInstanceID`, rozměry `landBlocks`
+  a terénních map. Analyzátor nic neupravuje. Stejná
+  analýza je v terminálu (jen čtení, respektuje
+  `config.toml`, případně `--config <cesta>`):
+
+  ```text
+  project-eden-server town analyze data/<mayhemId>/<mayhemId>.land
+  project-eden-server town analyze --player <mayhemId>
+  project-eden-server town help
+  ```
+
+- **Bezpečné ukládání města:** každé uložení `.land`
+  (herní klient, import v dashboardu i user dashboardu,
+  reset timerů, inicializace nového hráče) se nejdřív
+  ověří a zapisuje atomicky (dočasný soubor ve stejném
+  adresáři + `fsync` + přejmenování). Neprázdné tělo musí
+  jít dekódovat jako `LandMessage` a nesmí překročit
+  10 MiB; poškozený, useknutý nebo příliš velký upload se
+  odmítne a poslední dobré město zůstane beze změny.
+  Prázdné tělo se přijme jen pro nového hráče bez města –
+  existující město prázdným tělem nikdy nepřepíše.
+  Ukládají se raw bajty beze změny, aby se neztratila
+  neznámá pole novějšího klienta. Odmítnutá uložení
+  počítá metrika `town_save_rejected_total` v `/metrics`.
+
 ## Provoz (Fáze 5)
 
 - **Zálohy (modul 24):** ZIP adresáře `data/` včetně

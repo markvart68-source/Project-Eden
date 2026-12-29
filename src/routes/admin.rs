@@ -82,7 +82,8 @@ pub fn reset_timers_file(
     land.friend_list_data_is_created_and_saved = Some(false);
 
     let encoded = land.encode_to_vec();
-    std::fs::write(save_path, &encoded).map_err(|err| format!("nelze zapsat land: {err}"))?;
+    crate::town_store::atomic_write(std::path::Path::new(save_path), &encoded)
+        .map_err(|err| format!("nelze zapsat land: {err}"))?;
     // Write-through do cache (disk už je zapsaný).
     state
         .town_cache

@@ -55,6 +55,10 @@ fn describe() {
     metrics::describe_counter!("town_cache_misses_total", "Town cache misses");
     metrics::describe_gauge!("town_cache_entries", "Towns held in the town cache");
     metrics::describe_gauge!("town_cache_bytes", "Bytes held in the town cache");
+    metrics::describe_counter!(
+        "town_save_rejected_total",
+        "Town saves rejected by validation"
+    );
     metrics::describe_counter!("emails_sent_total", "Verification e-mails sent via SMTP");
     metrics::describe_counter!("dlc_requests_total", "DLC file requests by result");
 }
