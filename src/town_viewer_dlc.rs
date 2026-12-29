@@ -18,7 +18,10 @@
 //! Priorita zdrojů řeší volající: 1) dodané sprity
 //! v `town_viewer_assets_dir`, 2) přímé DLC odsud,
 //! 3) schematický režim. Žádné herní assety nejsou součástí
-//! Project Eden; čtou se jen z DLC provozovatele.
+//! Project Eden; čtou se jen z DLC provozovatele. Stejnou
+//! pipeline používá i prohlížeč herních dat pro náhledy
+//! budov/dekorací a postav (postavy se hledají podle základu
+//! interního názvu a jeho idle/stand variant).
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
@@ -32,7 +35,9 @@ use sha2::{Digest, Sha256};
 use crate::town_viewer::{SpriteCatalog, SpriteEntry};
 
 /// Verze formátu indexu/cache; změna zneplatní starou cache.
-const INDEX_VERSION: u32 = 1;
+/// Verze 2: index zahrnuje i sprity postav pro prohlížeč
+/// herních dat, stará cache indexu se proto postaví znovu.
+const INDEX_VERSION: u32 = 2;
 /// Limit počtu DLC balíčků při indexaci.
 const MAX_PACKAGES: usize = 20_000;
 /// Limit počtu indexovaných sprite položek.
@@ -575,6 +580,53 @@ impl DlcIndex {
         None
     }
 
+    /// Nejlepší sprite postavy podle základu interního názvu
+    /// (`homer`): přesný základ a idle/stand/default varianty
+    /// mají přednost před ostatními `<základ>_…` položkami,
+    /// zimní a menu balíčky se penalizují. `.bsv3` samotné
+    /// se nevrací stejně jako u budov.
+    pub fn candidate_for_character(&self, stem: &str) -> Option<&DlcEntry> {
+        let stem = stem.to_ascii_lowercase();
+        if stem.is_empty() {
+            return None;
+        }
+        let mut best: Option<(i64, &DlcEntry)> = None;
+        for (key, entries) in &self.entries {
+            let Some(suffix) = key.strip_prefix(&stem) else {
+                continue;
+            };
+            // Jen samotný základ, `<základ>_…` nebo známá
+            // přípona bez podtržítka (homeridle), aby se
+            // nechytaly cizí sprity se stejným prefixem.
+            let variant_score = match suffix {
+                "" => 900_000,
+                "_idle" | "idle" => 1_000_000,
+                "_stand" | "stand" | "_standing" | "standing" => 950_000,
+                "_default" | "default" | "_neutral" | "neutral" => 940_000,
+                _ if suffix.starts_with('_') => 100_000,
+                _ => continue,
+            };
+            for entry in entries {
+                if entry.extension() == "bsv3" {
+                    continue;
+                }
+                let mut score = variant_score + entry_score(entry, false, 0);
+                // Kompozice postavy (.bcell) je celý obrázek,
+                // samotné .rgb bývá jen část animace.
+                if entry.extension() == "bcell" {
+                    score += 40_000;
+                }
+                if suffix.contains("snow") || suffix.contains("xmas") {
+                    score -= 500_000;
+                }
+                if best.is_none_or(|(best_score, _)| score > best_score) {
+                    best = Some((score, entry));
+                }
+            }
+        }
+        best.map(|(_, entry)| entry)
+    }
+
     /// Položka přesně podle názvu souboru (subcell obrázky
     /// z `.bcell`, např. `SHADOW.rgb`).
     pub fn entry_for_file(&self, file_name: &str) -> Option<&DlcEntry> {
@@ -592,8 +644,10 @@ impl DlcIndex {
 
 /// Základy názvů, které má smysl indexovat: BSv2 sprity budov/
 /// dekorací ze slovníku, jejich snow/flipped varianty, sprity
-/// z dodaného katalogu (`extra`) a sdílený stín. Díky tomu index
-/// ani při 30 GB DLC nenaroste na miliony položek.
+/// postav podle interního názvu (náhledy v prohlížeči herních
+/// dat), sprity z dodaného katalogu (`extra`) a sdílený stín.
+/// Díky tomu index ani při 30 GB DLC nenaroste na miliony
+/// položek.
 pub fn relevant_stems(extra: &HashSet<String>) -> HashSet<String> {
     let mut stems = HashSet::new();
     fn add_with_variants(stems: &mut HashSet<String>, sprite: &str) {
@@ -613,6 +667,16 @@ pub fn relevant_stems(extra: &HashSet<String>) -> HashSet<String> {
     }
     for sprite in extra {
         add_with_variants(&mut stems, sprite);
+    }
+    for (_, _, internal, _) in crate::game_names::CHARACTER_NAMES {
+        let stem = crate::game_browser::character_sprite_stem(internal);
+        if stem.len() >= 2 {
+            for suffix in [
+                "", "idle", "_idle", "stand", "_stand", "default", "_default",
+            ] {
+                stems.insert(format!("{stem}{suffix}"));
+            }
+        }
     }
     stems.insert("shadow".to_owned());
     stems
@@ -777,6 +841,13 @@ fn base_stems(extra: &HashSet<String>) -> HashSet<String> {
     }
     for sprite in extra {
         stems.insert(sprite.to_ascii_lowercase());
+    }
+    // Prefixové párování `<postava>_…` (homer_idle apod.).
+    for (_, _, internal, _) in crate::game_names::CHARACTER_NAMES {
+        let stem = crate::game_browser::character_sprite_stem(internal);
+        if stem.len() >= 2 {
+            stems.insert(stem);
+        }
     }
     stems.insert("shadow".to_owned());
     stems
@@ -1667,6 +1738,51 @@ mod tests {
             candidate_stems("simpsonshouse", true, false)[0],
             "simpsonshousesnow"
         );
+    }
+
+    #[test]
+    fn character_candidate_prefers_idle_and_index_covers_characters() {
+        let entry = |inner: &str, package: &str, snow_package: bool| DlcEntry {
+            package: package.to_owned(),
+            outer: "1".to_owned(),
+            inner: inner.to_owned(),
+            size: 100,
+            width: Some(10),
+            height: Some(20),
+            revision: 497_432,
+            snow_package,
+        };
+        let mut index = DlcIndex::default();
+        index.entries.insert(
+            "homer_dance".to_owned(),
+            vec![entry("homer_dance.rgb", "Game-25.zip", false)],
+        );
+        index.entries.insert(
+            "homer_idle".to_owned(),
+            vec![
+                entry("homer_idle.rgb", "Menu-25.zip", false),
+                entry("homer_idle.bcell", "Game-25.zip", false),
+            ],
+        );
+        index.entries.insert(
+            "homer_idle_snow".to_owned(),
+            vec![entry("homer_idle_snow.rgb", "ChristmasGame-25.zip", true)],
+        );
+        // Cizí sprite se stejným prefixem bez podtržítka ne.
+        index.entries.insert(
+            "homerzilla".to_owned(),
+            vec![entry("homerzilla.rgb", "Game-25.zip", false)],
+        );
+        let best = index.candidate_for_character("homer").unwrap();
+        assert_eq!(best.inner, "homer_idle.bcell");
+        assert!(index.candidate_for_character("").is_none());
+        assert!(index.candidate_for_character("nope").is_none());
+        // Indexace zahrnuje základy postav i jejich varianty.
+        let relevant = relevant_stems(&HashSet::new());
+        assert!(relevant.contains("homer"));
+        assert!(relevant.contains("homeridle"));
+        assert!(relevant.contains("homer_idle"));
+        assert!(base_stems(&HashSet::new()).contains("homer"));
     }
 
     #[test]

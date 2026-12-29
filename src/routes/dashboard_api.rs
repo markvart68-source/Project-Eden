@@ -3139,6 +3139,149 @@ fn can_read_game_data(state: &AppState, headers: &HeaderMap) -> bool {
         .is_some()
 }
 
+/// Rozlišený sprite pro náhled v prohlížeči herních dat:
+/// základ názvu pro DLC a relativní cesta dodaného souboru
+/// v `town_viewer_assets_dir` (budovy/dekorace stejně jako
+/// town viewer `buildings/<sprite>/Neutral/Neutral.webp`,
+/// postavy `characters/<základ>/Neutral/Neutral.webp`).
+struct GameDataSpriteRef {
+    stem: String,
+    supplied_relative: Option<String>,
+}
+
+/// Kontext zdrojů spritů pro jeden požadavek prohlížeče:
+/// dodaný katalog + stav/připravenost DLC indexu. Indexaci
+/// spouští na pozadí stejně jako town viewer, požadavek na
+/// ni nečeká. Jen čtení, do `dlc/` se nic nezapisuje.
+struct GameDataSpriteLookup {
+    supplied: crate::town_viewer::CatalogState,
+    dlc_status: crate::town_viewer_dlc::DlcIndexStatus,
+    dlc_ready: Option<(
+        std::sync::Arc<crate::town_viewer_dlc::DlcIndex>,
+        std::sync::Arc<crate::town_viewer::SpriteCatalog>,
+    )>,
+}
+
+impl GameDataSpriteLookup {
+    fn new(state: &AppState) -> Self {
+        let supplied = state
+            .town_viewer_assets
+            .catalog(&state.config.town_viewer_assets_dir);
+        let dlc_status = dlc_index_status(state, &supplied);
+        let dlc_ready = if state.config.town_viewer_dlc_enabled {
+            state.town_viewer_dlc.ready()
+        } else {
+            None
+        };
+        Self {
+            supplied,
+            dlc_status,
+            dlc_ready,
+        }
+    }
+
+    /// Sprite budovy/dekorace/postavy; `None` pro ostatní
+    /// kategorie a neznámá ID.
+    fn sprite_ref(
+        &self,
+        category: crate::game_browser::Category,
+        id: u32,
+    ) -> Option<GameDataSpriteRef> {
+        use crate::game_browser::Category;
+        match category {
+            Category::Buildings => {
+                crate::game_names::building_name(id)?;
+                // Dodaný katalog má přednost, jinak BSv2
+                // slovník spritů (stejně jako town viewer).
+                let catalog_entry = self
+                    .supplied
+                    .catalog
+                    .as_ref()
+                    .and_then(|catalog| catalog.entry(id));
+                let stem = catalog_entry
+                    .map(|entry| entry.sprite.clone())
+                    .filter(|sprite| !sprite.is_empty())
+                    .or_else(|| {
+                        crate::sprite_names::sprite_name(id).map(|sprite| sprite.sprite.to_owned())
+                    })?;
+                let supplied_relative = catalog_entry
+                    .and_then(|entry| entry.sprite_path(false, false))
+                    .or_else(|| Some(format!("buildings/{stem}/Neutral/Neutral.webp")));
+                Some(GameDataSpriteRef {
+                    stem,
+                    supplied_relative,
+                })
+            }
+            Category::Characters => {
+                let known = crate::game_names::character_name(id)?;
+                let stem = crate::game_browser::character_sprite_stem(known.internal_name);
+                if stem.is_empty() {
+                    return None;
+                }
+                Some(GameDataSpriteRef {
+                    supplied_relative: Some(format!("characters/{stem}/Neutral/Neutral.webp")),
+                    stem,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn supplied_path(&self, state: &AppState, sprite: &GameDataSpriteRef) -> Option<PathBuf> {
+        sprite.supplied_relative.as_deref().and_then(|relative| {
+            crate::town_viewer::safe_sprite_path(&state.config.town_viewer_assets_dir, relative)
+        })
+    }
+
+    /// Kandidát v DLC indexu (druhá hodnota = překlopit).
+    fn dlc_candidate<'a>(
+        &'a self,
+        category: crate::game_browser::Category,
+        sprite: &GameDataSpriteRef,
+    ) -> Option<(&'a crate::town_viewer_dlc::DlcEntry, bool)> {
+        let (index, _) = self.dlc_ready.as_ref()?;
+        match category {
+            crate::game_browser::Category::Buildings => {
+                index.candidate_with_fallback(&sprite.stem, false, false)
+            }
+            crate::game_browser::Category::Characters => index
+                .candidate_for_character(&sprite.stem)
+                .map(|entry| (entry, false)),
+            _ => None,
+        }
+    }
+
+    /// Zdroj náhledu: dodaný sprite > přímé DLC > indexace
+    /// běží > schematický fallback (sprite/DLC chybí).
+    fn source(
+        &self,
+        state: &AppState,
+        category: crate::game_browser::Category,
+        id: u32,
+    ) -> &'static str {
+        let Some(sprite) = self.sprite_ref(category, id) else {
+            return match category {
+                crate::game_browser::Category::Buildings
+                | crate::game_browser::Category::Characters => "schematic",
+                _ => "none",
+            };
+        };
+        if self
+            .supplied_path(state, &sprite)
+            .is_some_and(|full| state.town_viewer_guard.supplied_sprite_exists(&full))
+        {
+            return "assets";
+        }
+        if self.dlc_candidate(category, &sprite).is_some() {
+            return "dlc";
+        }
+        if self.dlc_status.state == "indexing" {
+            return "dlc-indexing";
+        }
+        "schematic"
+    }
+}
+
 /// GET …/api/gamedata/search?category=&q=&offset=&limit=
 async fn gamedata_search(
     State(state): State<AppState>,
@@ -3157,13 +3300,32 @@ async fn gamedata_search(
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let text = query.q.unwrap_or_default();
     blocking(move || {
-        let (results, total) = crate::game_browser::search(category, &text, offset, limit);
+        let (mut results, total) = crate::game_browser::search(category, &text, offset, limit);
+        // Náhledy jen pro budovy/dekorace a postavy; zdroj
+        // každého výsledku (assets/dlc/indexace/schematický)
+        // určíme hned, aby UI nenačítalo chybějící obrázky.
+        // DLC indexaci spouštíme jen když je co zobrazit.
+        let mut dlc_index_status = "disabled";
+        if results
+            .iter()
+            .any(|entry| matches!(entry.category, "buildings" | "characters"))
+        {
+            let lookup = GameDataSpriteLookup::new(&state);
+            dlc_index_status = lookup.dlc_status.state;
+            for entry in &mut results {
+                let entry_category = crate::game_browser::Category::parse(entry.category)
+                    .unwrap_or(crate::game_browser::Category::All);
+                entry.sprite_source = lookup.source(&state, entry_category, entry.id);
+                entry.has_sprite = matches!(entry.sprite_source, "assets" | "dlc");
+            }
+        }
         axum::Json(json!({
             "success": true,
             "category": category.as_str(),
             "total": total,
             "offset": offset,
             "limit": limit,
+            "dlcIndexStatus": dlc_index_status,
             "results": results,
         }))
         .into_response()
@@ -3253,7 +3415,27 @@ async fn gamedata_detail(
         Category::All => None,
     };
     match detail {
-        Some(detail) => axum::Json(json!({"success": true, "detail": detail})).into_response(),
+        Some(mut detail) => {
+            // Zdroj náhledu i pro detail (větší obrázek v UI);
+            // kategorie bez náhledu DLC indexaci nespouští.
+            if matches!(category, Category::Buildings | Category::Characters) {
+                let lookup = GameDataSpriteLookup::new(&state);
+                let source = lookup.source(&state, category, id);
+                detail["spriteSource"] = json!(source);
+                detail["hasSprite"] = json!(matches!(source, "assets" | "dlc"));
+                detail["dlcIndexStatus"] = json!(lookup.dlc_status.state);
+            } else {
+                detail["spriteSource"] = json!("none");
+                detail["hasSprite"] = json!(false);
+                detail["dlcIndexStatus"] = json!("disabled");
+            }
+            if category == Category::Buildings {
+                detail["decoration"] = json!(
+                    crate::sprite_names::sprite_name(id).is_some_and(|sprite| sprite.decoration)
+                );
+            }
+            axum::Json(json!({"success": true, "detail": detail})).into_response()
+        }
         None => currency_error(StatusCode::NOT_FOUND, "No such game data entry"),
     }
 }
@@ -3634,6 +3816,124 @@ fn parse_sprite_request(relative: &str) -> Option<(String, bool, bool)> {
     Some((sprite, snow, flipped))
 }
 
+/// Odpověď s obrázkem sprite: ETag/304, soukromá cache
+/// prohlížeče na den a zdroj v hlavičkách (town viewer
+/// i prohlížeč herních dat sdílí pipeline).
+fn sprite_image_response(
+    bytes: Vec<u8>,
+    content_type: String,
+    etag: String,
+    source: &str,
+    if_none_match: Option<&str>,
+) -> Response {
+    if if_none_match == Some(etag.as_str()) {
+        return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+    }
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::ETAG, etag),
+            (header::CACHE_CONTROL, "private, max-age=86400".to_owned()),
+            (
+                axum::http::HeaderName::from_static("x-town-viewer-source"),
+                source.to_owned(),
+            ),
+            (
+                axum::http::HeaderName::from_static("x-gamedata-sprite-source"),
+                source.to_owned(),
+            ),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+/// Dodaný sprite soubor, pokud existuje. `None` = soubor
+/// chybí a volající zkusí DLC; existenci si guard pamatuje
+/// pro layout/vyhledávání bez opakovaného statu.
+fn supplied_sprite_response(
+    state: &AppState,
+    path: &Path,
+    if_none_match: Option<&str>,
+) -> Option<Response> {
+    let metadata = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+    state.town_viewer_guard.remember_supplied_sprite(path, true);
+    if metadata.len() > crate::town_viewer::MAX_SPRITE_BYTES {
+        return Some(currency_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Sprite too large",
+        ));
+    }
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |duration| duration.as_secs());
+    let etag = format!("\"{}-{}\"", metadata.len(), modified);
+    Some(match std::fs::read(path) {
+        Ok(bytes) => sprite_image_response(
+            bytes,
+            crate::town_viewer::sprite_content_type(path).to_owned(),
+            etag,
+            "assets",
+            if_none_match,
+        ),
+        Err(_) => currency_error(StatusCode::NOT_FOUND, "Sprite not found"),
+    })
+}
+
+/// Sprite přímo z DLC: převod na PNG s diskovou cache mimo
+/// `dlc/` (viz `town_viewer_dlc::convert_entry`).
+fn dlc_sprite_response(
+    state: &AppState,
+    index: &crate::town_viewer_dlc::DlcIndex,
+    entry: &crate::town_viewer_dlc::DlcEntry,
+    flip: bool,
+    if_none_match: Option<&str>,
+) -> Response {
+    match crate::town_viewer_dlc::convert_entry(
+        &state.config.dlc_directory,
+        &state.config.town_viewer_cache_dir,
+        index,
+        entry,
+        flip,
+    ) {
+        Ok(converted) => sprite_image_response(
+            converted.png,
+            "image/png".to_owned(),
+            converted.etag,
+            if converted.cache_hit {
+                "dlc-cache"
+            } else {
+                "dlc"
+            },
+            if_none_match,
+        ),
+        Err(message) => currency_error(StatusCode::NOT_FOUND, &message),
+    }
+}
+
+/// 503, dokud běží indexace DLC na pozadí; klient to
+/// zkusí znovu (UI mezitím ukazuje „indexuje se“).
+fn dlc_index_not_ready_response(status: &crate::town_viewer_dlc::DlcIndexStatus) -> Response {
+    let mut response = (
+        StatusCode::SERVICE_UNAVAILABLE,
+        axum::Json(json!({
+            "success": false,
+            "error": "DLC sprite index is not ready yet",
+            "spriteSource": "dlc-indexing",
+            "dlcIndexStatus": status.state,
+        })),
+    )
+        .into_response();
+    response.headers_mut().insert(
+        header::RETRY_AFTER,
+        axum::http::HeaderValue::from_static("5"),
+    );
+    response
+}
+
 /// GET …/api/town-viewer/sprite?path=buildings/…/Neutral.webp
 /// Sprite obrázek (admin/moderátor i přihlášený hráč).
 /// Priorita: dodaný soubor v `town_viewer_assets_dir`, jinak
@@ -3662,44 +3962,8 @@ async fn town_viewer_sprite(
         .map(str::to_owned);
     blocking(move || {
         // 1) Dodaný sprite soubor.
-        if let Ok(metadata) = std::fs::metadata(&path)
-            && metadata.is_file()
-        {
-            state
-                .town_viewer_guard
-                .remember_supplied_sprite(&path, true);
-            if metadata.len() > crate::town_viewer::MAX_SPRITE_BYTES {
-                return currency_error(StatusCode::PAYLOAD_TOO_LARGE, "Sprite too large");
-            }
-            let modified = metadata
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |duration| duration.as_secs());
-            let etag = format!("\"{}-{}\"", metadata.len(), modified);
-            if if_none_match.as_deref() == Some(etag.as_str()) {
-                return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
-            }
-            return match std::fs::read(&path) {
-                Ok(bytes) => (
-                    StatusCode::OK,
-                    [
-                        (
-                            header::CONTENT_TYPE,
-                            crate::town_viewer::sprite_content_type(&path).to_owned(),
-                        ),
-                        (header::ETAG, etag),
-                        (header::CACHE_CONTROL, "private, max-age=86400".to_owned()),
-                        (
-                            axum::http::HeaderName::from_static("x-town-viewer-source"),
-                            "assets".to_owned(),
-                        ),
-                    ],
-                    bytes,
-                )
-                    .into_response(),
-                Err(_) => currency_error(StatusCode::NOT_FOUND, "Sprite not found"),
-            };
+        if let Some(response) = supplied_sprite_response(&state, &path, if_none_match.as_deref()) {
+            return response;
         }
         // 2) Přímo z DLC.
         state
@@ -3716,60 +3980,107 @@ async fn town_viewer_sprite(
             .catalog(&state.config.town_viewer_assets_dir);
         let status = dlc_index_status(&state, &supplied);
         let Some((index, _)) = state.town_viewer_dlc.ready() else {
-            // Indexace běží na pozadí; klient to zkusí znovu.
-            let mut response = (
-                StatusCode::SERVICE_UNAVAILABLE,
-                axum::Json(json!({
-                    "success": false,
-                    "error": "DLC sprite index is not ready yet",
-                    "dlcIndexStatus": status.state,
-                })),
-            )
-                .into_response();
-            response.headers_mut().insert(
-                header::RETRY_AFTER,
-                axum::http::HeaderValue::from_static("5"),
-            );
-            return response;
+            return dlc_index_not_ready_response(&status);
         };
         let Some((entry, flip)) = index.candidate_with_fallback(&sprite, snow, flipped) else {
             return currency_error(StatusCode::NOT_FOUND, "Sprite not found in DLC");
         };
-        match crate::town_viewer_dlc::convert_entry(
-            &state.config.dlc_directory,
-            &state.config.town_viewer_cache_dir,
-            &index,
-            entry,
-            flip,
-        ) {
-            Ok(converted) => {
-                if if_none_match.as_deref() == Some(converted.etag.as_str()) {
-                    return (StatusCode::NOT_MODIFIED, [(header::ETAG, converted.etag)])
-                        .into_response();
-                }
-                (
-                    StatusCode::OK,
-                    [
-                        (header::CONTENT_TYPE, "image/png".to_owned()),
-                        (header::ETAG, converted.etag),
-                        (header::CACHE_CONTROL, "private, max-age=86400".to_owned()),
-                        (
-                            axum::http::HeaderName::from_static("x-town-viewer-source"),
-                            if converted.cache_hit {
-                                "dlc-cache".to_owned()
-                            } else {
-                                "dlc".to_owned()
-                            },
-                        ),
-                    ],
-                    converted.png,
-                )
-                    .into_response()
-            }
-            Err(message) => currency_error(StatusCode::NOT_FOUND, &message),
-        }
+        dlc_sprite_response(&state, &index, entry, flip, if_none_match.as_deref())
     })
     .await
+}
+
+/// GET …/api/gamedata/sprite?category=buildings&id=1
+/// Náhled budovy/dekorace/postavy pro prohlížeč herních dat
+/// (admin/moderátor i přihlášený hráč, stejná práva jako
+/// vyhledávání; těžký endpoint má rate limit v guardu).
+/// Priorita jako town viewer: dodaný sprite, přímé DLC,
+/// jinak 404 se `spriteSource: "schematic"` – UI ukáže
+/// zástupný text, stránka nespadne. Žádný zápis do `dlc/`.
+async fn gamedata_sprite(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<GameDataQuery>,
+) -> Response {
+    if !can_read_game_data(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let (Some(category), Some(id)) = (
+        crate::game_browser::Category::parse(query.category.as_deref().unwrap_or("")),
+        query.id,
+    ) else {
+        return currency_error(StatusCode::BAD_REQUEST, "Invalid category or id");
+    };
+    if !matches!(
+        category,
+        crate::game_browser::Category::Buildings | crate::game_browser::Category::Characters
+    ) {
+        return currency_error(
+            StatusCode::BAD_REQUEST,
+            "Sprite preview is only available for buildings and characters",
+        );
+    }
+    let if_none_match = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    blocking(move || {
+        let lookup = GameDataSpriteLookup::new(&state);
+        let Some(sprite) = lookup.sprite_ref(category, id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                axum::Json(json!({
+                    "success": false,
+                    "error": "No such game data entry",
+                    "spriteSource": "schematic",
+                })),
+            )
+                .into_response();
+        };
+        // 1) Dodaný sprite soubor.
+        if let Some(path) = lookup.supplied_path(&state, &sprite) {
+            if let Some(response) =
+                supplied_sprite_response(&state, &path, if_none_match.as_deref())
+            {
+                return response;
+            }
+            state
+                .town_viewer_guard
+                .remember_supplied_sprite(&path, false);
+        }
+        // 2) Přímo z DLC.
+        if !state.config.town_viewer_dlc_enabled {
+            return sprite_missing_response(&lookup);
+        }
+        if lookup.dlc_ready.is_none() {
+            return if lookup.dlc_status.state == "indexing" {
+                dlc_index_not_ready_response(&lookup.dlc_status)
+            } else {
+                sprite_missing_response(&lookup)
+            };
+        }
+        let Some((entry, flip)) = lookup.dlc_candidate(category, &sprite) else {
+            return sprite_missing_response(&lookup);
+        };
+        let (index, _) = lookup.dlc_ready.as_ref().expect("index je ready");
+        dlc_sprite_response(&state, index, entry, flip, if_none_match.as_deref())
+    })
+    .await
+}
+
+/// 404 pro chybějící sprite/DLC: UI podle `spriteSource`
+/// ukáže zástupný text místo rozbitého obrázku.
+fn sprite_missing_response(lookup: &GameDataSpriteLookup) -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        axum::Json(json!({
+            "success": false,
+            "error": "Sprite not available (missing DLC or sprite)",
+            "spriteSource": "schematic",
+            "dlcIndexStatus": lookup.dlc_status.state,
+        })),
+    )
+        .into_response()
 }
 
 /// GET /dashboard/api/dlc/check – úplnost DLC složky proti
@@ -3868,6 +4179,7 @@ pub fn router() -> Router<AppState> {
         .route("/event/presets", get(event_presets))
         .route("/gamedata/search", get(gamedata_search))
         .route("/gamedata/detail", get(gamedata_detail))
+        .route("/gamedata/sprite", get(gamedata_sprite))
         .route("/dlc/check", get(dlc_check))
         .route(
             "/event/schedules",

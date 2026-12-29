@@ -38,6 +38,10 @@ pub enum HeavyCategory {
     TownFile,
     /// Prohlížeč herních dat.
     GameData,
+    /// Náhledy spritů v prohlížeči herních dat (stránka
+    /// výsledků jich líně načte desítky, proto vyšší limit
+    /// než vyhledávání, ale převod z DLC je těžký).
+    GameDataSprite,
     /// Kontrola/aplikace aktualizace.
     Update,
     /// Statistiky, přehledy přihlášení a logy.
@@ -58,6 +62,7 @@ impl HeavyCategory {
             Self::Backup => "backup",
             Self::TownFile => "town_file",
             Self::GameData => "game_data",
+            Self::GameDataSprite => "game_data_sprite",
             Self::Update => "update",
             Self::Statistics => "statistics",
             Self::ApkPatcher => "apk_patcher",
@@ -82,6 +87,10 @@ impl HeavyCategory {
             Self::Backup => (12, minute, 1),
             Self::TownFile => (60, minute, 2),
             Self::GameData => (180, minute, 2),
+            // 50 náhledů na stránku + detail; cache prohlížeče
+            // opakované zobrazení nezatíží. Souběžnost 8, aby
+            // paralelní <img> požadavky nepadaly na 503.
+            Self::GameDataSprite => (1200, minute, 8),
             Self::Update => (12, minute, 1),
             Self::Statistics => (180, minute, 2),
             // Patchování APK je těžké na CPU i disk; jedno
@@ -135,6 +144,7 @@ fn classify_api(method: &str, rest: &str, admin_mount: bool) -> Option<HeavyCate
         }
         "/uploadTown" | "/exportTown" if !admin_mount => Some(HeavyCategory::TownFile),
         "/gamedata/search" | "/gamedata/detail" => Some(HeavyCategory::GameData),
+        "/gamedata/sprite" => Some(HeavyCategory::GameDataSprite),
         "/apk-patcher/inspect" | "/apk-patcher/patch" if post && admin_mount => {
             Some(HeavyCategory::ApkPatcher)
         }
@@ -185,6 +195,7 @@ impl Default for DashboardGuard {
             HeavyCategory::Backup,
             HeavyCategory::TownFile,
             HeavyCategory::GameData,
+            HeavyCategory::GameDataSprite,
             HeavyCategory::Update,
             HeavyCategory::Statistics,
             HeavyCategory::ApkPatcher,
@@ -279,6 +290,14 @@ mod tests {
         assert_eq!(
             classify("POST", "/dashboard/api/backups/restore"),
             Some(HeavyCategory::Backup)
+        );
+        assert_eq!(
+            classify("GET", "/dashboard/api/gamedata/sprite"),
+            Some(HeavyCategory::GameDataSprite)
+        );
+        assert_eq!(
+            classify("GET", "/userdash/api/gamedata/sprite"),
+            Some(HeavyCategory::GameDataSprite)
         );
         assert_eq!(
             classify("POST", "/dashboard/api/apk-patcher/patch"),

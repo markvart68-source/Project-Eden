@@ -184,7 +184,9 @@ Address: `/dashboard`. Main sections:
 - **Town viewer** – browse player towns.
 - **Database** – tables, rows and an admin-only SQL console.
 - **Game data** – browser for buildings, characters, jobs, quests and
-  currencies.
+  currencies, with sprite previews of buildings, decorations and
+  characters (supplied sprites, otherwise directly from the DLC;
+  a missing sprite/DLC shows a placeholder).
 - **DLC** – completeness check against the manifest.
 - **Backups, Configuration, Logs, Console, Security, Audit log, Bulk
   actions, Statistics**.
@@ -221,8 +223,9 @@ rate limited and actions are audit-logged. Details:
   backups before edits and health checks.
 - Town viewer with sprites directly from DLC, friends' towns and
   safeguards for actively played towns.
-- SQL console, game-data browser, historical event catalog and DLC
-  completeness check.
+- SQL console, game-data browser with building, decoration and
+  character sprite previews from the town viewer pipeline,
+  historical event catalog and DLC completeness check.
 - Event scheduling, welcome and daily rewards, leaderboard, avatars,
   friends and visits.
 - Backups, optional WebDAV backup upload, metrics, live console, audit
@@ -233,7 +236,11 @@ rate limited and actions are audit-logged. Details:
 ## DLC
 
 Put the complete DLC in `dlc/`. The server serves it to the client under
-`/dlc/...` and the town viewer extracts sprites from it. Missing files
+`/dlc/...`, and the town viewer and game-data browser extract sprites
+from it (read-only, cache outside `dlc/`). Supplied character sprites
+for the browser go to
+`town_viewer_assets_dir/characters/<internal-name>/Neutral/Neutral.webp`;
+buildings/decorations use the town viewer layout. Missing files
 are downloaded only from `dlc_upstream_url` when configured. Packages
 and the index carry cache headers (`ETag`, `Last-Modified`,
 `Cache-Control`), only a matching `ETag` returns `304`, and an

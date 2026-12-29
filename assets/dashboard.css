@@ -1032,3 +1032,38 @@ textarea:disabled {
   display: block;
   overflow-x: auto;
 }
+
+/* Náhledy spritů v prohlížeči herních dat (světlý i tmavý
+   režim přes proměnné palety výše). */
+.gd-thumb {
+  width: 72px;
+  height: 72px;
+  object-fit: contain;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--border-radius);
+}
+.gd-thumb-missing {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 72px;
+  min-height: 72px;
+  padding: 0.25rem;
+  box-sizing: border-box;
+  text-align: center;
+  font-size: 0.72rem;
+  color: var(--muted);
+  background: var(--surface-2);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--border-radius);
+}
+.gd-thumb-large {
+  width: 180px;
+  height: 180px;
+  min-height: 180px;
+}
+.gd-sprite-source {
+  color: var(--muted);
+  font-size: 0.75rem;
+}

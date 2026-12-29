@@ -22,41 +22,82 @@
 <h2>{{ ui.t.gamedata_results }}</h2>
 <div class="db-table-wrap">
 <table class="dash-table">
-  <thead><tr><th>ID</th><th>{{ ui.t.gamedata_category }}</th><th></th><th></th></tr></thead>
-  <tbody id="gd-rows"><tr><td colspan="4">{{ ui.t.loading }}</td></tr></tbody>
+  <thead><tr><th>{{ ui.t.gamedata_preview }}</th><th>ID</th><th>{{ ui.t.gamedata_category }}</th><th></th><th></th></tr></thead>
+  <tbody id="gd-rows"><tr><td colspan="5">{{ ui.t.loading }}</td></tr></tbody>
 </table>
 </div>
 <h2>{{ ui.t.gamedata_detail }}</h2>
+<div id="gd-detail-thumb"></div>
 <pre class="dash-pre" id="gd-detail"></pre>
 {% endblock %}
 {% block scripts %}
 <script>
 let gdOffset = 0;
 const gdLimit = 50;
+const GD_API = '/dashboard/api';
 function categoryLabel(category){
   return {buildings:'{{ ui.t.gamedata_buildings }}',characters:'{{ ui.t.gamedata_characters }}',jobs:'{{ ui.t.gamedata_jobs }}',quests:'{{ ui.t.gamedata_quests }}',currencies:'{{ ui.t.gamedata_currencies }}'}[category] || category;
+}
+function gdSpriteUrl(category, id){
+  return GD_API + '/gamedata/sprite?category=' + encodeURIComponent(category) +
+    '&id=' + encodeURIComponent(id);
+}
+function gdSpritePlaceholder(source, large){
+  const text = source === 'dlc-indexing' ? '{{ ui.t.gamedata_sprite_indexing }}'
+    : source === 'none' ? '{{ ui.t.gamedata_sprite_none }}'
+    : '{{ ui.t.gamedata_sprite_missing }}';
+  return '<span class="gd-thumb-missing' + (large ? ' gd-thumb-large' : '') + '">' +
+    esc(text) + '</span>';
+}
+function gdSpriteError(img){
+  // Chybějící sprite/DLC nesmí rozbít stránku: zástupný text.
+  const span = document.createElement('span');
+  span.className = 'gd-thumb-missing' +
+    (img.classList.contains('gd-thumb-large') ? ' gd-thumb-large' : '');
+  span.textContent = '{{ ui.t.gamedata_sprite_missing }}';
+  img.replaceWith(span);
+}
+function gdThumb(entry, large){
+  if (!entry.has_sprite) return gdSpritePlaceholder(entry.sprite_source, large);
+  const source = entry.sprite_source === 'assets'
+    ? '{{ ui.t.gamedata_sprite_assets }}' : '{{ ui.t.gamedata_sprite_dlc }}';
+  return '<img class="gd-thumb' + (large ? ' gd-thumb-large' : '') + '" src="' +
+    esc(gdSpriteUrl(entry.category, entry.id)) + '" alt="' + esc(entry.name) +
+    '" loading="lazy" decoding="async" onerror="gdSpriteError(this)">' +
+    '<br><small class="gd-sprite-source">' + esc(source) + '</small>';
 }
 async function gdSearch(offset){
   gdOffset = offset;
   const category = document.getElementById('gd-category').value;
   const q = document.getElementById('gd-q').value;
-  const r = await api('/dashboard/api/gamedata/search?category=' + encodeURIComponent(category) +
+  const r = await api(GD_API + '/gamedata/search?category=' + encodeURIComponent(category) +
     '&q=' + encodeURIComponent(q) + '&offset=' + offset + '&limit=' + gdLimit);
   const tbody = document.getElementById('gd-rows');
-  if (!r.ok) { tbody.innerHTML = '<tr><td colspan="4">' + esc((r.data && r.data.error) || r.text) + '</td></tr>'; return; }
+  if (!r.ok) { tbody.innerHTML = '<tr><td colspan="5">' + esc((r.data && r.data.error) || r.text) + '</td></tr>'; return; }
   document.getElementById('gd-info').textContent =
     (r.data.total ? (offset + 1) + '–' + Math.min(offset + gdLimit, r.data.total) : '0') +
     ' / ' + r.data.total;
   tbody.innerHTML = r.data.results.map(e =>
-    '<tr><td>' + esc(e.id) + '</td><td>' + esc(categoryLabel(e.category)) + '</td>' +
+    '<tr><td>' + gdThumb(e, false) + '</td><td>' + esc(e.id) + '</td><td>' +
+    esc(categoryLabel(e.category)) +
+    (e.decoration ? '<br><small>' + esc('{{ ui.t.gamedata_decoration }}') + '</small>' : '') +
+    '</td>' +
     '<td>' + esc(e.name) + (e.deprecated ? ' [deprecated]' : '') +
     '<br><small>' + esc(e.internal_name) + '</small></td>' +
-    '<td><button onclick="gdDetail(\'' + esc(categoryLabel(e.category)) + '\',' + esc(e.id) + ')">{{ ui.t.show }}</button></td></tr>'
-  ).join('') || '<tr><td colspan="4">–</td></tr>';
+    '<td><button onclick="gdDetail(\'' + esc(e.category) + '\',' + esc(e.id) + ')">{{ ui.t.show }}</button></td></tr>'
+  ).join('') || '<tr><td colspan="5">–</td></tr>';
 }
 async function gdDetail(category, id){
-  const r = await api('/dashboard/api/gamedata/detail?category=' + encodeURIComponent(category) +
+  const r = await api(GD_API + '/gamedata/detail?category=' + encodeURIComponent(category) +
     '&id=' + encodeURIComponent(id));
+  const thumb = document.getElementById('gd-detail-thumb');
+  if (r.ok && r.data.detail) {
+    const d = r.data.detail;
+    thumb.innerHTML = gdThumb({category: d.category, id: d.id, name: d.name,
+      has_sprite: d.hasSprite, sprite_source: d.spriteSource}, true);
+  } else {
+    thumb.innerHTML = '';
+  }
   document.getElementById('gd-detail').textContent = r.ok
     ? JSON.stringify(r.data.detail, null, 2)
     : ((r.data && r.data.error) || r.text);

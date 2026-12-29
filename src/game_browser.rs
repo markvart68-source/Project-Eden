@@ -1,6 +1,9 @@
 //! Prohlížeč herních dat: vyhledávání ve slovnících
 //! z DLC dat (budovy, postavy, joby, questy, měny) podle
-//! ID i názvu. Jen čtení statických tabulek.
+//! ID i názvu. Jen čtení statických tabulek. Budovy,
+//! dekorace a postavy mají navíc náhled sprite přes town
+//! viewer pipeline (dodané sprity, přímé DLC, schematický
+//! fallback); zdroj doplní handler podle aktuálního DLC.
 
 use serde::Serialize;
 
@@ -48,6 +51,29 @@ pub struct BrowserEntry {
     pub name: &'static str,
     pub internal_name: &'static str,
     pub deprecated: bool,
+    /// Budova je dekorace (podle BSv2 slovníku spritů).
+    pub decoration: bool,
+    /// Zdroj náhledu: "assets" (dodaný sprite), "dlc"
+    /// (přímo z DLC), "dlc-indexing" (indexace běží),
+    /// "schematic" (sprite chybí) nebo "none" (kategorie
+    /// náhled nemá). Základní hodnotu nastaví vyhledávání,
+    /// skutečný zdroj doplní handler.
+    pub sprite_source: &'static str,
+    /// Náhled je hned k dispozici (assets/dlc); UI pak
+    /// líně načte obrázek z `…/api/gamedata/sprite`.
+    pub has_sprite: bool,
+}
+
+/// Základ názvu sprite postavy z interního názvu: malá
+/// písmena bez nealfanumerických znaků (`CBGuy` -> `cbguy`).
+/// V DLC se pak hledá přesně tenhle základ a jeho varianty
+/// (`homer`, `homeridle`, `homer_idle`, …).
+pub fn character_sprite_stem(internal_name: &str) -> String {
+    internal_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// Normalizace pro vyhledávání: malá písmena, bez diakritiky
@@ -119,6 +145,10 @@ pub fn search(
                 name,
                 internal_name: internal,
                 deprecated: *deprecated,
+                decoration: crate::sprite_names::sprite_name(*id)
+                    .is_some_and(|sprite| sprite.decoration),
+                sprite_source: "schematic",
+                has_sprite: false,
             });
         }
     }
@@ -130,6 +160,9 @@ pub fn search(
                 name,
                 internal_name: internal,
                 deprecated: *deprecated,
+                decoration: false,
+                sprite_source: "schematic",
+                has_sprite: false,
             });
         }
     }
@@ -141,6 +174,9 @@ pub fn search(
                 name,
                 internal_name: internal,
                 deprecated: *deprecated,
+                decoration: false,
+                sprite_source: "none",
+                has_sprite: false,
             });
         }
     }
@@ -152,6 +188,9 @@ pub fn search(
                 name,
                 internal_name: internal,
                 deprecated: *deprecated,
+                decoration: false,
+                sprite_source: "none",
+                has_sprite: false,
             });
         }
     }
@@ -163,6 +202,9 @@ pub fn search(
                 name: entry.name,
                 internal_name: entry.internal_name,
                 deprecated: entry.deprecated,
+                decoration: false,
+                sprite_source: "none",
+                has_sprite: false,
             });
         }
     }
@@ -190,5 +232,16 @@ mod tests {
         assert_eq!(normalize("Příliš žluťoučký"), "priliszlutoucky");
         let (_, total) = search(Category::All, "zzzqqq", 0, 10);
         assert_eq!(total, 0);
+        // Náhledy: budovy/postavy schematický základ, ostatní
+        // kategorie bez náhledu; dekorace podle BSv2 slovníku.
+        let (results, _) = search(Category::Buildings, "lemon tree", 0, 5);
+        let lemon = results.iter().find(|entry| entry.id == 29).unwrap();
+        assert!(lemon.decoration);
+        assert_eq!(lemon.sprite_source, "schematic");
+        assert!(!lemon.has_sprite);
+        let (results, _) = search(Category::Currencies, "105000", 0, 5);
+        assert_eq!(results[0].sprite_source, "none");
+        assert_eq!(character_sprite_stem("CBGuy"), "cbguy");
+        assert_eq!(character_sprite_stem("Mr. Burns"), "mrburns");
     }
 }

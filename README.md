@@ -181,7 +181,9 @@ Adresa: `/dashboard`. Hlavní sekce:
 - **Uložená města** – analyzátor města, editor měn, reset timerů.
 - **Town viewer** – prohlížení měst hráčů.
 - **Databáze** – přehled tabulek, řádky a SQL konzole jen pro admina.
-- **Herní data** – prohlížeč budov, postav, jobů, questů a měn.
+- **Herní data** – prohlížeč budov, postav, jobů, questů a měn
+  s náhledy spritů budov, dekorací a postav (dodané sprity,
+  jinak přímo z DLC; chybějící sprite/DLC ukáže zástupný text).
 - **DLC** – kontrola úplnosti DLC proti manifestu.
 - **Zálohy, Konfigurace, Logy, Konzole, Zabezpečení, Audit log,
   Hromadné akce, Statistiky**.
@@ -216,8 +218,9 @@ jdou do audit logu. Detail: [docs/public-mode.md](docs/public-mode.md).
   záloha před úpravou a zdravotní kontroly.
 - Town viewer se sprity přímo z DLC, městy přátel a pojistkami pro
   aktivně hraná města.
-- SQL konzole, prohlížeč herních dat, katalog historických eventů a
-  kontrola úplnosti DLC.
+- SQL konzole, prohlížeč herních dat s náhledy spritů budov,
+  dekorací a postav z town viewer pipeline, katalog historických
+  eventů a kontrola úplnosti DLC.
 - Plánování eventů, uvítací a denní odměny, žebříček, avatary,
   přátelé a návštěvy.
 - Zálohy, volitelný WebDAV upload záloh, metriky, živá konzole,
@@ -228,7 +231,11 @@ jdou do audit logu. Detail: [docs/public-mode.md](docs/public-mode.md).
 ## DLC
 
 Úplné DLC nahraj do složky `dlc/`. Server ho servíruje klientovi pod
-`/dlc/...` a town viewer si z něj umí vytáhnout sprity. Chybějící
+`/dlc/...` a town viewer i prohlížeč herních dat si z něj umí
+vytáhnout sprity (jen čtení, cache mimo `dlc/`). Dodané sprity
+postav pro prohlížeč patří do
+`town_viewer_assets_dir/characters/<interní-název>/Neutral/Neutral.webp`,
+budovy/dekorace používají strukturu town vieweru. Chybějící
 soubory se při nastavené `dlc_upstream_url` stáhnou jen z ní do cache.
 Balíčky i index nesou cache hlavičky (`ETag`, `Last-Modified`,
 `Cache-Control`), `304` vrací jen shodný `ETag` a přerušené

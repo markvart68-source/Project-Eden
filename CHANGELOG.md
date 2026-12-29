@@ -4,6 +4,27 @@
 
 ### Added
 
+- Game-data browser sprite previews in both dashboards:
+  buildings, decorations and characters show a lazily loaded
+  thumbnail (and a larger preview in the detail) through the
+  existing town viewer sprite pipeline – supplied sprites in
+  `town_viewer_assets_dir` first (characters under
+  `characters/<internal-name>/Neutral/Neutral.webp`), then
+  sprites converted directly from the operator DLC, with a
+  clear placeholder when the DLC or sprite is missing or the
+  DLC index is still building. Search/detail results carry
+  `sprite_source`/`has_sprite` (detail: `spriteSource`/
+  `hasSprite`), the new `GET …/api/gamedata/sprite` endpoint
+  requires the same login as the browser (admin/moderator or
+  player), is rate limited as a heavy dashboard endpoint,
+  sends ETag/private browser-cache headers and never writes
+  to `dlc/`. The DLC sprite index now also covers character
+  sprites (idle/stand variants preferred; the cached index
+  rebuilds once). Czech/English, light/dark themes. The
+  detail button now passes the category key instead of the
+  localized label, so details open in both languages.
+
+
 - Public mode (optional, off by default): with
   `public_mode_enabled = true` the server serves a public
   dashboard at `/public` (safe data only – server name, online

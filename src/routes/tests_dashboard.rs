@@ -3013,6 +3013,320 @@ async fn gamedata_browser_and_dlc_check_api() {
 }
 
 #[tokio::test]
+async fn gamedata_sprite_thumbnails_sources_and_permissions() {
+    let fx = fixture();
+    // Bez přihlášení 401 na obou mountech (stejná práva jako
+    // vyhledávání v prohlížeči herních dat).
+    for uri in [
+        "/dashboard/api/gamedata/sprite?category=buildings&id=1",
+        "/userdash/api/gamedata/sprite?category=characters&id=3",
+    ] {
+        let response = call(&fx.app, "GET", uri, &[], Body::empty()).await;
+        assert_eq!(response.status, StatusCode::UNAUTHORIZED, "{uri}");
+    }
+    let cookie = admin_cookie(&fx.app).await;
+    let auth = [("cookie", cookie.as_str())];
+    let player = [("cookie", "userToken=token-a")];
+
+    // Bez DLC i dodaných spritů: schematický zdroj ve
+    // vyhledávání i detailu, sprite endpoint 404 s důvodem,
+    // kategorie bez náhledu 400, neznámé ID 404.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/gamedata/search?category=buildings&q=simpson%20house",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let entry = response.json()["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == 1)
+        .unwrap()
+        .clone();
+    assert!(
+        matches!(
+            entry["sprite_source"].as_str(),
+            Some("schematic" | "dlc-indexing")
+        ),
+        "{entry}"
+    );
+    assert_eq!(entry["has_sprite"], false);
+    // Po doběhnutí indexace prázdného DLC je zdroj schematický.
+    let mut source = String::new();
+    for _ in 0..200 {
+        let response = call(
+            &fx.app,
+            "GET",
+            "/dashboard/api/gamedata/search?category=buildings&q=simpson%20house",
+            &auth,
+            Body::empty(),
+        )
+        .await;
+        source = response.json()["results"][0]["sprite_source"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if source == "schematic" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(source, "schematic");
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/gamedata/search?category=currencies&q=105000",
+        &player,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.json()["results"][0]["sprite_source"], "none");
+    for (uri, status) in [
+        (
+            "/dashboard/api/gamedata/sprite?category=buildings&id=1",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/userdash/api/gamedata/sprite?category=characters&id=3",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/dashboard/api/gamedata/sprite?category=jobs&id=1",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/dashboard/api/gamedata/sprite?category=buildings&id=999999999",
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let headers: &[(&str, &str)] = if uri.starts_with("/userdash") {
+            &player
+        } else {
+            &auth
+        };
+        let response = call(&fx.app, "GET", uri, headers, Body::empty()).await;
+        assert_eq!(response.status, status, "{uri}: {}", response.text());
+        if status == StatusCode::NOT_FOUND {
+            assert_eq!(response.json()["spriteSource"], "schematic", "{uri}");
+        }
+    }
+
+    // Dodaný sprite (budova i postava) se zobrazí i bez DLC.
+    let building_dir = fx
+        .dir
+        .join("town-viewer-assets/buildings/simpsonshouse/Neutral");
+    std::fs::create_dir_all(&building_dir).unwrap();
+    std::fs::write(building_dir.join("Neutral.webp"), b"supplied-building").unwrap();
+    let character_dir = fx.dir.join("town-viewer-assets/characters/homer/Neutral");
+    std::fs::create_dir_all(&character_dir).unwrap();
+    std::fs::write(character_dir.join("Neutral.webp"), b"supplied-character").unwrap();
+    for (uri, headers, body) in [
+        (
+            "/dashboard/api/gamedata/sprite?category=buildings&id=1",
+            &auth[..],
+            &b"supplied-building"[..],
+        ),
+        (
+            "/userdash/api/gamedata/sprite?category=characters&id=3",
+            &player[..],
+            &b"supplied-character"[..],
+        ),
+    ] {
+        let response = call(&fx.app, "GET", uri, headers, Body::empty()).await;
+        assert_eq!(response.status, StatusCode::OK, "{uri}");
+        assert_eq!(response.body, body, "{uri}");
+        assert_eq!(
+            response.headers.get("x-gamedata-sprite-source").unwrap(),
+            "assets",
+            "{uri}"
+        );
+    }
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/gamedata/search?category=characters&q=homer&limit=5",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    let homer = response.json()["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == 3)
+        .unwrap()
+        .clone();
+    assert_eq!(homer["sprite_source"], "assets", "{homer}");
+
+    // UI obou dashboardů má sloupec náhledů a lazy loading.
+    let response = call(&fx.app, "GET", "/dashboard/gamedata", &auth, Body::empty()).await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert!(response.text().contains("gdThumb"), "{}", response.text());
+    assert!(response.text().contains("loading=\"lazy\""));
+    let response = call(&fx.app, "GET", "/userdash", &player, Body::empty()).await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert!(response.text().contains("gdThumb"));
+    assert!(response.text().contains("gd-detail-thumb"));
+}
+
+#[tokio::test]
+async fn gamedata_sprite_thumbnails_directly_from_dlc() {
+    use std::io::Write as _;
+    let fx = fixture();
+    let cookie = admin_cookie(&fx.app).await;
+    let auth = [("cookie", cookie.as_str())];
+    let player = [("cookie", "userToken=token-a")];
+
+    // Přímo z DLC: syntetický balíček s budovou i postavou
+    // (vlastní testovací .rgb, žádný herní asset).
+    let mut rgb = vec![0, 0, 0, 0x20, 4, 0, 2, 0];
+    for _ in 0..8 {
+        rgb.extend_from_slice(&0xfe2fu16.to_le_bytes());
+    }
+    let zip_bytes = |entries: &[(&str, &[u8])]| {
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, data) in entries {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    };
+    let nested = zip_bytes(&[("simpsonshouse.rgb", &rgb), ("homer_idle.rgb", &rgb)]);
+    let package = zip_bytes(&[("0", b"BGrm index"), ("1", &nested)]);
+    let dlc_dir = fx.state.config.dlc_directory.join("4.69");
+    std::fs::create_dir_all(&dlc_dir).unwrap();
+    std::fs::write(dlc_dir.join("BuildDecoGame-25-r497432-ABC.zip"), package).unwrap();
+
+    // Indexace běží na pozadí; vyhledávání se opakuje, dokud
+    // zdroj není DLC (mezitím dlc-indexing/schematic).
+    let mut json = serde_json::Value::Null;
+    for _ in 0..200 {
+        let response = call(
+            &fx.app,
+            "GET",
+            "/dashboard/api/gamedata/search?category=buildings&q=simpson%20house",
+            &auth,
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+        json = response.json();
+        if json["results"][0]["sprite_source"] == "dlc" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(json["results"][0]["sprite_source"], "dlc", "{json}");
+    assert_eq!(json["results"][0]["has_sprite"], true);
+    assert_eq!(json["dlcIndexStatus"], "ready");
+
+    // Budova i postava se převedou z DLC na PNG (admin i hráč),
+    // druhý požadavek je z diskové cache mimo dlc/.
+    for (uri, headers) in [
+        (
+            "/dashboard/api/gamedata/sprite?category=buildings&id=1",
+            &auth[..],
+        ),
+        (
+            "/userdash/api/gamedata/sprite?category=characters&id=3",
+            &player[..],
+        ),
+    ] {
+        let response = call(&fx.app, "GET", uri, headers, Body::empty()).await;
+        assert_eq!(
+            response.status,
+            StatusCode::OK,
+            "{uri}: {}",
+            response.text()
+        );
+        assert!(response.body.starts_with(b"\x89PNG"), "{uri}");
+        assert_eq!(
+            response.headers.get("x-gamedata-sprite-source").unwrap(),
+            "dlc",
+            "{uri}"
+        );
+        assert_eq!(
+            response.headers.get(header::CACHE_CONTROL).unwrap(),
+            "private, max-age=86400"
+        );
+        let etag = response
+            .headers
+            .get(header::ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let mut with_etag = headers.to_vec();
+        with_etag.push(("if-none-match", etag.as_str()));
+        let response = call(&fx.app, "GET", uri, &with_etag, Body::empty()).await;
+        assert_eq!(response.status, StatusCode::NOT_MODIFIED, "{uri}");
+    }
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/gamedata/detail?category=characters&id=3",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.json()["detail"]["spriteSource"], "dlc");
+    assert_eq!(response.json()["detail"]["hasSprite"], true);
+
+    // Dodaný sprite má přednost před DLC (budova i postava).
+    let building_dir = fx
+        .dir
+        .join("town-viewer-assets/buildings/simpsonshouse/Neutral");
+    std::fs::create_dir_all(&building_dir).unwrap();
+    std::fs::write(building_dir.join("Neutral.webp"), b"supplied-building").unwrap();
+    let character_dir = fx.dir.join("town-viewer-assets/characters/homer/Neutral");
+    std::fs::create_dir_all(&character_dir).unwrap();
+    std::fs::write(character_dir.join("Neutral.webp"), b"supplied-character").unwrap();
+    for (uri, headers, body) in [
+        (
+            "/dashboard/api/gamedata/sprite?category=buildings&id=1",
+            &auth[..],
+            &b"supplied-building"[..],
+        ),
+        (
+            "/userdash/api/gamedata/sprite?category=characters&id=3",
+            &player[..],
+            &b"supplied-character"[..],
+        ),
+    ] {
+        let response = call(&fx.app, "GET", uri, headers, Body::empty()).await;
+        assert_eq!(response.status, StatusCode::OK, "{uri}");
+        assert_eq!(response.body, body, "{uri}");
+        assert_eq!(
+            response.headers.get("x-gamedata-sprite-source").unwrap(),
+            "assets",
+            "{uri}"
+        );
+    }
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/gamedata/search?category=characters&q=homer&limit=5",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    let homer = response.json()["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == 3)
+        .unwrap()
+        .clone();
+    assert_eq!(homer["sprite_source"], "assets", "{homer}");
+}
+
+#[tokio::test]
 async fn town_viewer_layout_sprite_and_permissions() {
     use prost::Message;
     let fx = fixture();
