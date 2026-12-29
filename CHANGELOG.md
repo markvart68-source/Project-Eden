@@ -4,6 +4,37 @@
 
 ### Added
 
+- Public mode (optional, off by default): with
+  `public_mode_enabled = true` the server serves a public
+  dashboard at `/public` (safe data only – server name, online
+  state, player counts, version and a name/level leaderboard;
+  never e-mails, tokens or MayhemIds), player registration
+  (`POST /public/api/register`, generic collision errors,
+  honeypot, optional moderator approval via
+  `public_require_approval` – pending accounts cannot log in
+  to the game, appear on the leaderboard or upload a town
+  until approved) and a town uploader for logged-in approved
+  players (`POST /public/api/town/upload`, town validated via
+  town_store, original backed up, atomic write; invalid towns
+  are rejected and the original is kept). Registration, upload
+  and public reads are rate limited
+  (`rate_limit_public_*`, `429` + `Retry-After`), the public
+  pages send the same CSP/security headers as the dashboards,
+  and registrations, uploads, moderation and repairs are
+  audit-logged without sensitive data. Moderation
+  (`GET/POST /dashboard/api/users/moderation`, admin and
+  moderator: approve/pending/block, stored in `PlayerAccess`
+  and enforced only while public mode is on) and account
+  repair (`POST /dashboard/api/users/repair`, full admin:
+  fills in missing tokens, username, town/currency paths and
+  files, never overwrites existing values or a valid town,
+  reports an invalid town instead) are available in the admin
+  dashboard API. With public mode off (the default) `/public`
+  returns 404 and server behaviour is unchanged. See
+  `docs/public-mode.md`.
+
+### Added
+
 - Importer from another server: `project-eden-server import
   <path>` (and the admin dashboard Backups section /
   `POST /dashboard/api/import`, full admin only, rate

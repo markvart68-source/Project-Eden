@@ -377,6 +377,41 @@ pub struct Config {
     /// (nejnovější kopie zůstává vždy). Výchozích 30,
     /// 0 = podle stáří nemazat.
     pub town_backup_max_age_days: u32,
+    /// Veřejný režim: false (výchozí) = chování serveru se
+    /// nemění a `/public` vrací 404. true = veřejný dashboard
+    /// na `/public` (jen bezpečné údaje: název, online stav,
+    /// počty a žebříček jmen/úrovní – nikdy e-maily, tokeny
+    /// ani MayhemId), registrace hráčů a town uploader podle
+    /// přepínačů níže. Pro veřejný provoz zapni HTTPS (nebo
+    /// HTTPS reverse proxy) a SMTP/TSTO ověřovací kódy.
+    /// Změna platí po restartu.
+    pub public_mode_enabled: bool,
+    /// Registrace hráčů na `/public` (jen při zapnutém
+    /// veřejném režimu). true (výchozí) = registrace
+    /// povolená, false = veřejný dashboard je jen ke čtení.
+    pub public_registration_enabled: bool,
+    /// Schvalování nových účtů moderátorem/adminem (jen
+    /// veřejný režim): true = nový účet (registrace,
+    /// userdash signup i první connect) čeká ve stavu
+    /// `pending` a do hry ani k uploadu města se dostane až
+    /// po schválení v dashboardu (Users → moderace).
+    /// Existující účty jsou schválené. false (výchozí) =
+    /// nový účet je hned schválený.
+    pub public_require_approval: bool,
+    /// Town uploader na `/public` pro přihlášeného hráče
+    /// (cookie user dashboardu, jen schválený a nezabanovaný
+    /// účet; město se validuje přes town_store a původní
+    /// zálohuje). Jen při zapnutém veřejném režimu.
+    pub public_town_upload_enabled: bool,
+    /// Rate limit veřejných endpointů `/public` (čtení):
+    /// max. requestů za minutu z jedné IP (0 = vypnuto).
+    pub rate_limit_public_per_minute: u32,
+    /// Rate limit registrace: max. registrací za hodinu
+    /// z jedné IP (0 = vypnuto).
+    pub rate_limit_public_registration_per_hour: u32,
+    /// Rate limit uploadu města: max. uploadů za hodinu
+    /// na hráče i IP (0 = vypnuto).
+    pub rate_limit_public_upload_per_hour: u32,
 }
 
 /// Debug záměrně nevypisuje tajemství (admin_key, jwt_secret,
@@ -484,6 +519,13 @@ impl Default for Config {
             memory_dump_keep: 5,
             town_backup_keep: 5,
             town_backup_max_age_days: 30,
+            public_mode_enabled: false,
+            public_registration_enabled: true,
+            public_require_approval: false,
+            public_town_upload_enabled: true,
+            rate_limit_public_per_minute: 120,
+            rate_limit_public_registration_per_hour: 5,
+            rate_limit_public_upload_per_hour: 10,
         }
     }
 }
@@ -845,6 +887,29 @@ impl Config {
         if let Ok(v) = std::env::var("GSR_MEMORY_DUMP_KEEP") {
             self.memory_dump_keep = parse_env("GSR_MEMORY_DUMP_KEEP", &v)?;
         }
+        if let Ok(v) = std::env::var("GSR_PUBLIC_MODE_ENABLED") {
+            self.public_mode_enabled = parse_env("GSR_PUBLIC_MODE_ENABLED", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_PUBLIC_REGISTRATION_ENABLED") {
+            self.public_registration_enabled = parse_env("GSR_PUBLIC_REGISTRATION_ENABLED", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_PUBLIC_REQUIRE_APPROVAL") {
+            self.public_require_approval = parse_env("GSR_PUBLIC_REQUIRE_APPROVAL", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_PUBLIC_TOWN_UPLOAD_ENABLED") {
+            self.public_town_upload_enabled = parse_env("GSR_PUBLIC_TOWN_UPLOAD_ENABLED", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_RATE_LIMIT_PUBLIC_PER_MINUTE") {
+            self.rate_limit_public_per_minute = parse_env("GSR_RATE_LIMIT_PUBLIC_PER_MINUTE", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_RATE_LIMIT_PUBLIC_REGISTRATION_PER_HOUR") {
+            self.rate_limit_public_registration_per_hour =
+                parse_env("GSR_RATE_LIMIT_PUBLIC_REGISTRATION_PER_HOUR", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_RATE_LIMIT_PUBLIC_UPLOAD_PER_HOUR") {
+            self.rate_limit_public_upload_per_hour =
+                parse_env("GSR_RATE_LIMIT_PUBLIC_UPLOAD_PER_HOUR", &v)?;
+        }
         Ok(())
     }
 }
@@ -902,6 +967,14 @@ mod tests {
         assert!(c.town_viewer_dlc_enabled);
         assert_eq!(c.town_viewer_cache_dir, PathBuf::from("cache/town-viewer"));
         assert_eq!(c.database_path(), PathBuf::from("data/users.db"));
+        // Veřejný režim je výchozí vypnutý.
+        assert!(!c.public_mode_enabled);
+        assert!(c.public_registration_enabled);
+        assert!(!c.public_require_approval);
+        assert!(c.public_town_upload_enabled);
+        assert_eq!(c.rate_limit_public_per_minute, 120);
+        assert_eq!(c.rate_limit_public_registration_per_hour, 5);
+        assert_eq!(c.rate_limit_public_upload_per_hour, 10);
     }
 
     #[test]

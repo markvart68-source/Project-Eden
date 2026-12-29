@@ -143,6 +143,24 @@ impl Database {
                 "role",
                 "ALTER TABLE AdminAuditLog ADD COLUMN role TEXT NOT NULL DEFAULT ''",
             ),
+            // Veřejný režim: stav schválení účtu. Existující
+            // hráči dostanou výchozí 'approved', takže se pro
+            // ně nic nemění.
+            (
+                "PlayerAccess",
+                "approval_status",
+                "ALTER TABLE PlayerAccess ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'approved'",
+            ),
+            (
+                "PlayerAccess",
+                "moderated_by",
+                "ALTER TABLE PlayerAccess ADD COLUMN moderated_by TEXT",
+            ),
+            (
+                "PlayerAccess",
+                "moderated_at",
+                "ALTER TABLE PlayerAccess ADD COLUMN moderated_at INTEGER",
+            ),
         ] {
             let exists: bool = conn.query_row(
                 &format!(
@@ -1474,7 +1492,8 @@ impl Database {
         let access = self
             .lock()
             .query_row(
-                "SELECT mayhem_id, banned, ban_reason, banned_at, banned_by, whitelisted
+                "SELECT mayhem_id, banned, ban_reason, banned_at, banned_by, whitelisted,
+                        approval_status, moderated_by, moderated_at
                  FROM PlayerAccess WHERE mayhem_id = ?1",
                 params![mayhem_id],
                 |row| {
@@ -1485,6 +1504,9 @@ impl Database {
                         banned_at: row.get(3)?,
                         banned_by: row.get(4)?,
                         whitelisted: row.get::<_, i64>(5)? != 0,
+                        approval_status: row.get(6)?,
+                        moderated_by: row.get(7)?,
+                        moderated_at: row.get(8)?,
                     })
                 },
             )
@@ -1499,7 +1521,8 @@ impl Database {
     pub fn all_player_access(&self) -> Result<Vec<PlayerAccess>, DbError> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT mayhem_id, banned, ban_reason, banned_at, banned_by, whitelisted
+            "SELECT mayhem_id, banned, ban_reason, banned_at, banned_by, whitelisted,
+                    approval_status, moderated_by, moderated_at
              FROM PlayerAccess",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -1510,6 +1533,9 @@ impl Database {
                 banned_at: row.get(3)?,
                 banned_by: row.get(4)?,
                 whitelisted: row.get::<_, i64>(5)? != 0,
+                approval_status: row.get(6)?,
+                moderated_by: row.get(7)?,
+                moderated_at: row.get(8)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -1562,6 +1588,66 @@ impl Database {
             params![mayhem_id, i64::from(whitelisted), now],
         )?;
         self.player_access(mayhem_id)
+    }
+
+    /// Nastaví stav schválení účtu pro veřejný režim
+    /// (`pending` / `approved` / `blocked`). Ban ani
+    /// whitelist se nemění. Neplatný stav vrací `None`.
+    pub fn set_player_approval(
+        &self,
+        mayhem_id: &str,
+        status: &str,
+        actor: &str,
+        now: i64,
+    ) -> Result<Option<PlayerAccess>, DbError> {
+        if !matches!(status, "pending" | "approved" | "blocked") {
+            return Ok(None);
+        }
+        self.lock().execute(
+            "INSERT INTO PlayerAccess
+                 (mayhem_id, banned, ban_reason, banned_at, banned_by, whitelisted,
+                  approval_status, moderated_by, moderated_at, updated_at)
+             VALUES (?1, 0, NULL, NULL, NULL, 0, ?2, ?3, ?4, ?4)
+             ON CONFLICT(mayhem_id) DO UPDATE SET
+                 approval_status = ?2, moderated_by = ?3,
+                 moderated_at = ?4, updated_at = ?4",
+            params![mayhem_id, status, actor, now],
+        )?;
+        Ok(Some(self.player_access(mayhem_id)?))
+    }
+
+    /// Oprava účtu: doplní chybějící access token / access
+    /// code (jen když jsou NULL/prázdné, existující nikdy
+    /// nepřepíše). Vrací (token doplněn, code doplněn).
+    /// Hodnoty generuje volající, sem se jen ukládají.
+    pub fn repair_user_credentials(
+        &self,
+        mayhem_id: &str,
+        new_token: &str,
+        new_code: &str,
+    ) -> Result<(bool, bool), DbError> {
+        let conn = self.lock();
+        let token_fixed = conn.execute(
+            "UPDATE UserData SET UserAccessToken = ?1 WHERE MayhemId = ?2
+             AND (UserAccessToken IS NULL OR UserAccessToken = '')",
+            params![new_token, mayhem_id],
+        )? > 0;
+        let code_fixed = conn.execute(
+            "UPDATE UserData SET UserAccessCode = ?1 WHERE MayhemId = ?2
+             AND (UserAccessCode IS NULL OR UserAccessCode = '')",
+            params![new_code, mayhem_id],
+        )? > 0;
+        Ok((token_fixed, code_fixed))
+    }
+
+    /// Oprava účtu: doplní chybějící uživatelské jméno
+    /// (jen NULL/prázdné). Vrací, jestli se něco změnilo.
+    pub fn repair_username(&self, mayhem_id: &str, username: &str) -> Result<bool, DbError> {
+        Ok(self.lock().execute(
+            "UPDATE UserData SET UserName = ?1 WHERE MayhemId = ?2
+             AND (UserName IS NULL OR TRIM(UserName) = '')",
+            params![username, mayhem_id],
+        )? > 0)
     }
 
     /// Atomicky si nárokuje uvítací donuty hráče: `true` jen
@@ -1985,7 +2071,7 @@ pub const PLAYER_LOGINS_KEEP: i64 = 10_000;
 
 /// Ban/whitelist stav hráče (tabulka PlayerAccess). Hráč bez
 /// záznamu má výchozí hodnoty: nezabanovaný, mimo whitelist.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PlayerAccess {
     pub mayhem_id: String,
     pub banned: bool,
@@ -1996,6 +2082,40 @@ pub struct PlayerAccess {
     /// Kdo banoval (e-mail admina, nebo `x-admin-key`).
     pub banned_by: Option<String>,
     pub whitelisted: bool,
+    /// Stav schválení pro veřejný režim: `approved`
+    /// (výchozí i pro existující účty), `pending` (čeká na
+    /// schválení) nebo `blocked` (moderátorem blokovaný).
+    /// Vynucuje se jen při zapnutém veřejném režimu.
+    pub approval_status: String,
+    /// Kdo naposledy měnil stav schválení.
+    pub moderated_by: Option<String>,
+    /// Unix sekundy poslední moderace.
+    pub moderated_at: Option<i64>,
+}
+
+impl Default for PlayerAccess {
+    fn default() -> Self {
+        Self {
+            mayhem_id: String::new(),
+            banned: false,
+            ban_reason: None,
+            banned_at: None,
+            banned_by: None,
+            whitelisted: false,
+            approval_status: "approved".to_owned(),
+            moderated_by: None,
+            moderated_at: None,
+        }
+    }
+}
+
+impl PlayerAccess {
+    /// Je účet schválený pro veřejný režim? Neznámá/prázdná
+    /// hodnota ze starší databáze se bere jako schválená,
+    /// aby existující hráči nebyli omylem zamknuti.
+    pub fn is_approved(&self) -> bool {
+        matches!(self.approval_status.as_str(), "" | "approved")
+    }
 }
 
 /// Řádek tabulky PlayerLogins – jedno přihlášení hráče do hry.
@@ -2204,6 +2324,9 @@ CREATE TABLE IF NOT EXISTS PlayerAccess (
     banned_at INTEGER,
     banned_by TEXT,
     whitelisted INTEGER NOT NULL DEFAULT 0,
+    approval_status TEXT NOT NULL DEFAULT 'approved',
+    moderated_by TEXT,
+    moderated_at INTEGER,
     updated_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS PlayerLogins (

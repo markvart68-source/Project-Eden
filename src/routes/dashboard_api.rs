@@ -589,12 +589,15 @@ async fn users_get(State(state): State<AppState>, headers: HeaderMap, body: Byte
                         "Banned": a.is_some_and(|a| a.banned),
                         "BanReason": a.and_then(|a| a.ban_reason.clone()),
                         "Whitelisted": a.is_some_and(|a| a.whitelisted),
+                        "ApprovalStatus": a.map(|a| a.approval_status.clone())
+                            .unwrap_or_else(|| "approved".to_owned()),
                     })
                 })
                 .collect();
             axum::Json(json!({
                 "data": data,
                 "whitelistEnabled": state.config.whitelist_enabled,
+                "publicModeEnabled": state.config.public_mode_enabled,
             }))
             .into_response()
         }
@@ -726,6 +729,9 @@ fn access_json(access: &crate::db::PlayerAccess) -> Value {
         "bannedAt": access.banned_at,
         "bannedBy": access.banned_by,
         "whitelisted": access.whitelisted,
+        "approvalStatus": access.approval_status,
+        "moderatedBy": access.moderated_by,
+        "moderatedAt": access.moderated_at,
     })
 }
 
@@ -859,6 +865,287 @@ async fn users_whitelist(
                 (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response()
             }
         }
+    })
+    .await
+}
+
+/// GET /dashboard/api/users/moderation – fronta moderace
+/// veřejného režimu: účty čekající na schválení a blokované
+/// (jméno + MayhemId + stav, bez e-mailů/tokenů). Admin
+/// i moderátor, stejně jako ban/whitelist.
+async fn users_moderation_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    blocking(move || {
+        let access = state.db.all_player_access().unwrap_or_default();
+        let mut pending = Vec::new();
+        let mut blocked = Vec::new();
+        for entry in access.iter().filter(|a| !a.is_approved()) {
+            let username = state
+                .db
+                .user_by_mayhem_id(&entry.mayhem_id)
+                .ok()
+                .flatten()
+                .and_then(|u| u.user_name);
+            let item = json!({
+                "mayhemId": entry.mayhem_id,
+                "username": username,
+                "approvalStatus": entry.approval_status,
+                "moderatedBy": entry.moderated_by,
+                "moderatedAt": entry.moderated_at,
+                "banned": entry.banned,
+            });
+            if entry.approval_status == "blocked" {
+                blocked.push(item);
+            } else {
+                pending.push(item);
+            }
+        }
+        axum::Json(json!({
+            "success": true,
+            "publicModeEnabled": state.config.public_mode_enabled,
+            "requireApproval": state.config.public_require_approval,
+            "pending": pending,
+            "blocked": blocked,
+        }))
+        .into_response()
+    })
+    .await
+}
+
+/// POST /dashboard/api/users/moderation {mayhemId, status}
+/// Schválení (`approved`), vrácení do fronty (`pending`)
+/// nebo blokování (`blocked`) účtu pro veřejný režim.
+/// Admin i moderátor jako ban; blokování/pending ukončí
+/// aktivní session. Vynucuje se jen při zapnutém veřejném
+/// režimu, nastavit jde i předem. Audit bez citlivých dat.
+async fn users_moderation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let actor = admin_actor(&state, &headers);
+    let body = json_body(&body);
+    let Some(mayhem_id) = str_field(&body, "mayhemId").filter(|id| safe_mayhem_id(id)) else {
+        return (StatusCode::BAD_REQUEST, "Invalid mayhemId").into_response();
+    };
+    let Some(status) = str_field(&body, "status")
+        .filter(|v| matches!(v.as_str(), "approved" | "pending" | "blocked"))
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Invalid status (approved|pending|blocked)",
+        )
+            .into_response();
+    };
+    blocking(move || {
+        let user = match state.db.user_by_mayhem_id(&mayhem_id) {
+            Ok(Some(user)) => user,
+            Ok(None) => {
+                return (StatusCode::NOT_FOUND, "No user found with that mayhemId").into_response();
+            }
+            Err(err) => {
+                tracing::error!(%err, "dashboard users/moderation selhal");
+                return (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response();
+            }
+        };
+        match state
+            .db
+            .set_player_approval(&mayhem_id, &status, &actor.actor, now_secs())
+        {
+            Ok(Some(access)) => {
+                let mut session_ended = false;
+                if status != "approved"
+                    && let Some(user_id) = user.user_id
+                {
+                    session_ended = state.sessions.end_session(&user_id.to_string());
+                }
+                audit(
+                    &state,
+                    &actor,
+                    match status.as_str() {
+                        "approved" => "user_approve",
+                        "blocked" => "user_block",
+                        _ => "user_pending",
+                    },
+                    &format!("mayhemId={mayhem_id}"),
+                );
+                let mut out = access_json(&access);
+                out["success"] = json!(true);
+                out["sessionEnded"] = json!(session_ended);
+                out["publicModeEnabled"] = json!(state.config.public_mode_enabled);
+                axum::Json(out).into_response()
+            }
+            Ok(None) => (StatusCode::BAD_REQUEST, "Invalid status").into_response(),
+            Err(err) => {
+                tracing::error!(%err, "dashboard users/moderation selhal");
+                (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response()
+            }
+        }
+    })
+    .await
+}
+
+/// POST /dashboard/api/users/repair {mayhemId} – oprava
+/// účtu (jen plný admin): doplní chybějící access
+/// token/code, uživatelské jméno, cesty k městu/měně
+/// a chybějící soubory města/měny. Existující hodnoty
+/// a platné město nikdy nepřepíše; neplatné město jen
+/// nahlásí v `issues`. Odpověď ani audit neobsahují
+/// tokeny ani e-mail.
+async fn users_repair(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    let actor = match require_full_admin(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let body = json_body(&body);
+    let Some(mayhem_id) = str_field(&body, "mayhemId").filter(|id| safe_mayhem_id(id)) else {
+        return (StatusCode::BAD_REQUEST, "Invalid mayhemId").into_response();
+    };
+    blocking(move || {
+        let user = match state.db.user_by_mayhem_id(&mayhem_id) {
+            Ok(Some(user)) => user,
+            Ok(None) => {
+                return (StatusCode::NOT_FOUND, "No user found with that mayhemId").into_response();
+            }
+            Err(err) => {
+                tracing::error!(%err, "dashboard users/repair selhal");
+                return (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response();
+            }
+        };
+        let mut repaired: Vec<&str> = Vec::new();
+        let mut issues: Vec<&str> = Vec::new();
+        let user_id = user.user_id.unwrap_or_default();
+        match state.db.repair_user_credentials(
+            &mayhem_id,
+            &super::connect::generate_token("AT", user_id),
+            &super::connect::generate_token("AC", user_id),
+        ) {
+            Ok((token_fixed, code_fixed)) => {
+                if token_fixed {
+                    repaired.push("accessToken");
+                }
+                if code_fixed {
+                    repaired.push("accessCode");
+                }
+            }
+            Err(err) => {
+                tracing::error!(%err, mayhem_id, "oprava tokenů selhala");
+                issues.push("credentials");
+            }
+        }
+        if user
+            .user_name
+            .as_deref()
+            .is_none_or(|name| name.trim().is_empty())
+        {
+            let suffix: String = mayhem_id
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .rev()
+                .take(8)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            let username = format!("player_{suffix}");
+            match state.db.repair_username(&mayhem_id, &username) {
+                Ok(true) => repaired.push("username"),
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::warn!(%err, mayhem_id, "oprava jména selhala");
+                    issues.push("username");
+                }
+            }
+        }
+        let player_dir = user_dir(&state, &mayhem_id);
+        if let Err(err) = std::fs::create_dir_all(&player_dir) {
+            tracing::error!(%err, mayhem_id, "oprava účtu: adresář hráče selhal");
+            issues.push("playerDir");
+        }
+        // Město: chybějící cesta/soubor se doplní prázdným
+        // městem, existující neplatné se nepřepisuje.
+        let land_path = match user.land_save_path.as_deref().filter(|p| !p.is_empty()) {
+            Some(path) => PathBuf::from(path),
+            None => {
+                let path = player_dir.join(format!("{mayhem_id}.land"));
+                if state
+                    .db
+                    .update_land_save_path(&mayhem_id, &path.to_string_lossy())
+                    .is_ok()
+                {
+                    repaired.push("landSavePath");
+                }
+                path
+            }
+        };
+        match std::fs::read(&land_path) {
+            Ok(bytes) if bytes.is_empty() => {}
+            Ok(bytes) => {
+                if crate::town_store::validate_town(&bytes).is_err() {
+                    issues.push("townInvalid");
+                }
+            }
+            Err(_) => match crate::town_store::atomic_write(&land_path, &[]) {
+                Ok(()) => repaired.push("townFile"),
+                Err(err) => {
+                    tracing::warn!(%err, mayhem_id, "oprava města selhala");
+                    issues.push("townFile");
+                }
+            },
+        }
+        // Měna: chybějící cesta se doplní a soubor se
+        // inicializuje přes currency_store (existující
+        // zůstatek se nemění).
+        let currency_path = match user.currency_save_path.as_deref().filter(|p| !p.is_empty()) {
+            Some(path) => PathBuf::from(path),
+            None => {
+                let path = player_dir.join(format!("{mayhem_id}.currency"));
+                if state
+                    .db
+                    .update_currency_save_path(&mayhem_id, &path.to_string_lossy())
+                    .is_ok()
+                {
+                    repaired.push("currencySavePath");
+                }
+                path
+            }
+        };
+        let currency_existed = currency_path.exists();
+        match crate::currency_store::load(&mayhem_id, &currency_path, state.config.starting_donuts)
+        {
+            Ok(_) => {
+                if !currency_existed {
+                    repaired.push("currencyFile");
+                }
+            }
+            Err(err) => {
+                tracing::warn!(%err, mayhem_id, "oprava měny selhala");
+                issues.push("currencyFile");
+            }
+        }
+        state.town_cache.invalidate(&mayhem_id);
+        audit(
+            &state,
+            &actor,
+            "account_repair",
+            &format!(
+                "mayhemId={mayhem_id} repaired={} issues={}",
+                repaired.join(","),
+                issues.join(",")
+            ),
+        );
+        axum::Json(json!({
+            "success": true,
+            "mayhemId": mayhem_id,
+            "repaired": repaired,
+            "issues": issues,
+        }))
+        .into_response()
     })
     .await
 }
@@ -3594,6 +3881,11 @@ pub fn router() -> Router<AppState> {
         .route("/users/delete", post(users_delete))
         .route("/users/ban", post(users_ban))
         .route("/users/whitelist", post(users_whitelist))
+        .route(
+            "/users/moderation",
+            get(users_moderation_list).post(users_moderation),
+        )
+        .route("/users/repair", post(users_repair))
         .route("/bulk/donuts", post(bulk_donuts))
         .route("/bulk/reset-timers", post(bulk_reset_timers))
         .route("/logins", get(logins_list))

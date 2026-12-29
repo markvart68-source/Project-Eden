@@ -27,6 +27,7 @@ pub mod identity;
 pub mod invitations;
 pub mod land;
 pub mod platform;
+pub mod public;
 pub mod telemetry;
 pub mod userdash;
 pub mod users;
@@ -104,6 +105,11 @@ pub fn router(config: &crate::config::Config) -> Router<AppState> {
             "/userdash",
             userdash::router().layer(from_fn(security_headers)),
         )
+        // Veřejný režim (dávka 4): /public dashboard,
+        // registrace a town uploader; výchozí vypnutý
+        // (handlery vrací 404), stejné bezpečnostní
+        // hlavičky včetně CSP jako dashboardy.
+        .nest("/public", public::router().layer(from_fn(security_headers)))
         // Fáze 5: DLC soubory (local_dlc_folder, výchozí /dlc)
         .merge(dlc::router(config))
         // Avatary hráčů (GET /avatar/<mayhemId> + catch-all
@@ -145,6 +151,8 @@ mod tests_database;
 mod tests_ops;
 #[cfg(test)]
 mod tests_players;
+#[cfg(test)]
+mod tests_public;
 #[cfg(test)]
 mod tests_roles;
 #[cfg(test)]

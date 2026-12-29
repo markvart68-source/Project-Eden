@@ -147,6 +147,20 @@ async fn signup(State(state): State<AppState>, body: Bytes) -> Response {
         };
         match state.db.insert_user(&user) {
             Ok(()) => {
+                // Veřejný režim se schvalováním platí i pro
+                // userdash signup (viz routes::public).
+                if state.config.public_mode_enabled
+                    && state.config.public_require_approval
+                    && let Some(mayhem_id) = &user.mayhem_id
+                    && let Err(err) = state.db.set_player_approval(
+                        mayhem_id,
+                        "pending",
+                        "userdash-signup",
+                        now_secs(),
+                    )
+                {
+                    tracing::error!(%err, mayhem_id, "nastavení pending stavu selhalo");
+                }
                 // Uvítací donuty (config welcome_donuts, výchozí
                 // vypnuto) – jen jednou, best-effort.
                 crate::rewards::grant_welcome_donuts(&state, &user);
@@ -558,7 +572,7 @@ const LEADERBOARD_LIMIT: usize = 50;
 /// `friendData.level`. Když land chybí/nejde dekódovat/úroveň
 /// v něm není, vrací zástupnou úroveň 1 (nové město) – viz
 /// README. Land se jen čte, nikdy nemění.
-fn land_level(state: &AppState, mayhem_id: &str, land_save_path: Option<&str>) -> i64 {
+pub(crate) fn land_level(state: &AppState, mayhem_id: &str, land_save_path: Option<&str>) -> i64 {
     use prost::Message;
     let path = match land_save_path.filter(|p| !p.is_empty()) {
         Some(path) => std::path::PathBuf::from(path),

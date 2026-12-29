@@ -198,6 +198,19 @@ and export their town, edit their own currencies, view their own town
 and accepted friends' towns, and use the leaderboard, friends and
 game-data browser.
 
+### Public mode (optional)
+
+Off by default (`public_mode_enabled = false`; `/public` returns 404
+and server behaviour is unchanged). When enabled, `/public` serves a
+public dashboard with safe data only (name, online state, counts,
+name/level leaderboard – no e-mails or tokens), player registration
+and a town uploader for logged-in players (towns are validated, the
+original is backed up). New accounts can optionally require moderator
+approval (`public_require_approval`); moderation and account repair
+live in the admin dashboard API. Registration, uploads and reads are
+rate limited and actions are audit-logged. Details:
+[docs/public-mode.md](docs/public-mode.md) (Czech).
+
 ## Features
 
 - Game API compatible with the original GameServer-Reborn, SQLite

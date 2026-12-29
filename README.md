@@ -162,6 +162,7 @@ Hlavní nastavení je v `config.toml`, ukázka s komentáři v
 | `auto_update`, `update_channel` | kontrola a instalace aktualizací |
 | `town_viewer_assets_dir`, `town_viewer_dlc_enabled` | sprity town vieweru |
 | `town_backup_keep`, `town_backup_max_age_days` | strop `.bak` kopií měst na hráče |
+| `public_mode_enabled` | volitelný veřejný režim `/public` (výchozí vypnutý) |
 
 Mnoho voleb jde upravit i v admin dashboardu v sekci **Konfigurace**.
 Některé změny platí až po restartu. `admin_key` drž v tajnosti; slouží
@@ -192,6 +193,18 @@ Obrázky a orientace: [průvodce dashboardy](docs/dashboard-guide.md).
 Adresa: `/userdash`. Hráč tam spravuje účet a avatar, importuje a
 exportuje město, upravuje vlastní měny, prohlíží vlastní město i města
 přijatých přátel, vidí žebříček, přátele a prohlížeč herních dat.
+
+### Veřejný režim (volitelný)
+
+Ve výchozím stavu vypnutý (`public_mode_enabled = false`, `/public`
+vrací 404 a chování serveru se nemění). Po zapnutí běží na `/public`
+veřejný dashboard jen s bezpečnými údaji (název, online stav, počty,
+žebříček jmen/úrovní – žádné e-maily ani tokeny), registrace hráčů
+a town uploader pro přihlášeného hráče (město se validuje, původní
+zálohuje). Volitelně jde vyžadovat schválení nového účtu moderátorem
+(`public_require_approval`); moderace i oprava účtu jsou v admin
+dashboard API. Registrace, upload i čtení mají rate limity a akce
+jdou do audit logu. Detail: [docs/public-mode.md](docs/public-mode.md).
 
 ## Funkce
 

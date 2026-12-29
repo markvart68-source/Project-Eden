@@ -248,6 +248,48 @@ leaderboard_enabled = true
 # EN: OriginAvatarsUrl) to this server instead of EA Origin. false = upload
 # EN: and endpoint disabled and the addresses stay at the original Origin URL.
 avatars_enabled = true
+# Veřejný režim (volitelný, výchozí vypnutý): false = chování
+# serveru se nemění a /public vrací 404. true = veřejný
+# dashboard na /public (jen bezpečné údaje: název, online
+# stav, počty, žebříček jmen/úrovní – nikdy e-maily, tokeny
+# ani MayhemId), registrace hráčů a town uploader podle
+# přepínačů níže. Pro veřejný provoz zapni HTTPS a SMTP/TSTO
+# ověřovací kódy. Změna platí po restartu. Detail:
+# docs/public-mode.md.
+# EN: Public mode (optional, off by default): false = server
+# behaviour is unchanged and /public returns 404. true = public
+# dashboard at /public (safe data only: name, online state,
+# counts, name/level leaderboard – never e-mails, tokens or
+# MayhemIds), player registration and town uploader per the
+# switches below. For public operation enable HTTPS and
+# SMTP/TSTO verification codes. Applies after restart.
+public_mode_enabled = false
+# Registrace hráčů na /public (jen veřejný režim).
+# EN: Player registration at /public (public mode only).
+public_registration_enabled = true
+# Schvalování nových účtů moderátorem/adminem (jen veřejný
+# režim): true = nový účet čeká ve stavu pending a do hry
+# ani k uploadu města se dostane až po schválení v dashboardu.
+# Existující účty jsou schválené.
+# EN: Moderator approval of new accounts (public mode only):
+# true = a new account waits as pending and can play/upload
+# only after dashboard approval. Existing accounts are approved.
+public_require_approval = false
+# Town uploader na /public pro přihlášeného, schváleného
+# hráče (město se validuje přes town_store, původní zálohuje).
+# EN: Town uploader at /public for a logged-in, approved
+# player (town validated via town_store, original backed up).
+public_town_upload_enabled = true
+# Rate limity veřejného režimu (0 = vypnuto): čtení /public
+# za minutu z jedné IP, registrace za hodinu z jedné IP,
+# upload města za hodinu na hráče+IP. Překročení vrací 429
+# s hlavičkou Retry-After.
+# EN: Public-mode rate limits (0 = off): /public reads per
+# minute per IP, registrations per hour per IP, town uploads
+# per hour per player+IP. Exceeding returns 429 + Retry-After.
+rate_limit_public_per_minute = 120
+rate_limit_public_registration_per_hour = 5
+rate_limit_public_upload_per_hour = 10
 # Discord Rich Presence (volitelné, výchozí vypnuto): server přes
 # lokální Discord IPC nastaví aktivitu v Discord klientovi běžícím
 # na stejném počítači (details = hardcodovaný text „Hosting Project

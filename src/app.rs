@@ -81,6 +81,9 @@ pub struct AppState {
     pub code_rate_limiter: Arc<Mutex<crate::rate_limit::SlidingWindowLimiter>>,
     /// Rate limit úprav měn v user dashboardu (na hráče).
     pub currency_rate_limiter: Arc<Mutex<crate::rate_limit::SlidingWindowLimiter>>,
+    /// Rate limity veřejného režimu (`/public`): čtení,
+    /// registrace a upload města (viz [`crate::routes::public`]).
+    pub public_rate_limiter: Arc<Mutex<crate::rate_limit::SlidingWindowLimiter>>,
     /// Zálohy (Fáze 5, modul 24).
     pub backups: Arc<BackupManager>,
     /// Cache JSON konfigurací (Fáze 5, modul 25).
@@ -146,6 +149,9 @@ impl AppState {
                 crate::rate_limit::SlidingWindowLimiter::default(),
             )),
             currency_rate_limiter: Arc::new(Mutex::new(
+                crate::rate_limit::SlidingWindowLimiter::default(),
+            )),
+            public_rate_limiter: Arc::new(Mutex::new(
                 crate::rate_limit::SlidingWindowLimiter::default(),
             )),
             backups,
@@ -395,6 +401,9 @@ async fn server_status(State(state): State<AppState>, request: Request, next: Ne
         // Avatary jsou veřejné obrázky; dashboardy je mají
         // ukazovat i při vypnutém herním serveru.
         && !path.starts_with("/avatar")
+        // Veřejný dashboard má umět nahlásit offline stav
+        // (registrace/upload samy vrací 503, viz routes::public).
+        && !path.starts_with("/public")
     {
         return (
             StatusCode::SERVICE_UNAVAILABLE,

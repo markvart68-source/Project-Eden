@@ -188,6 +188,19 @@ fn create_account(
         };
         match state.db.insert_user(&user) {
             Ok(()) => {
+                // Veřejný režim se schvalováním: i účet
+                // vzniklý přes connect čeká na schválení,
+                // jinak by šlo registraci obejít přes hru.
+                if state.config.public_mode_enabled
+                    && state.config.public_require_approval
+                    && let Some(mayhem_id) = &user.mayhem_id
+                    && let Err(err) =
+                        state
+                            .db
+                            .set_player_approval(mayhem_id, "pending", "connect", now_secs())
+                {
+                    tracing::error!(%err, mayhem_id, "nastavení pending stavu selhalo");
+                }
                 // Uvítací donuty (config welcome_donuts, výchozí
                 // vypnuto) – jen jednou, best-effort.
                 crate::rewards::grant_welcome_donuts(state, &user);
@@ -277,6 +290,17 @@ fn login_gate(
             "not_whitelisted",
             "Account is not on the whitelist".to_owned(),
         ))
+    } else if state.config.public_mode_enabled && !access.is_approved() {
+        // Jen veřejný režim: pending/blocked účet se do
+        // hry nedostane, dokud ho moderátor neschválí.
+        if access.approval_status == "blocked" {
+            Some(("blocked", "Account blocked by a moderator".to_owned()))
+        } else {
+            Some((
+                "not_approved",
+                "Account is waiting for moderator approval".to_owned(),
+            ))
+        }
     } else {
         None
     };
@@ -596,6 +620,29 @@ async fn tokeninfo(
                         format!("Account banned: {reason}")
                     };
                     return message(StatusCode::FORBIDDEN, &text);
+                }
+                Ok(access)
+                    if state.config.public_mode_enabled && !access.is_approved() =>
+                {
+                    if let Some(uid) = user.user_id {
+                        state.sessions.end_session(&uid.to_string());
+                    }
+                    let blocked = access.approval_status == "blocked";
+                    record_login(
+                        &state,
+                        &ip,
+                        &user,
+                        "connect_tokeninfo",
+                        if blocked { "blocked" } else { "not_approved" },
+                    );
+                    return message(
+                        StatusCode::FORBIDDEN,
+                        if blocked {
+                            "Account blocked by a moderator"
+                        } else {
+                            "Account is waiting for moderator approval"
+                        },
+                    );
                 }
                 Ok(access)
                     if state.config.whitelist_enabled && !access.whitelisted =>

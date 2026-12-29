@@ -1,0 +1,669 @@
+//! Veřejný režim (dávka 4): veřejný dashboard, registrace
+//! hráčů a town uploader pod `/public`.
+//!
+//! Celý režim je volitelný a ve výchozím stavu vypnutý
+//! (`public_mode_enabled = false`): všechny endpointy pak
+//! vrací stejné 404 jako neznámá cesta a chování serveru se
+//! nemění. Při zapnutí se ven posílají jen bezpečné údaje
+//! (název serveru, online stav, počty, verze a žebříček
+//! jmen/úrovní schválených hráčů) – nikdy e-maily, tokeny,
+//! MayhemId ani cesty k souborům.
+//!
+//! Registrace vytváří běžný hráčský účet (stejné ID/tokeny
+//! jako userdash signup); při `public_require_approval`
+//! účet čeká ve stavu `pending`, dokud ho moderátor/admin
+//! v dashboardu neschválí (do té doby se nepřihlásí do hry
+//! ani nenahraje město). Town uploader vyžaduje přihlášení
+//! cookie user dashboardu (`userToken`), schválený
+//! a nezabanovaný účet; město se validuje přes
+//! [`crate::town_store`] (přes `write_town_file`: validace,
+//! záloha původního, atomický zápis), neplatné město se
+//! odmítne a původní zůstane beze změny.
+//!
+//! Ochrana proti zneužití: rate limity na čtení, registraci
+//! i upload (config `rate_limit_public_*`, 0 = vypnuto),
+//! honeypot pole v registraci, generické chybové odpovědi
+//! (neprozrazují, jestli e-mail/jméno existuje), limit
+//! velikosti města a audit log registrací i uploadů
+//! (bez e-mailů a tokenů). Bezpečnostní hlavičky včetně CSP
+//! přidává stejný middleware jako dashboardům
+//! (viz [`super::security_headers`]).
+
+use std::net::SocketAddr;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, Extension, FromRequest, Multipart, Request, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
+use rand::RngExt;
+use serde_json::{Value, json};
+
+use super::common::{blocking, now_secs};
+use super::dashboard::{AdminIdentity, audit, cookie_value};
+use super::dashboard_api::{read_town_upload, write_town_file};
+use crate::app::AppState;
+use crate::db::UserRecord;
+
+const HOUR: Duration = Duration::from_secs(3600);
+const MINUTE: Duration = Duration::from_secs(60);
+/// Max. hráčů ve veřejném žebříčku.
+const PUBLIC_PLAYERS_LIMIT: usize = 50;
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/", get(index))
+        .route("/api/status", get(api_status))
+        .route("/api/players", get(api_players))
+        .route("/api/register", post(register))
+        .route("/api/town/upload", post(town_upload))
+}
+
+/// Vypnutý veřejný režim = stejné 404 jako neznámá cesta.
+fn disabled() -> Response {
+    (StatusCode::NOT_FOUND, "Do'h! Error 404").into_response()
+}
+
+fn json_error(status: StatusCode, message: &str) -> Response {
+    (
+        status,
+        axum::Json(json!({ "success": false, "error": message })),
+    )
+        .into_response()
+}
+
+fn client_ip(
+    headers: &HeaderMap,
+    connect_info: Option<&Extension<ConnectInfo<SocketAddr>>>,
+) -> String {
+    crate::rate_limit::client_ip(headers, connect_info.map(|ext| &ext.0))
+}
+
+/// Rate limit veřejných endpointů. `kind` rozlišuje čtení,
+/// registraci a upload, `extra` volitelně hráče (upload).
+/// Vrací `Some(429 odpověď)` při překročení.
+fn rate_limited(
+    state: &AppState,
+    kind: &str,
+    ip: &str,
+    extra: Option<&str>,
+    limit: u32,
+    window: Duration,
+) -> Option<Response> {
+    let key = match extra {
+        Some(extra) => format!("public-{kind}:{ip}:{extra}"),
+        None => format!("public-{kind}:{ip}"),
+    };
+    let retry_after = state
+        .public_rate_limiter
+        .lock()
+        .expect("public rate limiter mutex je otrávený")
+        .check(&key, limit, window)?;
+    tracing::warn!(kind, "rate limit veřejného režimu překročen, vracím 429");
+    let retry_secs = retry_after.as_secs().max(1).to_string();
+    Some(
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, retry_secs)],
+            axum::Json(json!({
+                "success": false,
+                "error": "Too many requests, try again later",
+            })),
+        )
+            .into_response(),
+    )
+}
+
+fn read_rate_limited(
+    state: &AppState,
+    headers: &HeaderMap,
+    connect_info: Option<&Extension<ConnectInfo<SocketAddr>>>,
+) -> Option<Response> {
+    rate_limited(
+        state,
+        "read",
+        &client_ip(headers, connect_info),
+        None,
+        state.config.rate_limit_public_per_minute,
+        MINUTE,
+    )
+}
+
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+/// Veřejný žebříček: jen jméno + úroveň schválených,
+/// nezabanovaných hráčů. Žádné e-maily ani MayhemId.
+fn public_players(state: &AppState) -> Vec<Value> {
+    if !state.config.leaderboard_enabled {
+        return Vec::new();
+    }
+    let access: std::collections::HashMap<String, crate::db::PlayerAccess> = state
+        .db
+        .all_player_access()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|a| (a.mayhem_id.clone(), a))
+        .collect();
+    let players = match state.db.leaderboard_players() {
+        Ok(players) => players,
+        Err(err) => {
+            tracing::error!(%err, "veřejný žebříček: dotaz na hráče selhal");
+            return Vec::new();
+        }
+    };
+    let mut entries: Vec<(String, i64)> = players
+        .iter()
+        .filter(|(_, mayhem_id, _)| {
+            access
+                .get(mayhem_id)
+                .is_none_or(|a| !a.banned && a.is_approved())
+        })
+        .map(|(name, mayhem_id, land_path)| {
+            (
+                name.clone(),
+                super::userdash::land_level(state, mayhem_id, land_path.as_deref()),
+            )
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+    });
+    entries.truncate(PUBLIC_PLAYERS_LIMIT);
+    entries
+        .into_iter()
+        .enumerate()
+        .map(|(index, (username, level))| {
+            json!({ "rank": index + 1, "username": username, "level": level })
+        })
+        .collect()
+}
+
+fn status_json(state: &AppState) -> Value {
+    let online = state.running.load(Ordering::Relaxed);
+    json!({
+        "success": true,
+        "serverName": state.config.server_name,
+        "online": online,
+        "playersOnline": state.sessions.active_player_count(),
+        "totalPlayers": state.db.user_count().unwrap_or(0),
+        "version": env!("CARGO_PKG_VERSION"),
+        "registrationEnabled": state.config.public_registration_enabled,
+        "requireApproval": state.config.public_require_approval,
+        "townUploadEnabled": state.config.public_town_upload_enabled,
+    })
+}
+
+/// GET /public – veřejný dashboard (HTML). Jen bezpečné
+/// údaje; formuláře registrace a uploadu města volají
+/// JSON API níže.
+async fn index(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+) -> Response {
+    if !state.config.public_mode_enabled {
+        return disabled();
+    }
+    if let Some(response) = read_rate_limited(&state, &headers, connect_info.as_ref()) {
+        return response;
+    }
+    blocking(move || {
+        let name = escape_html(&state.config.server_name);
+        let online = state.running.load(Ordering::Relaxed);
+        let (state_label, state_color) = if online {
+            ("Online", "#2e7d32")
+        } else {
+            ("Offline", "#c62828")
+        };
+        let players_online = state.sessions.active_player_count();
+        let total_players = state.db.user_count().unwrap_or(0);
+        let mut rows = String::new();
+        for player in public_players(&state) {
+            rows.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td></tr>",
+                player["rank"],
+                escape_html(player["username"].as_str().unwrap_or_default()),
+                player["level"]
+            ));
+        }
+        if rows.is_empty() {
+            rows = "<tr><td colspan=\"3\">Zatím žádní hráči.</td></tr>".to_owned();
+        }
+        let registration = if state.config.public_registration_enabled {
+            let approval_note = if state.config.public_require_approval {
+                "<p>Nový účet musí nejdřív schválit moderátor.</p>"
+            } else {
+                ""
+            };
+            format!(
+                "<h2>Registrace</h2>{approval_note}\
+                 <form id=\"register-form\">\
+                 <label>E-mail <input name=\"email\" type=\"email\" required maxlength=\"254\"></label>\
+                 <label>Jméno hráče (volitelné) <input name=\"username\" maxlength=\"32\"></label>\
+                 <input name=\"website\" tabindex=\"-1\" autocomplete=\"off\" style=\"display:none\">\
+                 <button type=\"submit\">Registrovat</button></form>\
+                 <p id=\"register-result\"></p>"
+            )
+        } else {
+            "<h2>Registrace</h2><p>Registrace je momentálně uzavřená.</p>".to_owned()
+        };
+        let upload = if state.config.public_town_upload_enabled {
+            "<h2>Nahrát město</h2>\
+             <p>Nejdřív se přihlas v <a href=\"/userdash/login\">user dashboardu</a>, \
+             pak vyber soubor města (.land).</p>\
+             <form id=\"upload-form\" enctype=\"multipart/form-data\">\
+             <input name=\"town\" type=\"file\" required>\
+             <button type=\"submit\">Nahrát město</button></form>\
+             <p id=\"upload-result\"></p>"
+                .to_owned()
+        } else {
+            String::new()
+        };
+        let html = format!(
+            "<!DOCTYPE html>\n<html lang=\"cs\">\n<head>\n<meta charset=\"utf-8\">\n\
+             <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n\
+             <title>{name} – veřejný dashboard</title>\n\
+             <style>body{{font-family:system-ui,sans-serif;margin:2rem auto;max-width:40rem;padding:0 1rem}}\
+             .dot{{display:inline-block;width:.8rem;height:.8rem;border-radius:50%;background:{state_color}}}\
+             table{{border-collapse:collapse}}td,th{{padding:.3rem 1rem .3rem 0;text-align:left}}\
+             label{{display:block;margin:.5rem 0}}</style>\n</head>\n<body>\n\
+             <h1>{name}</h1>\n\
+             <p><span class=\"dot\"></span> <strong>{state_label}</strong> · \
+             připojení hráči: {players_online} · celkem hráčů: {total_players} · \
+             verze {version}</p>\n\
+             <h2>Hráči</h2>\n<table><tr><th>#</th><th>Jméno</th><th>Úroveň</th></tr>{rows}</table>\n\
+             {registration}\n{upload}\n\
+             <script>\n\
+             const reg=document.getElementById('register-form');\n\
+             if(reg)reg.addEventListener('submit',async e=>{{e.preventDefault();\
+             const f=new FormData(reg);\
+             const r=await fetch('/public/api/register',{{method:'POST',headers:{{'content-type':'application/json'}},\
+             body:JSON.stringify({{email:f.get('email'),username:f.get('username'),website:f.get('website')}})}});\
+             const d=await r.json().catch(()=>({{}}));\
+             document.getElementById('register-result').textContent=r.ok?\
+             (d.status==='pending'?'Účet vytvořen, čeká na schválení moderátorem.':'Účet vytvořen. Přihlas se v user dashboardu.'):\
+             (d.error||'Registrace selhala.');}});\n\
+             const up=document.getElementById('upload-form');\n\
+             if(up)up.addEventListener('submit',async e=>{{e.preventDefault();\
+             const r=await fetch('/public/api/town/upload',{{method:'POST',body:new FormData(up)}});\
+             const d=await r.json().catch(()=>({{}}));\
+             document.getElementById('upload-result').textContent=r.ok?'Město nahráno.':(d.error||'Upload selhal.');}});\n\
+             </script>\n</body>\n</html>\n",
+            version = env!("CARGO_PKG_VERSION"),
+        );
+        Html(html).into_response()
+    })
+    .await
+}
+
+/// GET /public/api/status – bezpečný veřejný stav serveru.
+async fn api_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+) -> Response {
+    if !state.config.public_mode_enabled {
+        return disabled();
+    }
+    if let Some(response) = read_rate_limited(&state, &headers, connect_info.as_ref()) {
+        return response;
+    }
+    blocking(move || axum::Json(status_json(&state)).into_response()).await
+}
+
+/// GET /public/api/players – veřejný žebříček (jméno+úroveň).
+async fn api_players(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+) -> Response {
+    if !state.config.public_mode_enabled {
+        return disabled();
+    }
+    if let Some(response) = read_rate_limited(&state, &headers, connect_info.as_ref()) {
+        return response;
+    }
+    blocking(move || {
+        axum::Json(json!({ "success": true, "players": public_players(&state) })).into_response()
+    })
+    .await
+}
+
+fn valid_email(email: &str) -> bool {
+    let email = email.trim();
+    if email.len() > 254 || email.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !local.starts_with('.')
+        && !local.ends_with('.')
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !domain.contains("..")
+        && domain
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+fn valid_username(username: &str) -> bool {
+    (3..=32).contains(&username.chars().count())
+        && username
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+/// POST /public/api/register {email, username?, website?}
+/// Vytvoří hráčský účet. Odpověď nikdy neobsahuje token ani
+/// e-mail a při kolizi neprozradí, co přesně existuje.
+async fn register(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    body: Bytes,
+) -> Response {
+    if !state.config.public_mode_enabled {
+        return disabled();
+    }
+    if !state.config.public_registration_enabled {
+        return json_error(StatusCode::FORBIDDEN, "Registration is closed");
+    }
+    if !state.running.load(Ordering::Relaxed) {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "Server is offline");
+    }
+    let ip = client_ip(&headers, connect_info.as_ref());
+    if let Some(response) = rate_limited(
+        &state,
+        "register",
+        &ip,
+        None,
+        state.config.rate_limit_public_registration_per_hour,
+        HOUR,
+    ) {
+        return response;
+    }
+    let body: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+    // Honeypot: člověk skryté pole nevyplní, bot ano.
+    if body
+        .get("website")
+        .and_then(Value::as_str)
+        .is_some_and(|v| !v.trim().is_empty())
+    {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Registration could not be completed",
+        );
+    }
+    let email = body
+        .get("email")
+        .and_then(Value::as_str)
+        .map(|v| v.trim().to_lowercase())
+        .filter(|v| valid_email(v));
+    let Some(email) = email else {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid e-mail address");
+    };
+    let username = match body.get("username").and_then(Value::as_str) {
+        Some(value) if !value.trim().is_empty() => {
+            let value = value.trim().to_owned();
+            if !valid_username(&value) {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "Username must be 3-32 characters: letters, digits, _ - .",
+                );
+            }
+            Some(value)
+        }
+        _ => None,
+    };
+    blocking(move || {
+        // Generická kolize: neprozrazovat existenci účtu.
+        let email_taken = matches!(state.db.user_by_email(&email), Ok(Some(_)));
+        let name_taken = username.as_deref().is_some_and(|name| {
+            matches!(state.db.user_by_username(name), Ok(Some(_)))
+        });
+        if email_taken || name_taken {
+            return json_error(
+                StatusCode::CONFLICT,
+                "Registration could not be completed",
+            );
+        }
+        for _ in 0..3 {
+            let (user_id, mayhem_id) = match state
+                .db
+                .next_user_ids(state.config.starting_uid, &state.config.starting_mid)
+            {
+                Ok(ids) => ids,
+                Err(err) => {
+                    tracing::error!(%err, "veřejná registrace: přidělení ID selhalo");
+                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error");
+                }
+            };
+            let user_name = username.clone().unwrap_or_else(|| {
+                let local: String = email
+                    .split('@')
+                    .next()
+                    .unwrap_or("player")
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                    .take(20)
+                    .collect();
+                let local = if local.is_empty() {
+                    "player".to_owned()
+                } else {
+                    local
+                };
+                let suffix: u16 = rand::rng().random();
+                format!("{local}_{suffix:04x}")
+            });
+            let player_dir = state.config.data_directory.join(&mayhem_id);
+            let land_path = player_dir.join(format!("{mayhem_id}.land"));
+            let currency_path = player_dir.join(format!("{mayhem_id}.currency"));
+            let user = UserRecord {
+                mayhem_id: Some(mayhem_id.clone()),
+                user_id: Some(user_id),
+                user_name: Some(user_name.clone()),
+                user_email: Some(email.clone()),
+                user_access_token: Some(super::connect::generate_token("AT", user_id)),
+                user_access_code: Some(super::connect::generate_token("AC", user_id)),
+                land_save_path: Some(land_path.to_string_lossy().replace('\\', "/")),
+                currency_save_path: Some(currency_path.to_string_lossy().replace('\\', "/")),
+                ..Default::default()
+            };
+            match state.db.insert_user(&user) {
+                Ok(()) => {
+                    // Prázdné město + měna; šablonu cizího města
+                    // veřejná registrace záměrně nekopíruje.
+                    if let Err(err) = std::fs::create_dir_all(&player_dir)
+                        .map_err(|e| e.to_string())
+                        .and_then(|()| {
+                            crate::town_store::atomic_write(&land_path, &[])
+                                .map_err(|e| e.to_string())
+                        })
+                        .and_then(|()| {
+                            crate::currency_store::load(
+                                &mayhem_id,
+                                &currency_path,
+                                state.config.starting_donuts,
+                            )
+                            .map(|_| ())
+                            .map_err(|e| e.to_string())
+                        })
+                    {
+                        tracing::warn!(%err, mayhem_id, "veřejná registrace: inicializace dat selhala");
+                    }
+                    let status = if state.config.public_require_approval {
+                        if let Err(err) = state.db.set_player_approval(
+                            &mayhem_id,
+                            "pending",
+                            "public-registration",
+                            now_secs(),
+                        ) {
+                            tracing::error!(%err, mayhem_id, "nastavení pending stavu selhalo");
+                        }
+                        "pending"
+                    } else {
+                        "approved"
+                    };
+                    crate::rewards::grant_welcome_donuts(&state, &user);
+                    audit(
+                        &state,
+                        &AdminIdentity::system(),
+                        "public_register",
+                        &format!("mayhemId={mayhem_id} status={status}"),
+                    );
+                    return (
+                        StatusCode::CREATED,
+                        axum::Json(json!({
+                            "success": true,
+                            "status": status,
+                            "username": user_name,
+                        })),
+                    )
+                        .into_response();
+                }
+                Err(err) => {
+                    let message = err.to_string();
+                    if message.contains("UNIQUE constraint failed") {
+                        // Kolize e-mailu/jména/ID: u ID zkusit
+                        // znovu, jinak generická odpověď níže.
+                        continue;
+                    }
+                    tracing::error!(%err, "veřejná registrace: vložení uživatele selhalo");
+                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error");
+                }
+            }
+        }
+        json_error(StatusCode::CONFLICT, "Registration could not be completed")
+    })
+    .await
+}
+
+/// POST /public/api/town/upload (multipart pole `town`,
+/// cookie `userToken` z user dashboardu). Město se validuje
+/// přes town_store; neplatné se odmítne a původní zůstane.
+async fn town_upload(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    request: Request,
+) -> Response {
+    // Multipart se parsuje až po kontrolách níže, aby
+    // vypnutý režim vracel 404 a nepřihlášený 401 i bez
+    // platného multipart těla.
+    if !state.config.public_mode_enabled {
+        return disabled();
+    }
+    if !state.config.public_town_upload_enabled {
+        return json_error(StatusCode::FORBIDDEN, "Town upload is disabled");
+    }
+    if !state.running.load(Ordering::Relaxed) {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "Server is offline");
+    }
+    // Přihlášení před čtením těla: nepřihlášený upload tělo
+    // vůbec nemusí posílat celé.
+    let Some(token) = cookie_value(&headers, "userToken") else {
+        return json_error(StatusCode::UNAUTHORIZED, "Not logged in");
+    };
+    let user = {
+        let db = state.db.clone();
+        tokio::task::spawn_blocking(move || db.user_by_access_token(&token).ok().flatten())
+            .await
+            .unwrap_or(None)
+    };
+    let Some(user) = user else {
+        return json_error(StatusCode::UNAUTHORIZED, "Not logged in");
+    };
+    let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
+    let ip = client_ip(&headers, connect_info.as_ref());
+    if let Some(response) = rate_limited(
+        &state,
+        "upload",
+        &ip,
+        Some(&mayhem_id),
+        state.config.rate_limit_public_upload_per_hour,
+        HOUR,
+    ) {
+        return response;
+    }
+    let multipart = match Multipart::from_request(request, &state).await {
+        Ok(multipart) => multipart,
+        Err(_) => return json_error(StatusCode::BAD_REQUEST, "Upload failed"),
+    };
+    let (_fields, town) = match read_town_upload(multipart).await {
+        Ok(result) => result,
+        Err(response) => return response,
+    };
+    let Some(bytes) = town else {
+        return json_error(StatusCode::BAD_REQUEST, "No town uploaded");
+    };
+    blocking(move || {
+        let access = match state.db.player_access(&mayhem_id) {
+            Ok(access) => access,
+            Err(err) => {
+                tracing::error!(%err, mayhem_id, "upload města: dotaz na přístup selhal");
+                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error");
+            }
+        };
+        if access.banned || !access.is_approved() {
+            return json_error(
+                StatusCode::FORBIDDEN,
+                "Account is not approved for town upload",
+            );
+        }
+        let path = match user.land_save_path.as_deref().filter(|p| !p.is_empty()) {
+            Some(path) => std::path::PathBuf::from(path),
+            None => {
+                let path = state
+                    .config
+                    .data_directory
+                    .join(&mayhem_id)
+                    .join(format!("{mayhem_id}.land"));
+                let _ = state
+                    .db
+                    .update_land_save_path(&mayhem_id, &path.to_string_lossy());
+                path
+            }
+        };
+        match write_town_file(
+            &path,
+            &bytes,
+            Some((&state.town_cache, &mayhem_id)),
+            state.config.town_backup_keep,
+            state.config.town_backup_max_age_days,
+        ) {
+            Ok(_backup) => {
+                audit(
+                    &state,
+                    &AdminIdentity::system(),
+                    "public_town_upload",
+                    &format!("mayhemId={mayhem_id} bytes={}", bytes.len()),
+                );
+                axum::Json(json!({ "success": true, "message": "Town uploaded" })).into_response()
+            }
+            Err(response) => {
+                // write_town_file vrací textové chyby importu;
+                // pro veřejné API je přelož na JSON tvar.
+                let status = response.status();
+                if status == StatusCode::BAD_REQUEST {
+                    json_error(status, "Invalid town file")
+                } else {
+                    json_error(status, "Town upload failed")
+                }
+            }
+        }
+    })
+    .await
+}
