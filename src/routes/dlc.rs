@@ -35,16 +35,16 @@
 //! délka sedí s `Content-Length` upstreamu a velikost i CRC32
 //! s manifestem, je-li v něm balíček uvedený.
 //!
-//! Když klient žádá index pro svou verzi
-//! (`DLCIndex-v4-69-5-….zip`), který na serveru chybí, ale
-//! hlavní index (`DLCIndex-Main.xml` / `.zip`) existuje,
-//! obslouží se hlavní index ve formátu, který klient žádá
-//! (ZIP se z XML vygeneruje v paměti), místo `404`. Klient tak
-//! DLC dál stáhne podle hlavního indexu. Přesný soubor má vždy
-//! přednost a při nastaveném upstreamu se nejdřív zkusí ten;
-//! fallback nastupuje až po jeho selhání.
+//! Chybějící index pro verzi klienta
+//! (`DLCIndex-v4-69-5-….zip`) vrací `404`, i když hlavní
+//! index existuje. Živý test alpha.21 ukázal, že klient
+//! obsloužený hlavním indexem pod verzovaným názvem nikdy
+//! nevyžádá odkazovaný index ani balíčky a zasekne se před
+//! načtením města; `404` z alpha.19 ho naopak nechá
+//! pokračovat přes hlavní index. Hlavní index se proto
+//! servíruje jen pod svým vlastním názvem a indexy mají
+//! `no-cache`, aby špatná odpověď nezůstávala v cache.
 
-use std::io::{Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use std::pin::Pin;
@@ -61,18 +61,13 @@ use crate::app::AppState;
 
 /// Maximální velikost staženého DLC souboru.
 const MAX_DLC_BYTES: u64 = 512 * 1024 * 1024;
-/// Maximální velikost hlavního indexu pro fallback v paměti
-/// (generování ZIPu z XML a naopak). Indexy jsou řádově MB;
-/// větší soubor se jako fallback nepoužije.
-const MAX_INDEX_BYTES: u64 = 64 * 1024 * 1024;
 /// Balíčky se mění zřídka, ale provozovatel je může nahradit
 /// pod stejným názvem, proto den a pak povinná revalidace
 /// (podmíněný požadavek vrátí levné `304`).
 const PACKAGE_CACHE_CONTROL: &str = "public, max-age=86400, must-revalidate";
-/// Index určuje, co klient stáhne, proto jen krátká cache.
-const INDEX_CACHE_CONTROL: &str = "public, max-age=300, must-revalidate";
-/// Diagnostická hlavička odpovědi obsloužené z hlavního indexu.
-const FALLBACK_HEADER: &str = "x-project-eden-dlc-index-fallback";
+/// Index určuje, co klient stáhne: žádná cache bez
+/// revalidace, aby špatná odpověď nezůstala u klienta.
+const INDEX_CACHE_CONTROL: &str = "no-cache, must-revalidate";
 
 /// Router pro `local_dlc_folder` z konfigurace; neplatná cesta
 /// (bez úvodního `/`, s `..` apod.) DLC vypne.
@@ -140,13 +135,6 @@ fn file_name(path: &Path) -> &str {
         .unwrap_or_default()
 }
 
-fn extension_lower(path: &Path) -> String {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default()
-}
-
 /// Je název souboru DLC index? (`DLCIndex-Main.xml`,
 /// `DLCIndex-v4-69-5-….zip`, `DLCIndex.zip`, bez přípony…)
 fn is_index_name(name: &str) -> bool {
@@ -177,19 +165,8 @@ struct Validators {
 }
 
 impl Validators {
-    /// Validátory z metadat souboru. `suffix` odlišuje
-    /// reprezentaci odvozenou z téhož souboru (ZIP vygenerovaný
-    /// z XML indexu a naopak), aby se ETagy neshodovaly.
-    fn from_metadata(
-        metadata: &std::fs::Metadata,
-        cache_control: &'static str,
-        suffix: &str,
-    ) -> Self {
-        let suffix = if suffix.is_empty() {
-            String::new()
-        } else {
-            format!("-{suffix}")
-        };
+    /// Validátory z metadat souboru.
+    fn from_metadata(metadata: &std::fs::Metadata, cache_control: &'static str) -> Self {
         // Inode + ctime (Unix) zneplatní ETag i při nahrazení
         // souboru se stejnou velikostí a zachovaným mtime
         // (obnova ze zálohy, rename nového balíčku).
@@ -207,13 +184,13 @@ impl Validators {
         let identity = String::new();
         match metadata.modified().ok().and_then(modified_parts) {
             Some((secs, nanos)) => Self {
-                etag: format!("\"{}-{secs}-{nanos}{identity}{suffix}\"", metadata.len()),
+                etag: format!("\"{}-{secs}-{nanos}{identity}\"", metadata.len()),
                 last_modified: Some(format_http_date(secs)),
                 modified_secs: Some(secs),
                 cache_control,
             },
             None => Self {
-                etag: format!("\"{}{identity}{suffix}\"", metadata.len()),
+                etag: format!("\"{}{identity}\"", metadata.len()),
                 last_modified: None,
                 modified_secs: None,
                 cache_control,
@@ -422,7 +399,7 @@ fn apply_range_headers(
     validators.apply(response);
 }
 
-/// Odpověď z bajtů v paměti (upstream / generovaný index)
+/// Odpověď z bajtů v paměti (upstream)
 /// s podporou rozsahu pro obnovení stahování.
 fn bytes_response(
     bytes: Bytes,
@@ -559,14 +536,13 @@ async fn serve_local_file(
     path: &Path,
     headers: &HeaderMap,
     cache_control: &'static str,
-    index_fallback: bool,
 ) -> Option<Response> {
     let mut file = tokio::fs::File::open(path).await.ok()?;
     let metadata = file.metadata().await.ok()?;
     if !metadata.is_file() {
         return None;
     }
-    let validators = Validators::from_metadata(&metadata, cache_control, "");
+    let validators = Validators::from_metadata(&metadata, cache_control);
     if is_not_modified(headers, &validators) {
         return Some(validators.not_modified_response());
     }
@@ -585,9 +561,7 @@ async fn serve_local_file(
     }
     metrics::counter!(
         "dlc_requests_total",
-        "result" => if index_fallback {
-            "index_fallback"
-        } else if start > 0 || length < len {
+        "result" => if start > 0 || length < len {
             "range"
         } else {
             "cache_hit"
@@ -612,240 +586,19 @@ async fn serve_local_file(
         header::CONTENT_TYPE,
         HeaderValue::from_static(content_type(path)),
     );
-    if index_fallback {
-        response.headers_mut().insert(
-            axum::http::HeaderName::from_static(FALLBACK_HEADER),
-            HeaderValue::from_static("main-index"),
-        );
-    }
     apply_range_headers(&mut response, &range, len, &validators);
     Some(response)
 }
 
-/// Najde hlavní index použitelný místo chybějícího indexu
-/// klienta: nejdřív ve stejném adresáři, pak v kořeni DLC
-/// a nakonec v bezprostředních podadresářích kořene (layout
-/// `dlc/4.69/…`). Přednost má formát, který klient žádá,
-/// pak libovolný jiný `DLCIndex-*` soubor (jiná verze).
-fn find_main_index(root: &Path, relative: &Path, requested: &Path) -> Option<PathBuf> {
-    let requested_ext = extension_lower(relative);
-    let candidate_names: [&str; 4] = if requested_ext == "zip" {
-        [
-            "DLCIndex-Main.zip",
-            "DLCIndex.zip",
-            "DLCIndex-Main.xml",
-            "DLCIndex.xml",
-        ]
-    } else {
-        [
-            "DLCIndex-Main.xml",
-            "DLCIndex.xml",
-            "DLCIndex-Main.zip",
-            "DLCIndex.zip",
-        ]
-    };
-    let preferred_ext = if requested_ext == "zip" { "zip" } else { "xml" };
-    let other_ext = if preferred_ext == "zip" { "xml" } else { "zip" };
-
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    if let Some(parent) = relative.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        dirs.push(root.join(parent));
-    }
-    dirs.push(root.to_path_buf());
-
-    for dir in &dirs {
-        if let Some(found) = find_index_in_dir(dir, &candidate_names, preferred_ext, requested) {
-            return Some(found);
-        }
-        if let Some(found) = find_any_index_in_dir(dir, other_ext, requested) {
-            return Some(found);
-        }
-    }
-
-    // Layout s verzí v podadresáři: hlavní index může ležet
-    // v `dlc/<verze>/`, i když klient žádá kořen (a naopak
-    // už pokryly adresáře výše). Sken je omezený a jen o úroveň.
-    let mut subdirs: Vec<PathBuf> = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(root) {
-        for entry in entries.flatten().take(1024) {
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                subdirs.push(entry.path());
-            }
-        }
-    }
-    subdirs.sort();
-    for dir in &subdirs {
-        if dirs.contains(dir) {
-            continue;
-        }
-        if let Some(found) = find_index_in_dir(dir, &candidate_names, preferred_ext, requested) {
-            return Some(found);
-        }
-        if let Some(found) = find_any_index_in_dir(dir, other_ext, requested) {
-            return Some(found);
-        }
-    }
-    None
-}
-
-fn find_index_in_dir(
-    dir: &Path,
-    candidate_names: &[&str; 4],
-    preferred_ext: &str,
-    requested: &Path,
-) -> Option<PathBuf> {
-    for name in candidate_names {
-        let candidate = dir.join(name);
-        if candidate != requested && candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    find_any_index_in_dir(dir, preferred_ext, requested)
-}
-
-/// Libovolný `DLCIndex-*.<ext>` v adresáři (např. index jiné
-/// verze klienta); nejnovější podle mtime, při shodě podle názvu.
-fn find_any_index_in_dir(dir: &Path, ext: &str, requested: &Path) -> Option<PathBuf> {
-    let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
-    for entry in std::fs::read_dir(dir).ok()?.flatten().take(8192) {
-        let path = entry.path();
-        if path == requested || extension_lower(&path) != ext || !is_index_name(file_name(&path)) {
-            continue;
-        }
-        if let Ok(metadata) = entry.metadata()
-            && metadata.is_file()
-        {
-            let modified = metadata
-                .modified()
-                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-            candidates.push((modified, path));
-        }
-    }
-    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    candidates.into_iter().next().map(|(_, path)| path)
-}
-
-/// ZIP s hlavním indexem pro klienta, který žádá `.zip`, ale
-/// na serveru je jen XML. Obsahuje `DLCIndex-Main.xml` a alias
-/// podle názvu, který klient žádal (`<stem>.xml`), aby index
-/// našel pod kterýmkoli z obou názvů.
-fn build_index_zip(xml: &[u8], requested_stem: &str) -> Option<Vec<u8>> {
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let options =
-        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    writer.start_file("DLCIndex-Main.xml", options).ok()?;
-    writer.write_all(xml).ok()?;
-    let alias = format!("{requested_stem}.xml");
-    if alias != "DLCIndex-Main.xml"
-        && requested_stem
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
-    {
-        writer.start_file(alias, options).ok()?;
-        writer.write_all(xml).ok()?;
-    }
-    writer.finish().ok().map(Cursor::into_inner)
-}
-
-/// XML z hlavního indexu v ZIPu pro klienta, který žádá `.xml`.
-/// Přednost má záznam `DLCIndex-Main.xml`, pak libovolné XML.
-fn extract_index_xml(zip_bytes: &[u8]) -> Option<Vec<u8>> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes)).ok()?;
-    let mut chosen: Option<usize> = None;
-    for index in 0..archive.len() {
-        let entry = archive.by_index(index).ok()?;
-        if entry.is_dir() {
-            continue;
-        }
-        let name = entry.name().ok()?.replace('\\', "/");
-        let base = name.rsplit('/').next().unwrap_or_default();
-        if base.eq_ignore_ascii_case("DLCIndex-Main.xml") {
-            chosen = Some(index);
-            break;
-        }
-        if chosen.is_none() && base.to_ascii_lowercase().ends_with(".xml") {
-            chosen = Some(index);
-        }
-    }
-    let mut entry = archive.by_index(chosen?).ok()?;
-    if entry.size() > MAX_INDEX_BYTES {
-        return None;
-    }
-    let mut xml = Vec::new();
-    entry
-        .by_ref()
-        .take(MAX_INDEX_BYTES + 1)
-        .read_to_end(&mut xml)
-        .ok()?;
-    if xml.len() as u64 > MAX_INDEX_BYTES {
-        return None;
-    }
-    Some(xml)
-}
-
-/// Fallback pro chybějící index klienta: hlavní index ve
-/// formátu, který klient žádá. `None`, když požadavek není
-/// index nebo žádný hlavní index neexistuje.
-async fn serve_index_fallback(
-    root: &Path,
-    relative: &Path,
-    requested: &Path,
-    headers: &HeaderMap,
-) -> Option<Response> {
-    if !is_index_name(file_name(relative)) {
-        return None;
-    }
-    let main = find_main_index(root, relative, requested)?;
-    let requested_ext = extension_lower(relative);
-    let main_ext = extension_lower(&main);
-
-    if requested_ext.is_empty() || requested_ext == main_ext {
-        return serve_local_file(&main, headers, INDEX_CACHE_CONTROL, true).await;
-    }
-
-    let metadata = tokio::fs::metadata(&main).await.ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_INDEX_BYTES {
-        return None;
-    }
-
-    // Odvozená reprezentace (ZIP z XML / XML ze ZIPu) má
-    // vlastní ETag, podmíněný požadavek se vyřídí bez práce.
-    let (suffix, content_type_value) = match (requested_ext.as_str(), main_ext.as_str()) {
-        ("zip", "xml") => ("zip", "application/zip"),
-        ("xml", "zip") => ("xml", "application/xml"),
-        _ => return None,
-    };
-    let validators = Validators::from_metadata(&metadata, INDEX_CACHE_CONTROL, suffix);
-    if is_not_modified(headers, &validators) {
-        return Some(validators.not_modified_response());
-    }
-    let main_bytes = tokio::fs::read(&main).await.ok()?;
-    if main_bytes.len() as u64 > MAX_INDEX_BYTES {
-        return None;
-    }
-    let body = if suffix == "zip" {
-        let stem = relative
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or_default();
-        build_index_zip(&main_bytes, stem)?
-    } else {
-        extract_index_xml(&main_bytes)?
-    };
-    metrics::counter!("dlc_requests_total", "result" => "index_fallback").increment(1);
-    tracing::info!(
-        requested = %relative.display(),
-        main_index = %main.display(),
-        "chybějící DLC index obsloužen z hlavního indexu"
-    );
-    let mut response = bytes_response(Bytes::from(body), content_type_value, headers, &validators);
-    response.headers_mut().insert(
-        axum::http::HeaderName::from_static(FALLBACK_HEADER),
-        HeaderValue::from_static("main-index"),
-    );
-    Some(response)
+/// 404 bez cache: chybějící verzovaný index si klient ani
+/// proxy nesmí uložit, jinak by po doplnění indexu dál
+/// dostával starou odpověď.
+fn not_found_response() -> Response {
+    let mut response = (StatusCode::NOT_FOUND, "Do'h! Error 404").into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 async fn serve_dlc(
@@ -854,7 +607,7 @@ async fn serve_dlc(
     headers: HeaderMap,
 ) -> Response {
     let Some(relative) = safe_relative(&path) else {
-        return (StatusCode::NOT_FOUND, "Do'h! Error 404").into_response();
+        return not_found_response();
     };
     let root = dlc_dir(&state);
     let local_path = root.join(&relative);
@@ -865,26 +618,21 @@ async fn serve_dlc(
     // DLC. Zkusí se upstream, jinak chyba místo části.
     let cache_incomplete = local_package_incomplete(&root, &relative, &local_path);
     if !cache_incomplete
-        && let Some(response) = serve_local_file(&local_path, &headers, cache_control, false).await
+        && let Some(response) = serve_local_file(&local_path, &headers, cache_control).await
     {
         return response;
     }
 
     // Chybí lokálně: stáhnout jen z konfigurovaného upstreamu.
-    // Přesný soubor z upstreamu má přednost před index
-    // fallbackem; ten nastupuje, když upstream není nastavený
-    // nebo stažení selže, aby klient nedostal 404.
+    // Chybějící verzovaný index bez upstreamu vrací 404 jako
+    // alpha.19; hlavní index se pod cizím názvem neservíruje.
     let upstream = state.config.dlc_upstream_url.trim_end_matches('/');
     if upstream.is_empty() || !(upstream.starts_with("https://") || upstream.starts_with("http://"))
     {
-        if let Some(response) = serve_index_fallback(&root, &relative, &local_path, &headers).await
-        {
-            return response;
-        }
         if cache_incomplete {
             return (StatusCode::BAD_GATEWAY, "DLC package incomplete").into_response();
         }
-        return (StatusCode::NOT_FOUND, "Do'h! Error 404").into_response();
+        return not_found_response();
     }
 
     match fetch_upstream(&state, &relative, &local_path).await {
@@ -893,7 +641,7 @@ async fn serve_dlc(
             // podmíněný požadavek trefil stejný ETag lokálně.
             let validators = match tokio::fs::metadata(&local_path).await {
                 Ok(metadata) if metadata.is_file() => {
-                    Validators::from_metadata(&metadata, cache_control, "")
+                    Validators::from_metadata(&metadata, cache_control)
                 }
                 _ => Validators::from_bytes(&bytes, cache_control),
             };
@@ -902,14 +650,7 @@ async fn serve_dlc(
             }
             bytes_response(bytes, content_type(&local_path), &headers, &validators)
         }
-        Err(error_response) => {
-            if let Some(response) =
-                serve_index_fallback(&root, &relative, &local_path, &headers).await
-            {
-                return response;
-            }
-            error_response
-        }
+        Err(error_response) => error_response,
     }
 }
 
@@ -1252,28 +993,5 @@ mod tests {
             parse_range(&headers("bytes=abc-def"), 100),
             RangeRequest::Ignore
         );
-    }
-
-    #[test]
-    fn generated_index_zip_roundtrip() {
-        let xml = b"<DlcIndex><Package /></DlcIndex>";
-        let zip_bytes = build_index_zip(xml, "DLCIndex-v4-69-5-abc123").unwrap();
-        let mut archive = zip::ZipArchive::new(Cursor::new(&zip_bytes)).unwrap();
-        let mut names: Vec<String> = Vec::new();
-        for index in 0..archive.len() {
-            let mut entry = archive.by_index(index).unwrap();
-            names.push(entry.name().unwrap().into_owned());
-            let mut content = Vec::new();
-            entry.read_to_end(&mut content).unwrap();
-            assert_eq!(content, xml);
-        }
-        assert_eq!(
-            names,
-            vec![
-                "DLCIndex-Main.xml".to_owned(),
-                "DLCIndex-v4-69-5-abc123.xml".to_owned()
-            ]
-        );
-        assert_eq!(extract_index_xml(&zip_bytes).unwrap(), xml);
     }
 }

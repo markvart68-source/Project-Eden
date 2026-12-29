@@ -43,7 +43,7 @@ python3 tools/generate_game_data.py <cesta>/Main/gamescripts
   ohlásí. Exit kód CLI 0 = DLC úplné, 1 = nálezy/chybí
   manifest, 2 = chyba použití.
 
-### Servírování DLC, cache hlavičky a fallback indexu
+### Servírování DLC a cache hlavičky
 
 Soubory z `dlc/` server servíruje pod `/dlc/...` (případně
 pod `local_dlc_folder`) streamovaně s `Content-Length` a nově
@@ -52,10 +52,11 @@ i s cache hlavičkami:
 - `ETag` (silný, z velikosti, času změny včetně nanosekund
   a na Unixu i inode/ctime, takže i nahrazení balíčku se
   stejnou velikostí a zachovaným mtime ho zneplatní),
-  `Last-Modified` a `Cache-Control: public, …, must-revalidate`
-  — balíčky `max-age=86400` (den), indexové soubory
-  `DLCIndex-*` jen `max-age=300` (5 minut), protože index
-  určuje, co klient stáhne.
+  `Last-Modified` a `Cache-Control` — balíčky
+  `public, max-age=86400, must-revalidate` (den), indexové
+  soubory `DLCIndex-*` `no-cache, must-revalidate`, protože
+  index určuje, co klient stáhne a špatná odpověď nesmí
+  zůstat v cache klienta.
 - `304` bez těla vrací jen shodný `If-None-Match`.
   `If-Modified-Since` samo o sobě `304` nedává: má sekundové
   rozlišení, takže balíček nahrazený ve stejné sekundě by
@@ -88,26 +89,15 @@ i s cache hlavičkami:
   neshoda CRC.
 
 Když klient žádá index pro svou verzi (například
-`DLCIndex-v4-69-5-….zip`), který na serveru chybí, ale hlavní
-index existuje, server místo `404` obslouží hlavní index ve
-formátu, který klient žádá, a klient DLC dál stáhne podle něj:
-
-- Hledá se `DLCIndex-Main.zip` / `DLCIndex-Main.xml`
-  (případně `DLCIndex.zip` / `.xml` nebo index jiné verze)
-  nejdřív ve stejném adresáři, pak v kořeni `dlc/` a nakonec
-  v bezprostředních podadresářích kořene (layout `dlc/4.69/…`).
-- Žádá-li klient ZIP a hlavní index je XML, ZIP se vygeneruje
-  v paměti a obsahuje `DLCIndex-Main.xml` i alias podle
-  žádaného názvu (`DLCIndex-v4-69-5-….xml`). Naopak při
-  žádosti o XML se XML vytáhne z hlavního ZIP indexu.
-- Odpověď z fallbacku poznáš podle hlavičky
-  `x-project-eden-dlc-index-fallback: main-index` a v logu;
-  cache hlavičky i `304` fungují stejně jako u přesného
-  souboru.
-- Přesný lokální soubor má vždy přednost. Při nastavené
-  `dlc_upstream_url` se nejdřív zkusí upstream a fallback
-  nastupuje až po jeho selhání. Když žádný hlavní index
-  neexistuje, zůstává `404` jako dosud.
+`DLCIndex-v4-69-5-….zip`), který na serveru chybí, server
+vrátí `404` s `Cache-Control: no-store`, i když hlavní index
+existuje. Živý test alpha.21 ukázal, že obsloužení hlavního
+indexu pod verzovaným názvem klienta zasekne před načtením
+města: nikdy nevyžádá odkazovaný index ani balíčky. `404`
+z alpha.19 ho naopak nechá pokračovat přes hlavní index,
+který se servíruje jen pod svým vlastním názvem. Při
+nastavené `dlc_upstream_url` se chybějící soubor nejdřív
+zkusí stáhnout z upstreamu.
 
 ### DLC pipeline: sestavení nového DLC adresáře (`dlc build`)
 

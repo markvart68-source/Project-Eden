@@ -161,10 +161,13 @@ async fn welcome_and_daily_via_userdash_once_per_day() {
         Some(today)
     );
 
-    // Další den (explicitní čas): znovu +10, a tentýž den už ne.
-    let tomorrow = crate::routes::common::now_secs() + 86_400;
-    crate::rewards::grant_daily_reward_at(&fx.state, &user, tomorrow);
-    crate::rewards::grant_daily_reward_at(&fx.state, &user, tomorrow + 3600);
+    // Další den (explicitní čas v poledne UTC, aby test
+    // nezávisel na čase spuštění u půlnoci): znovu +10,
+    // a tentýž den už ne.
+    let now = crate::routes::common::now_secs();
+    let tomorrow_noon = now - now.rem_euclid(86_400) + 86_400 + 43_200;
+    crate::rewards::grant_daily_reward_at(&fx.state, &user, tomorrow_noon);
+    crate::rewards::grant_daily_reward_at(&fx.state, &user, tomorrow_noon + 3600);
     assert_eq!(balance_by_email(&fx, "lisa@example.test"), 145);
 }
 

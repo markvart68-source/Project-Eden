@@ -338,109 +338,77 @@ async fn dlc_cache_headers_and_conditional_requests() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    // Index má jen pětiminutovou cache.
+    // Index se necachuje bez revalidace.
     let (status, headers, _) = call_full(&fx.app, "/dlc/DLCIndex-Main.xml", &[]).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         header_str(&headers, "cache-control"),
-        "public, max-age=300, must-revalidate"
+        "no-cache, must-revalidate"
     );
 }
 
 #[tokio::test]
-async fn dlc_index_fallback_generates_zip_from_main_xml() {
+async fn dlc_missing_versioned_index_404s_like_alpha19() {
+    // Regrese alpha.21: hlavní index pod názvem verzovaného
+    // indexu klienta zasekl před načtením města. Chybějící
+    // verzovaný index musí vrátit 404 jako alpha.19, hlavní
+    // index se servíruje jen pod svým názvem a balíčky dál
+    // fungují včetně 304.
     let fx = fixture(String::new());
     let xml = b"<DlcIndex><Package /></DlcIndex>";
     std::fs::write(fx.dlc_dir.join("DLCIndex-Main.xml"), xml).unwrap();
     std::fs::write(fx.dlc_dir.join("Package-1.zip"), b"package-bytes").unwrap();
 
-    // Chybějící index verze klienta -> ZIP z hlavního XML, ne 404.
-    let (status, headers, body) = call_full(&fx.app, "/dlc/DLCIndex-v4-69-5-abc123.zip", &[]).await;
+    for path in [
+        "/dlc/DLCIndex-v4-69-5-abc123.zip",
+        "/dlc/DLCIndex-v4-69-5-abc123.xml",
+        "/dlc/4.69/DLCIndex-v4-69-5-abc123.zip",
+        "/dlc/Missing-1.zip",
+    ] {
+        let (status, headers, _) = call_full(&fx.app, path, &[]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(header_str(&headers, "cache-control"), "no-store", "{path}");
+        assert!(
+            headers.get("x-project-eden-dlc-index-fallback").is_none(),
+            "{path}"
+        );
+    }
+
+    // Hlavní index přesně, bez cache bez revalidace, 304 funguje.
+    let (status, headers, body) = call_full(&fx.app, "/dlc/DLCIndex-Main.xml", &[]).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(header_str(&headers, "content-type"), "application/zip");
-    assert_eq!(
-        header_str(&headers, "x-project-eden-dlc-index-fallback"),
-        "main-index"
-    );
+    assert_eq!(body, xml);
     assert_eq!(
         header_str(&headers, "cache-control"),
-        "public, max-age=300, must-revalidate"
+        "no-cache, must-revalidate"
     );
-    let etag = header_str(&headers, "etag").to_owned();
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&body)).unwrap();
-    let mut names = Vec::new();
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).unwrap();
-        names.push(entry.name().unwrap().into_owned());
-        let mut content = Vec::new();
-        std::io::Read::read_to_end(&mut entry, &mut content).unwrap();
-        assert_eq!(content, xml);
-    }
-    assert_eq!(
-        names,
-        vec![
-            "DLCIndex-Main.xml".to_owned(),
-            "DLCIndex-v4-69-5-abc123.xml".to_owned()
-        ]
-    );
-
-    // Podmíněný požadavek na vygenerovaný ZIP -> 304.
+    let index_etag = header_str(&headers, "etag").to_owned();
     let (status, _, body) = call_full(
         &fx.app,
-        "/dlc/DLCIndex-v4-69-5-abc123.zip",
-        &[("if-none-match", &etag)],
+        "/dlc/DLCIndex-Main.xml",
+        &[("if-none-match", &index_etag)],
     )
     .await;
     assert_eq!(status, StatusCode::NOT_MODIFIED);
     assert!(body.is_empty());
 
-    // Index v podadresáři verze se obslouží z hlavního v kořeni
-    // a balíček z indexu se dál stáhne normálně.
-    let (status, _, _) = call_full(&fx.app, "/dlc/4.69/DLCIndex-v4-69-5-abc123.zip", &[]).await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, _, body) = call_full(&fx.app, "/dlc/Package-1.zip", &[]).await;
+    // Existující balíček přesně a 304 při shodném ETagu.
+    let (status, headers, body) = call_full(&fx.app, "/dlc/Package-1.zip", &[]).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, b"package-bytes");
-
-    // Chybějící ne-index soubor zůstává 404.
-    let (status, _, _) = call_full(&fx.app, "/dlc/Missing-1.zip", &[]).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
-async fn dlc_index_fallback_serves_main_zip_and_extracts_xml() {
-    let fx = fixture(String::new());
-    let xml = b"<DlcIndex><Package /></DlcIndex>";
-    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    writer
-        .start_file(
-            "DLCIndex-Main.xml",
-            zip::write::SimpleFileOptions::default(),
-        )
-        .unwrap();
-    std::io::Write::write_all(&mut writer, xml).unwrap();
-    let main_zip = writer.finish().unwrap().into_inner();
-    std::fs::write(fx.dlc_dir.join("DLCIndex-Main.zip"), &main_zip).unwrap();
-
-    // ZIP -> přesně hlavní ZIP index.
-    let (status, headers, body) = call_full(&fx.app, "/dlc/DLCIndex-v4-69-5-abc123.zip", &[]).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, main_zip);
     assert_eq!(
-        header_str(&headers, "x-project-eden-dlc-index-fallback"),
-        "main-index"
+        header_str(&headers, "cache-control"),
+        "public, max-age=86400, must-revalidate"
     );
-
-    // XML -> XML vytažené z hlavního ZIP indexu.
-    let (status, headers, body) = call_full(&fx.app, "/dlc/DLCIndex-v4-69-5-abc123.xml", &[]).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, xml);
-    assert_eq!(header_str(&headers, "content-type"), "application/xml");
-
-    // Bez hlavního indexu zůstává 404.
-    let fx = fixture(String::new());
-    let (status, _, _) = call_full(&fx.app, "/dlc/DLCIndex-v4-69-5-abc123.zip", &[]).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    let package_etag = header_str(&headers, "etag").to_owned();
+    let (status, _, body) = call_full(
+        &fx.app,
+        "/dlc/Package-1.zip",
+        &[("if-none-match", &package_etag)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert!(body.is_empty());
 }
 
 #[tokio::test]

@@ -271,9 +271,9 @@ package from the cache or the upstream is never sent to the
 client: completeness is verified against the manifest (size and
 CRC32). When the client
 asks for a versioned index (`DLCIndex-v4-69-5-….zip`) that is missing
-on the server, the main index (`DLCIndex-Main.xml` / `.zip`) is served
-in the format the client asked for instead of `404`, so DLC still
-downloads.
+on the server, it gets `404` like in alpha.19 and continues via the
+main index; the main index is never served under another name,
+because that stalled the client before loading the town.
 
 The admin dashboard **DLC** section compares the folder against
 `DLCIndex-Main.xml`. The `dlc build` command assembles a new DLC

@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- DLC index fallback removed: a missing versioned index
+  (`DLCIndex-v4-69-5-….zip`) returns `404` with
+  `Cache-Control: no-store` again like alpha.19, instead of
+  serving the main index under the versioned name. The live
+  alpha.21 test showed the client then never requested the
+  linked index or packages and stalled before loading the
+  town. Index files now carry `Cache-Control: no-cache,
+  must-revalidate` so a wrong answer does not stay in the
+  client cache; packages keep their day-long cache and
+  `304`/`Range` behavior.
+
 ## v0.1.0-alpha.21 — 2026-12-29
 
 ### Added

@@ -265,8 +265,9 @@ stahování lze obnovit přes `Range` (`206`). Zkrácený balíček
 v cache ani z upstreamu se klientovi nikdy nepošle: úplnost se
 ověřuje proti manifestu (velikost a CRC32). Když klient žádá
 index pro svou verzi (`DLCIndex-v4-69-5-….zip`), který na serveru
-chybí, obslouží se místo `404` hlavní index (`DLCIndex-Main.xml` /
-`.zip`) ve formátu, který klient žádá, aby DLC dál stáhl.
+chybí, vrátí se `404` jako v alpha.19 a klient pokračuje přes
+hlavní index; hlavní index se pod cizím názvem neservíruje,
+protože to klienta zaseklo před načtením města.
 
 Kontrola v admin dashboardu v sekci **DLC** porovná složku proti
 `DLCIndex-Main.xml`. Příkaz `dlc build` sestaví nové DLC z úplného
