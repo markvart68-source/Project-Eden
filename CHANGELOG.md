@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.0-alpha.20 — 2026-12-29
+
 ### Added
 
 - Built-in APK signing in pure Rust, so users do not have to

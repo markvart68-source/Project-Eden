@@ -11,33 +11,35 @@ Technická a vývojová dokumentace je v [`docs/`](docs/README.md).
 GitHub Wiki je rozcestník pro provozovatele, hráče i vývojáře a odkazuje
 do `docs/`, kde je zdroj pravdy verzovaný spolu s kódem.
 
-## Alpha release v0.1.0-alpha.19
+## Alpha release v0.1.0-alpha.20
 
 Aktuální alpha verze (29. 12. 2026) je zkompilovaná a zabalená pro Windows
 i Ubuntu, bez nutnosti instalovat Rust:
 
-- `Project-Eden-v0.1.0-alpha.19-windows-x64.zip` – rozbal a dvojklik
+- `Project-Eden-v0.1.0-alpha.20-windows-x64.zip` – rozbal a dvojklik
   na `Project-Eden.exe`, dashboard se otevře v prohlížeči.
-- `Project-Eden-v0.1.0-alpha.19-ubuntu-x64.tar.gz` – rozbal a spusť
+- `Project-Eden-v0.1.0-alpha.20-ubuntu-x64.tar.gz` – rozbal a spusť
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – kontrolní součty balíčků.
 - `sbom-server.cdx.json` a `sbom-launcher.cdx.json` – SBOM;
   balíčky i SBOM mají GitHub atestaci původu.
 
 Balíčky jsou v sekci Releases:
-[v0.1.0-alpha.19](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.19).
+[v0.1.0-alpha.20](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.20).
 Změny a známá omezení popisuje [CHANGELOG.md](CHANGELOG.md).
 
-Novinky alpha.19: ukládání města reálného klienta 4.69.5 —
-server rozbaluje gzip/deflate protobuf těla před validací,
-telemetrie (`trackinglog`, `clienttelemetry`) už nevrací
-404/500 a registrace zařízení `POST /games/48302/devices`
-je přijímána. Samostatná CLI binárka patcheru v balíčcích
-není, staví se přes cargo (viz `docs/apk-patcher.md`).
+Novinky alpha.20: APK patcher v dashboardu umí patchovat
+reálný klient 4.69.5 na libovolnou adresu serveru — dex
+přestaví v Rustu včetně nového seřazení řetězců a přepočtu
+odkazů — a patchnuté APK sám podepíše schématy v1/v2/v3
+bez Android SDK, Javy a shánění keystore. Když uživatel
+nemá vlastní klíč, patcher ho vygeneruje a uloží pro další
+verze. Samostatná CLI binárka patcheru v balíčcích není,
+staví se přes cargo (viz `docs/apk-patcher.md`).
 
-> Reálný klient 4.69.5 se proti serveru připojí, stahuje DLC
-> a načte město; plný end-to-end test hraní a odesílání
-> ověřovacích kódů přes SMTP/TSTO zatím nejsou ověřené živě.
+> Reálný klient 4.69.5 byl ověřený živě: asi 12 minut hraní,
+> město opakovaně načtené i uložené. Odesílání ověřovacích
+> kódů přes SMTP/TSTO zatím není ověřené živě.
 
 ## Ukázky
 

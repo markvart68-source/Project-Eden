@@ -11,34 +11,36 @@ Technical and developer documentation lives in [`docs/`](docs/README.md).
 The GitHub Wiki is a landing page for operators, players and developers
 and links into `docs/`, the versioned source of truth.
 
-## Alpha release v0.1.0-alpha.19
+## Alpha release v0.1.0-alpha.20
 
 The current alpha (29 Dec 2026) is compiled and packaged for Windows and
 Ubuntu, with no need to install Rust:
 
-- `Project-Eden-v0.1.0-alpha.19-windows-x64.zip` – unzip and double-click
+- `Project-Eden-v0.1.0-alpha.20-windows-x64.zip` – unzip and double-click
   `Project-Eden.exe`; the dashboard opens in your browser.
-- `Project-Eden-v0.1.0-alpha.19-ubuntu-x64.tar.gz` – unzip and run
+- `Project-Eden-v0.1.0-alpha.20-ubuntu-x64.tar.gz` – unzip and run
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – package checksums.
 - `sbom-server.cdx.json` and `sbom-launcher.cdx.json` – SBOM files;
   packages and SBOMs carry GitHub build-provenance attestation.
 
 Packages are in Releases:
-[v0.1.0-alpha.19](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.19).
+[v0.1.0-alpha.20](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.20).
 Changes and known limitations are in [CHANGELOG.md](CHANGELOG.md).
 
-New in alpha.19: town saving for the real 4.69.5 client —
-the server decompresses gzip/deflate protobuf bodies before
-validation, telemetry (`trackinglog`, `clienttelemetry`) no
-longer returns 404/500, and device registration
-`POST /games/48302/devices` is accepted. The standalone
+New in alpha.20: the dashboard APK patcher can patch the
+real 4.69.5 client to an arbitrary server address — it
+rebuilds dex in Rust, re-sorting strings and rewriting every
+index reference — and signs the patched APK itself with
+schemes v1/v2/v3, with no Android SDK, Java or keystore
+hunting. When the user has no key, the patcher generates
+one and stores it for later versions. The standalone
 patcher CLI binary is not in the packages; build it with
 cargo (see `docs/apk-patcher.md`).
 
-> The real 4.69.5 client connects to the server, downloads DLC
-> and loads its town; full end-to-end gameplay and sending
-> verification codes via SMTP/TSTO have not been verified live yet.
+> The real 4.69.5 client was verified live: about 12 minutes
+> of gameplay, town repeatedly loaded and saved. Sending
+> verification codes via SMTP/TSTO has not been verified live yet.
 
 ## Screenshots
 
