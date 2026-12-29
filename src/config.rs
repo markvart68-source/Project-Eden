@@ -326,6 +326,11 @@ pub struct Config {
     /// (job se po stažení nebo po 30 minutách smaže).
     /// Změna platí po restartu.
     pub apk_patcher_temp_dir: PathBuf,
+    /// Keystore podpisového klíče APK patcheru. Prázdné =
+    /// `apk-signing.keystore` v data_directory; při prvním
+    /// podpisu se klíč vygeneruje a uloží i s heslem do
+    /// sousedního `.password` souboru. Změna platí po restartu.
+    pub apk_signing_keystore: PathBuf,
     /// Autorestart po pádu přes launcher/watchdog (Windows
     /// Project-Eden.exe, Linux start-ubuntu.sh): true (výchozí)
     /// = watchdog server po nenulovém ukončení znovu spustí
@@ -465,6 +470,7 @@ impl Default for Config {
             town_viewer_dlc_enabled: true,
             town_viewer_cache_dir: PathBuf::from("cache/town-viewer"),
             apk_patcher_temp_dir: PathBuf::from("cache/apk-patcher"),
+            apk_signing_keystore: PathBuf::new(),
             auto_restart_enabled: true,
             auto_restart_max_attempts: 5,
             auto_restart_initial_delay_secs: 2,
@@ -795,6 +801,9 @@ impl Config {
         }
         if let Ok(v) = std::env::var("GSR_APK_PATCHER_TEMP_DIR") {
             self.apk_patcher_temp_dir = PathBuf::from(v);
+        }
+        if let Ok(v) = std::env::var("GSR_APK_SIGNING_KEYSTORE") {
+            self.apk_signing_keystore = PathBuf::from(v);
         }
         if let Ok(v) = std::env::var("GSR_TOWN_BACKUP_KEEP") {
             self.town_backup_keep = parse_env("GSR_TOWN_BACKUP_KEEP", &v)?;

@@ -14,9 +14,11 @@
 #![forbid(unsafe_code)]
 
 mod dex;
+mod sign;
+
+pub use sign::{EnsuredKeystore, SigningKey, ensure_signing_keystore};
 
 use sha1::Digest as _;
-use sha2::Digest as _;
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{Cursor, Read, Write};
@@ -593,7 +595,8 @@ fn adler32(data: &[u8]) -> u32 {
     (b << 16) | a
 }
 
-struct Entry {
+#[derive(Clone)]
+pub(crate) struct Entry {
     name: String,
     data: Vec<u8>,
     stored: bool,
@@ -856,87 +859,34 @@ fn write_apk_bytes(entries: &[Entry]) -> Result<Vec<u8>, String> {
     Ok(cursor.into_inner())
 }
 
-/// Najde externí nástroj (apksigner/zipalign) podle explicitní
-/// cesty, jinak v PATH. Nic nestahuje.
-pub fn find_tool(name: &str, explicit: Option<&Path>) -> Option<PathBuf> {
-    if let Some(path) = explicit {
-        return Some(path.to_path_buf());
-    }
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        let exe = dir.join(format!("{name}.exe"));
-        if exe.is_file() {
-            return Some(exe);
-        }
-        let bat = dir.join(format!("{name}.bat"));
-        if bat.is_file() {
-            return Some(bat);
-        }
-    }
-    None
+/// Patch nad bajty APK a podpis v1+v2+v3 vlastním Rust kódem,
+/// bez Android SDK a externích nástrojů. Vrátí podepsané APK
+/// a report.
+pub fn patch_and_sign_apk_bytes(
+    input: &[u8],
+    request: &PatchRequest,
+    limits: &PatchLimits,
+    key: &SigningKey,
+) -> Result<(Vec<u8>, Report), String> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(input))
+        .map_err(|err| format!("neplatné APK/ZIP: {err}"))?;
+    let mut entries = read_archive(&mut archive, limits)?;
+    let report = patch_entries(request, &mut entries)?;
+    let bytes = sign::write_signed_apk(&entries, key)?;
+    Ok((bytes, report))
 }
 
-/// Volitelný podpis externími nástroji z Android SDK build-tools.
-/// Nic se nestahuje; když nástroje chybí, skončíme s návodem a
-/// nepodepsaný soubor zůstane na disku. Heslo ke keystore se
-/// předává jen přes prostředí child procesu a nikam se neloguje;
-/// `None` znamená vzít ho z proměnné `PROJECT_EDEN_KS_PASS`.
-pub fn sign_apk_file(
-    apk: &Path,
-    keystore: &Path,
-    key_alias: Option<&str>,
-    apksigner: Option<&Path>,
-    zipalign: Option<&Path>,
-    keystore_password: Option<&str>,
-) -> Result<(), String> {
-    if !keystore.is_file() {
-        return Err(format!(
-            "keystore {} neexistuje / keystore does not exist",
-            keystore.display()
-        ));
-    }
-    let aligned = apk.with_extension("aligned.apk");
-    if let Some(zipalign) = find_tool("zipalign", zipalign) {
-        let status = std::process::Command::new(&zipalign)
-            .args(["-f", "-p", "4"])
-            .arg(apk)
-            .arg(&aligned)
-            .status()
-            .map_err(|err| format!("zipalign se nepodařilo spustit: {err}"))?;
-        if !status.success() {
-            return Err("zipalign selhal / zipalign failed".to_owned());
-        }
-        std::fs::rename(&aligned, apk)
-            .map_err(|err| format!("nelze nahradit APK zarovnanou verzí: {err}"))?;
-    }
-    let apksigner = find_tool("apksigner", apksigner).ok_or(
-        "apksigner nenalezen v PATH; nainstaluj Android SDK build-tools, nebo \
-         předej --apksigner <cesta>. Nepodepsané APK zůstává na disku",
-    )?;
-    let mut command = std::process::Command::new(&apksigner);
-    command
-        .arg("sign")
-        .arg("--ks")
-        .arg(keystore)
-        .args(["--ks-pass", "env:PROJECT_EDEN_KS_PASS"]);
-    if let Some(password) = keystore_password {
-        command.env("PROJECT_EDEN_KS_PASS", password);
-    }
-    if let Some(alias) = key_alias {
-        command.arg("--ks-key-alias").arg(alias);
-    }
-    let status = command
-        .arg(apk)
-        .status()
-        .map_err(|err| format!("apksigner se nepodařilo spustit: {err}"))?;
-    if !status.success() {
-        return Err("apksigner selhal; zkontroluj keystore, alias a heslo ke keystore".to_owned());
-    }
-    Ok(())
+/// Podepíše existující APK bajty v1+v2+v3; staré podpisové
+/// soubory se odstraní a položky zarovnají jako zipalign.
+pub fn sign_apk_bytes(
+    input: &[u8],
+    limits: &PatchLimits,
+    key: &SigningKey,
+) -> Result<Vec<u8>, String> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(input))
+        .map_err(|err| format!("neplatné APK/ZIP: {err}"))?;
+    let entries = read_archive(&mut archive, limits)?;
+    sign::write_signed_apk(&entries, key)
 }
 
 /// Náhled (dry-run) nad bajty APK: vrátí report, nic nezapisuje.

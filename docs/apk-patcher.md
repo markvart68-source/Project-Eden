@@ -18,9 +18,16 @@ sdílenou knihovnu jako CLI nástroj:
 2. Náhled změn ukáže report: změněné soubory, počet náhrad,
    nativní patch ano/ne a varování. Neznámá verze `libscorpio.so`
    se odmítne už v náhledu.
-3. Potvrď patchování a stáhni výsledek. Výsledek je nepodepsaný,
-   pokud nezapneš podpis apksignerem (Android SDK na serveru, cesta
-   ke keystore na serveru, heslo se neukládá ani neloguje).
+3. Potvrď patchování a stáhni výsledek. Podpis je ve výchozím
+   stavu zapnutý a je přímo v patcheru: nic dalšího nepotřebuješ,
+   žádný Android SDK, Java ani keystore. Klíč se při prvním podpisu
+   vygeneruje a uloží na server do data složky
+   (`apk-signing.keystore` a `apk-signing.password`, cestu jde změnit
+   konfigurací `apk_signing_keystore`), další verze se podepíšou
+   stejným klíčem a půjdou instalovat přes sebe. Oba soubory si
+   zálohuj; bez nich aktualizace přes nainstalovanou verzi nepůjde.
+   Kdo má vlastní PKCS12 keystore, může ho zadat jako pokročilou
+   volbu; heslo se neukládá ani neloguje.
 
 Limity a bezpečnost: nahrání nejvýš 512 MiB, patchování běží mimo
 hlavní vlákna s limitem souběžnosti 1 a rate limitem, ochrana proti
@@ -104,23 +111,52 @@ pod licencí MIT; implementace v tomhle repozitáři je vlastní.
 
 ## Podpis
 
-Bez podpisu Android APK nenainstaluje. Plný APK Signature Scheme
-(v1/v2/v3) podpis čistě v Rustu bez externích nástrojů patcher zatím
-neumí; místo toho umí po zabalení zavolat `zipalign` a `apksigner`
-z Android SDK build-tools, pokud jsou nainstalované:
+Bez podpisu Android APK nenainstaluje, proto patcher podepisuje
+sám, v čistém Rustu a bez externích nástrojů: APK Signature
+Scheme v1 (JAR signing), v2 i v3 včetně zarovnání položek jako
+zipalign (uložené položky na 4 bajty, uložené nativní knihovny
+na 4096 bajtů). Žádný Android SDK, Java, keytool ani apksigner
+nepotřebuješ a nic se nestahuje.
+
+Klíč: když žádný nemáš, patcher ho vygeneruje (RSA-2048,
+samopodepsaný certifikát CN=Project Eden na 30 let) a uloží jako
+PKCS12 keystore i s heslem do sousedního `.password` souboru,
+jen pro vlastníka. Další verze se podepíšou stejným klíčem, takže
+aktualizace půjdou instalovat přes sebe. **Keystore i soubor
+s heslem si zálohuj**; bez nich nová verze přes nainstalovanou
+nepůjde a hráč by musel hru odinstalovat.
+
+CLI:
+
+```sh
+project-eden-apk-patcher tappedout.apk \
+  --server http://192.168.1.42:4242 --sign
+```
+
+Bez `--keystore` se použije `project-eden-signing.keystore`
+v aktuální složce (při prvním použití vygenerovaný, heslo
+v `project-eden-signing.password`). Vlastní PKCS12 keystore
+z keytoolu/apksigneru zůstává podporovaný:
 
 ```sh
 PROJECT_EDEN_KS_PASS='heslo' project-eden-apk-patcher tappedout.apk \
   --server http://192.168.1.42:4242 \
-  --sign --keystore muj-klic.jks --key-alias muj-alias
+  --sign --keystore muj-klic.p12 --key-alias muj-alias
 ```
 
-Heslo keystore se předává jen proměnnou prostředí
-`PROJECT_EDEN_KS_PASS`, nikdy jako argument. Cesty k nástrojům lze
-přepsat přes `--apksigner` a `--zipalign`. Nic se samo nestahuje;
-když nástroje chybí, patcher skončí s návodem a nepodepsané APK
-zůstane na disku. Vlastní debug klíč si vytvoříš například přes
-`keytool -genkeypair` z JDK.
+Heslo vlastního keystore se předává jen proměnnou prostředí
+`PROJECT_EDEN_KS_PASS`, nikdy jako argument, a nikam se neloguje.
+Načítání podporuje PBES2 (PBKDF2 + AES/3DES-CBC) i staré PKCS12
+PBE SHA1+3DES a ověřuje MAC keystore. Vygenerovaný keystore je
+běžný PKCS12 čitelný keytoolem i apksignerem, takže klíč jde
+používat i mimo patcher. Volby `--apksigner` a `--zipalign` už
+nejsou potřeba; patcher je přijme a upozorní, že podpis
+i zarovnání dělá sám.
+
+Podpis je ověřený na reálném APK klienta 4.69.5: patchnuté
+a podepsané vlastním kódem (automaticky vygenerovaným klíčem
+i existujícím keystore) prochází `apksigner verify` pro v1, v2
+i v3, `zipalign -c` i `dexdump` obou dex souborů.
 
 ## Omezení
 
@@ -135,8 +171,8 @@ zůstane na disku. Vlastní debug klíč si vytvoříš například přes
   (`com.ea.game.simpsons4_row`): přestavěný dex prochází
   `dexdump` ověřením, string_ids jsou seřazené a tabulky typů,
   prototypů, polí, metod i tříd odkazují na stejná jména jako
-  před patchem. Instalace a běh takto patchnutého klienta proti
-  serveru end-to-end ověřené zatím nejsou.
+  před patchem a vlastním kódem podepsané APK prochází
+  `apksigner verify` v1/v2/v3 i `zipalign -c`.
 
 ## English summary
 
@@ -147,7 +183,12 @@ in pure Rust (re-sorting string/type/proto/field/method ids and
 rewriting every index reference, so no apktool or Java is needed),
 patches the four known `libscorpio` builds by SHA-256 fingerprint,
 fixes dex headers, strips
-the old signature and reports every change. Signing uses an external
-`apksigner`/`zipalign` from Android SDK build-tools when `--sign` is
-given; nothing is downloaded. Native patch rules are based on the MIT
+the old signature and reports every change. Signing is built in:
+APK Signature Scheme v1, v2 and v3 with zipalign-style alignment
+in pure Rust, no Android SDK, Java or keytool needed. When you have
+no key, the patcher generates an RSA-2048 key with a self-signed
+certificate and stores it as a PKCS12 keystore plus a password
+file, so later versions are signed with the same key and install
+over each other; back up both files. Existing PKCS12 keystores
+remain supported. Native patch rules are based on the MIT
 licensed d-fens/tstoapkpatcher; the implementation here is original.

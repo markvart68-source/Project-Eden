@@ -349,6 +349,17 @@ town_viewer_cache_dir = "cache/town-viewer"
 # the uploaded APK and the patched result wait here for
 # download and are then deleted.
 apk_patcher_temp_dir = "cache/apk-patcher"
+# Keystore podpisového klíče APK patcheru. Prázdné =
+# apk-signing.keystore v data_directory; při prvním podpisu
+# se klíč vygeneruje a uloží i s heslem do sousedního
+# .password souboru. Oba soubory si zálohuj, další verze APK
+# musí být podepsané stejným klíčem.
+# EN: APK patcher signing keystore. Empty =
+# apk-signing.keystore in data_directory; on first signing
+# the key is generated and stored with its password in the
+# neighbouring .password file. Back up both files; later APK
+# versions must be signed with the same key.
+apk_signing_keystore = ""
 
 # Autorestart po pádu přes watchdog (Windows launcher,
 # Linux start-ubuntu.sh; systemd/Docker restartují samy).

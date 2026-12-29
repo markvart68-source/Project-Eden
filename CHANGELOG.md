@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Added
+
+- Built-in APK signing in pure Rust, so users do not have to
+  find or install anything: APK Signature Scheme v1 (JAR
+  signing), v2 and v3 with zipalign-style entry alignment, no
+  Android SDK, Java, keytool or apksigner. When the user has no
+  key, the patcher generates an RSA-2048 key with a self-signed
+  CN=Project Eden certificate and stores it as a PKCS12 keystore
+  plus a password file (owner-only), so later versions are
+  signed with the same key and install over each other; the
+  dashboard explains where the key lives and why to back it up,
+  and signing is on by default there. Existing PKCS12 keystores
+  remain supported (PBES2 PBKDF2+AES/3DES-CBC and legacy
+  SHA1+3DES PBE, MAC verified), and generated keystores are
+  standard PKCS12 readable by keytool and apksigner. Verified on
+  the real 4.69.5 APK signed by our code with both a generated
+  key and an existing keystore: `apksigner verify` passes v1,
+  v2 and v3, `zipalign -c` and `dexdump` pass.
+
 ### Fixed
 
 - APK patcher now rebuilds dex files in pure Rust instead of

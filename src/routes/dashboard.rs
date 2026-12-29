@@ -931,37 +931,76 @@ async fn apk_patcher_patch(
             }
         };
         let limits = project_eden_apk_patcher::PatchLimits::default();
-        let (patched, report) =
-            match project_eden_apk_patcher::patch_apk_bytes(&input, &request, &limits) {
+        let mut signed = false;
+        let mut sign_error: Option<String> = None;
+        let mut keystore_created = false;
+        let mut keystore_path: Option<String> = None;
+        let patched = if parsed.sign {
+            // Výchozí podpis je soběstačný: serverový klíč se při
+            // prvním použití vygeneruje a uloží do data složky,
+            // další verze se podepíšou stejným klíčem. Vlastní
+            // keystore je pokročilá volba pro ty, kdo ho mají.
+            let key_result = if parsed.keystore_path.trim().is_empty() {
+                let path = if state.config.apk_signing_keystore.as_os_str().is_empty() {
+                    state.config.data_directory.join("apk-signing.keystore")
+                } else {
+                    state.config.apk_signing_keystore.clone()
+                };
+                project_eden_apk_patcher::ensure_signing_keystore(&path).map(|(key, info)| {
+                    keystore_created = info.created;
+                    keystore_path = Some(info.keystore_path.display().to_string());
+                    key
+                })
+            } else {
+                let path = std::path::Path::new(parsed.keystore_path.trim());
+                std::fs::read(path)
+                    .map_err(|err| format!("nelze přečíst keystore: {err}"))
+                    .and_then(|data| {
+                        project_eden_apk_patcher::SigningKey::from_pkcs12(
+                            &data,
+                            parsed
+                                .keystore_password
+                                .as_ref()
+                                .map_or("", |password| password.as_str()),
+                            Some(parsed.key_alias.trim()).filter(|alias| !alias.is_empty()),
+                        )
+                    })
+                    .inspect(|_| {
+                        keystore_path = Some(parsed.keystore_path.trim().to_owned());
+                    })
+            };
+            match key_result {
+                Ok(key) => match project_eden_apk_patcher::patch_and_sign_apk_bytes(
+                    &input, &request, &limits, &key,
+                ) {
+                    Ok((patched, report)) => {
+                        signed = true;
+                        Some((patched, report))
+                    }
+                    Err(err) => {
+                        sign_error = Some(err);
+                        None
+                    }
+                },
+                Err(err) => {
+                    sign_error = Some(err);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let (patched, report) = match patched {
+            Some(result) => result,
+            None => match project_eden_apk_patcher::patch_apk_bytes(&input, &request, &limits) {
                 Ok(result) => result,
                 Err(err) => return error_response(StatusCode::BAD_REQUEST, &err),
-            };
+            },
+        };
         let output = dir.join("output.apk");
         if let Err(err) = std::fs::write(&output, &patched) {
             tracing::error!(%err, "APK patcher: zápis výsledku selhal");
             return error_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal error");
-        }
-        let mut signed = false;
-        let mut sign_error: Option<String> = None;
-        if parsed.sign {
-            if parsed.keystore_path.trim().is_empty() {
-                sign_error = Some("Chybí cesta ke keystore.".to_owned());
-            } else {
-                match project_eden_apk_patcher::sign_apk_file(
-                    &output,
-                    std::path::Path::new(parsed.keystore_path.trim()),
-                    Some(parsed.key_alias.trim()).filter(|alias| !alias.is_empty()),
-                    None,
-                    None,
-                    parsed
-                        .keystore_password
-                        .as_ref()
-                        .map(|password| password.as_str()),
-                ) {
-                    Ok(()) => signed = true,
-                    Err(err) => sign_error = Some(err),
-                }
-            }
         }
         meta.patched = true;
         meta.signed = signed;
@@ -985,6 +1024,8 @@ async fn apk_patcher_patch(
                     "report": apk_report_json(&report),
                     "signed": signed,
                     "sign_error": sign_error,
+                    "keystore_created": keystore_created,
+                    "keystore_path": keystore_path,
                 }
             }),
         )

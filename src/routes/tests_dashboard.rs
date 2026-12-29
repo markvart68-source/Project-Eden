@@ -4086,9 +4086,14 @@ async fn apk_patcher_dashboard_flow_and_permissions() {
     .await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.text());
     let data = response.json()["data"].clone();
-    assert_eq!(data["signed"], false);
-    assert!(data["sign_error"].as_str().is_some());
+    // Podpis je soběstačný: serverový klíč se vygeneruje a uloží
+    // do data složky, žádný Android SDK ani keystore netřeba.
+    assert_eq!(data["signed"], true);
+    assert_eq!(data["keystore_created"], true);
+    assert!(data["sign_error"].is_null());
     assert!(!response.text().contains("tajne-heslo"));
+    assert!(fx.dir.join("data").join("apk-signing.keystore").is_file());
+    assert!(fx.dir.join("data").join("apk-signing.password").is_file());
 
     let response = call(
         &fx.app,
@@ -4118,6 +4123,14 @@ async fn apk_patcher_dashboard_flow_and_permissions() {
     }
     assert!(config.contains("192.168.1.42"), "{config}");
     assert!(!config.contains("eamobile.com"), "{config}");
+    // Stažené APK je podepsané v1 (a v2/v3 blokem).
+    assert!(archive.by_name("META-INF/CERT.RSA").is_ok());
+    assert!(
+        response
+            .body
+            .windows(16)
+            .any(|window| window == b"APK Sig Block 42")
+    );
     // Po stažení je job smazaný.
     assert!(!job_dir.exists());
 

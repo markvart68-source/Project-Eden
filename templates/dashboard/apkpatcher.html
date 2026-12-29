@@ -26,9 +26,11 @@
 <h2>{{ ui.t.apkpatcher_report }}</h2>
 <pre class="dash-pre" id="apk-report"></pre>
 <div class="dash-row">
-  <label><input type="checkbox" id="apk-sign" onchange="toggleSign()"> {{ ui.t.apkpatcher_sign }}</label>
+  <label><input type="checkbox" id="apk-sign" checked onchange="toggleSign()"> {{ ui.t.apkpatcher_sign }}</label>
 </div>
-<div id="apk-sign-fields" hidden>
+<p>{{ ui.t.apkpatcher_sign_help }}</p>
+<div id="apk-sign-fields">
+  <div class="dash-row"><strong>{{ ui.t.apkpatcher_own_keystore }}</strong></div>
   <div class="dash-row">
     <label>{{ ui.t.apkpatcher_keystore }}<br>
       <input type="text" id="apk-keystore" size="42">
@@ -117,7 +119,10 @@ async function patchApk(){
     link.href = '/dashboard/api/apk-patcher/download?job=' +
       encodeURIComponent(apkJob);
     link.hidden = false;
-    apkMsg(r.data.data.sign_error || '');
+    apkMsg(r.data.data.sign_error ||
+      (r.data.data.keystore_created
+        ? 'Klíč vygenerován: ' + r.data.data.keystore_path
+        : ''));
   } catch (e) {
     apkMsg(String(e));
     document.getElementById('apk-patch').disabled = false;
