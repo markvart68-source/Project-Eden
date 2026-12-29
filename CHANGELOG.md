@@ -4,6 +4,25 @@
 
 ### Added
 
+- Heavy dashboard endpoint limits and town `.bak` cleanup,
+  following the dashboard load measurement (normal clicking
+  does not slow the game, unlimited heavy calls did):
+  SQL console, town analyzer, currency editor, DLC check,
+  backups, town import/export, game data browser, updates
+  and statistics now have per-actor rate limits plus a
+  concurrency semaphore (`429`/`503` + `Retry-After`, message
+  in the UI), like the town viewer guard. Town `.bak-<time>`
+  copies (town import, currency editor, CLI import) are
+  pruned to `town_backup_keep = 5` newest and
+  `town_backup_max_age_days = 30` per player on creation and
+  at startup; the newest copy and the current town are never
+  deleted, `status`/`doctor` report copy count and size.
+  The pre-sql/pre-vacuum full backup now runs before the
+  maintenance write lock, so it no longer blocks game
+  requests for seconds (measured p99 2.5 s); the lock only
+  covers the SQL statement itself.
+
+
 - Own Rust APK patcher in `tools/apk-patcher/`
   (`project-eden-apk-patcher`): points a user-supplied Tapped Out APK
   at a Project Eden server and DLC URL (`--server`, `--dlc`,

@@ -686,6 +686,12 @@ fn cmd_status(config: &Config, out: &mut dyn Write) -> i32 {
             let _ = writeln!(out, "Zálohy: žádné v {}", config.backup_directory.display());
         }
     }
+    let bak = crate::town_backup::bak_stats(&config.data_directory);
+    let _ = writeln!(
+        out,
+        "Kopie měst (.bak): {} souborů, {} B, {} hráčů (strop {} na hráče, {} dní)",
+        bak.files, bak.bytes, bak.players, config.town_backup_keep, config.town_backup_max_age_days
+    );
     let _ = writeln!(
         out,
         "Autorestart: {} (max {} pokusů), crash logy: {}, memory dump: {}",
@@ -776,6 +782,12 @@ fn cmd_doctor(parsed: &Parsed, config: &Config, out: &mut dyn Write) -> i32 {
     check_dir(out, "directions", &config.directions_directory, &mut issues);
     check_dir(out, "DLC", &config.dlc_directory, &mut issues);
     check_dir(out, "zálohy", &config.backup_directory, &mut issues);
+    let bak = crate::town_backup::bak_stats(&config.data_directory);
+    let _ = writeln!(
+        out,
+        "OK   kopie měst (.bak): {} souborů, {} B, {} hráčů (strop {} na hráče, {} dní; úklid při vzniku kopie a při startu)",
+        bak.files, bak.bytes, bak.players, config.town_backup_keep, config.town_backup_max_age_days
+    );
     // Zápis do dat a záloh (právě tam server píše nejvíc).
     for (label, path) in [
         ("data", &config.data_directory),
@@ -1094,13 +1106,18 @@ fn cmd_town_import(
         Ok(name) => name,
         Err(code) => return code,
     };
-    if target.is_file() {
-        let aside =
-            target.with_extension(format!("land.bak-{}", crate::routes::common::now_secs()));
-        if let Err(e) = std::fs::copy(&target, &aside) {
+    match crate::town_backup::backup_town_file(
+        &target,
+        config.town_backup_keep,
+        config.town_backup_max_age_days,
+    ) {
+        Ok(Some(aside)) => {
+            let _ = writeln!(out, "Původní město zálohováno do {}.", aside.display());
+        }
+        Ok(None) => {}
+        Err(e) => {
             return fail(err, &format!("záloha původního města selhala: {e}"));
         }
-        let _ = writeln!(out, "Původní město zálohováno do {}.", aside.display());
     }
     match crate::town_store::save_town(&target, &bytes) {
         Ok(_) => {

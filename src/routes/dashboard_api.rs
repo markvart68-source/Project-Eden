@@ -1515,6 +1515,8 @@ pub(super) fn apply_currency_update(
             &path,
             &Bytes::from(patched),
             Some((&state.town_cache, &mayhem_id)),
+            state.config.town_backup_keep,
+            state.config.town_backup_max_age_days,
         )
         .map_err(|response| {
             // write_town_file vrací textové chyby importu;
@@ -1716,6 +1718,8 @@ pub fn write_town_file(
     path: &Path,
     bytes: &Bytes,
     cache: Option<(&crate::town_cache::TownCache, &str)>,
+    backup_keep: u32,
+    backup_max_age_days: u32,
 ) -> Result<Option<PathBuf>, Response> {
     validate_town_bytes(bytes)?;
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -1728,19 +1732,10 @@ pub fn write_town_file(
         tracing::error!(%err, what, "import města selhal");
         (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response()
     };
-    // Záloha původního města (jen neprázdného) před přepsáním.
-    let mut backup = None;
-    if path.is_file() && std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) > 0 {
-        let stamp = now_secs();
-        let mut candidate = PathBuf::from(format!("{}.bak-{stamp}", path.display()));
-        let mut suffix = 1;
-        while candidate.exists() {
-            candidate = PathBuf::from(format!("{}.bak-{stamp}-{suffix}", path.display()));
-            suffix += 1;
-        }
-        std::fs::copy(path, &candidate).map_err(|err| internal(err, "záloha původního města"))?;
-        backup = Some(candidate);
-    }
+    // Záloha původního města (jen neprázdného) před přepsáním
+    // + úklid starších kopií podle stropů z konfigurace.
+    let backup = crate::town_backup::backup_town_file(path, backup_keep, backup_max_age_days)
+        .map_err(|err| internal(err, "záloha původního města"))?;
     // Atomický zápis s fsync (town_store), unikátní tmp soubor.
     crate::town_store::atomic_write(path, bytes).map_err(|err| match err {
         crate::town_store::TownSaveError::Io(io) => internal(io, "zápis importovaného města"),
@@ -1805,7 +1800,13 @@ async fn savefiles_upload(
         let Some(path) = land_path(&state, &user) else {
             return (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response();
         };
-        match write_town_file(&path, &bytes, Some((&state.town_cache, &mayhem_id))) {
+        match write_town_file(
+            &path,
+            &bytes,
+            Some((&state.town_cache, &mayhem_id)),
+            state.config.town_backup_keep,
+            state.config.town_backup_max_age_days,
+        ) {
             Ok(backup) => {
                 let backup_name = backup
                     .as_deref()

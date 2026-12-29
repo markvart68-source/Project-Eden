@@ -3806,3 +3806,92 @@ async fn commands_crashes_and_sql_completions_permissions() {
     .await;
     assert_eq!(response.status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn heavy_dashboard_endpoints_rate_limited_and_bak_pruned() {
+    let fx = fixture();
+    // Kontrola DLC: 12/min na aktéra, 13. požadavek 429
+    // s Retry-After a srozumitelnou chybou pro UI.
+    for attempt in 0..12 {
+        let response = call(
+            &fx.app,
+            "GET",
+            "/dashboard/api/dlc/check",
+            &[("x-admin-key", ADMIN_KEY)],
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::OK, "pokus {attempt}");
+    }
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/dlc/check",
+        &[("x-admin-key", ADMIN_KEY)],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(
+        response.headers.contains_key(header::RETRY_AFTER),
+        "chybí Retry-After"
+    );
+    assert!(
+        response.json()["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Příliš mnoho požadavků"),
+        "{}",
+        response.text()
+    );
+    // Běžný endpoint limit nemá a dál funguje.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/players/current",
+        &[("x-admin-key", ADMIN_KEY)],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+
+    // Editor měn: .bak kopie se drží na stropu z konfigurace
+    // (výchozích 5), nejnovější kopie zůstává.
+    let cookie = admin_cookie(&fx.app).await;
+    let auth = [("cookie", cookie.as_str())];
+    let land_path = fx.state.config.data_directory.join("111").join("111.land");
+    std::fs::write(&land_path, currency_town_bytes()).unwrap();
+    fx.state.town_cache.invalidate("111");
+    for stamp in [100, 200, 300, 400, 500, 600] {
+        std::fs::write(
+            land_path
+                .parent()
+                .unwrap()
+                .join(format!("111.land.bak-{stamp}")),
+            b"old-copy",
+        )
+        .unwrap();
+    }
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/savefiles/currencies/update",
+        &auth,
+        json!({"mayhemId": "111", "currency": "money", "operation": "set", "amount": 7000}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let backup = response.json()["change"]["backup"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let copies: Vec<String> = std::fs::read_dir(land_path.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".land.bak-"))
+        .collect();
+    assert_eq!(copies.len(), 5, "kopie po úklidu: {copies:?}");
+    assert!(copies.contains(&backup), "nejnovější kopie zůstává");
+    assert!(land_path.is_file(), "aktuální město nedotčené");
+}

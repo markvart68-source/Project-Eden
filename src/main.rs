@@ -135,6 +135,24 @@ async fn run_server() -> anyhow::Result<()> {
     project_eden::discord_presence::spawn(state.clone());
     // Kontrola integrity databáze a town souborů na pozadí;
     // listening neblokuje a nález server neshodí (jen log).
+    // Úklid starých .bak kopií měst na pozadí (strop počtu
+    // a stáří z konfigurace; nejnovější kopie zůstává).
+    {
+        let data_dir = state.config.data_directory.clone();
+        let keep = state.config.town_backup_keep;
+        let max_age_days = state.config.town_backup_max_age_days;
+        tokio::task::spawn_blocking(move || {
+            let report =
+                project_eden::town_backup::prune_all_town_backups(&data_dir, keep, max_age_days);
+            if report.removed > 0 {
+                tracing::info!(
+                    removed = report.removed,
+                    kept = report.kept,
+                    "úklid .bak kopií měst při startu"
+                );
+            }
+        });
+    }
     project_eden::integrity::spawn(
         Arc::clone(&state.db),
         state.config.data_directory.clone(),

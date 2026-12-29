@@ -149,6 +149,7 @@ Hlavní nastavení je v `config.toml`, ukázka s komentáři v
 | `https_enabled`, `https_port` | volitelné HTTPS vedle HTTP |
 | `auto_update`, `update_channel` | kontrola a instalace aktualizací |
 | `town_viewer_assets_dir`, `town_viewer_dlc_enabled` | sprity town vieweru |
+| `town_backup_keep`, `town_backup_max_age_days` | strop `.bak` kopií měst na hráče |
 
 Mnoho voleb jde upravit i v admin dashboardu v sekci **Konfigurace**.
 Některé změny platí až po restartu. `admin_key` drž v tajnosti; slouží

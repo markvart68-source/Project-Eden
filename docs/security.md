@@ -141,10 +141,37 @@ Admin a hráčské účty, oprávnění, rate limiting, audit a HTTPS.
     a `rate_limit_code_ip_per_10_minutes = 20` na jednu IP
     za 10 minut.
   Při překročení server vrací `429` s hlavičkou `Retry-After`.
-  Dashboard (včetně statiky), DLC stahování ani `/health`
-  se neomezují. IP klienta se bere z `x-forwarded-for`
+  Statika dashboardu, DLC stahování ani `/health` se
+  neomezují. IP klienta se bere z `x-forwarded-for`
   (server za reverse proxy/tunelem), jinak ze skutečné
   adresy spojení.
+- **Limity těžkých dashboard endpointů** (`dashboard_guard`):
+  měření zátěže ukázalo, že běžné klikání hru nezpomaluje,
+  ale těžké operace šly volat neomezeně rychle. Každá
+  kategorie má rate limit na aktéra (otisk session cookie
+  nebo admin klíče, jinak IP) a globální semafor
+  souběžnosti; překročení vrací `429`, vyčerpaná souběžnost
+  `503`, obojí s `Retry-After` a hláškou v UI. Limity jsou
+  konstanty vysoko nad běžným klikáním:
+  SQL čtení 180/min (2 souběžně), SQL dotaz/akce 60/min (1),
+  analyzátor města 60/min (2), editor měn admina 120/min (2),
+  editor měn hráče 60/min (2; navíc 30 úprav/10 min na
+  hráče v handleru), kontrola DLC 12/min (1), záloha/obnova
+  12/min (1), import/export města 60/min (2), prohlížeč
+  herních dat 180/min (2), aktualizace 12/min (1),
+  statistiky/logy 180/min (2). Town viewer má vlastní
+  guard (cache, semafor, 60/180 prohlížení za minutu).
+- **Kopie měst `.bak-<čas>`** (import města, editor měn)
+  se uklízejí podle `town_backup_keep = 5` (nejnovějších
+  kopií na hráče) a `town_backup_max_age_days = 30`;
+  nejnovější kopie a aktuální město se nikdy nemažou,
+  0 daný strop vypne. Úklid běží při vzniku nové kopie
+  a při startu serveru; `status`/`doctor` hlásí počet
+  a velikost kopií.
+- **Pre-sql záloha** před zápisem z SQL konzole (a před
+  VACUUM) vzniká před maintenance write zámkem, takže
+  plná záloha neblokuje herní požadavky; zámek drží jen
+  samotný SQL příkaz. Záloha je stav těsně před zápisem.
 - **Audit log admin akcí** v tabulce `AdminAuditLog`
   v `users.db`: kdo (e-mail účtu, `x-admin-key` pro API
   klienty, nebo `system`), s jakou rolí (`admin`/`moderator`/

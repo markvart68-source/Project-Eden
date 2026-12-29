@@ -298,6 +298,16 @@ integrity_check_on_start = true
 # EN: is cleared after a backup restore. 0 = cache disabled
 # EN: (always read from disk, as before).
 town_cache_mb = 64
+# Strop `.bak-<čas>` kopií města na hráče (import města,
+# editor měn): drží se nejnovějších 5 a nejvýš 30 dní staré;
+# nejnovější kopie se nemaže nikdy. 0 u počtu/stáří daný
+# strop vypne.
+# EN: Cap on `.bak-<time>` town copies per player (town
+# EN: import, currency editor): keep the newest 5 and at most
+# EN: 30 days old; the newest copy is never deleted. 0
+# EN: disables the count/age cap respectively.
+town_backup_keep = 5
+town_backup_max_age_days = 30
 # Adresář se sprite katalogem a obrázky pro town viewer
 # v dashboardech (sprite_catalog.json + buildings/…, lite/…
 # ve struktuře normal serveru, například kopie webpanel/data).

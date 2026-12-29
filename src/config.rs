@@ -359,6 +359,14 @@ pub struct Config {
     pub memory_dump_max_mb: u64,
     /// Kolik nejnovějších dumpů se drží; starší se mažou.
     pub memory_dump_keep: u32,
+    /// Strop počtu `.bak-<čas>` kopií města na hráče
+    /// (import města, editor měn). Výchozích 5; nejnovější
+    /// kopie se nemaže nikdy, 0 = strop počtu vypnutý.
+    pub town_backup_keep: u32,
+    /// Stáří `.bak` kopií města ve dnech, po kterém se mažou
+    /// (nejnovější kopie zůstává vždy). Výchozích 30,
+    /// 0 = podle stáří nemazat.
+    pub town_backup_max_age_days: u32,
 }
 
 /// Debug záměrně nevypisuje tajemství (admin_key, jwt_secret,
@@ -462,6 +470,8 @@ impl Default for Config {
             memory_dump_directory: PathBuf::from("logs/dumps"),
             memory_dump_max_mb: 16,
             memory_dump_keep: 5,
+            town_backup_keep: 5,
+            town_backup_max_age_days: 30,
         }
     }
 }
@@ -776,6 +786,12 @@ impl Config {
         }
         if let Ok(v) = std::env::var("GSR_TOWN_VIEWER_CACHE_DIR") {
             self.town_viewer_cache_dir = PathBuf::from(v);
+        }
+        if let Ok(v) = std::env::var("GSR_TOWN_BACKUP_KEEP") {
+            self.town_backup_keep = parse_env("GSR_TOWN_BACKUP_KEEP", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TOWN_BACKUP_MAX_AGE_DAYS") {
+            self.town_backup_max_age_days = parse_env("GSR_TOWN_BACKUP_MAX_AGE_DAYS", &v)?;
         }
         if let Ok(v) = std::env::var("GSR_AUTO_RESTART_ENABLED") {
             self.auto_restart_enabled = parse_env("GSR_AUTO_RESTART_ENABLED", &v)?;

@@ -150,6 +150,7 @@ Main settings live in `config.toml`; see the commented
 | `https_enabled`, `https_port` | optional HTTPS next to HTTP |
 | `auto_update`, `update_channel` | update checks and installation |
 | `town_viewer_assets_dir`, `town_viewer_dlc_enabled` | town viewer sprites |
+| `town_backup_keep`, `town_backup_max_age_days` | cap on `.bak` town copies per player |
 
 Many options can also be edited in the admin dashboard under
 **Configuration**. Some changes apply after restart. Keep `admin_key`

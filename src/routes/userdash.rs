@@ -523,7 +523,13 @@ async fn upload_town(
                 path
             }
         };
-        match write_town_file(&path, &bytes, Some((&state.town_cache, &mayhem_id))) {
+        match write_town_file(
+            &path,
+            &bytes,
+            Some((&state.town_cache, &mayhem_id)),
+            state.config.town_backup_keep,
+            state.config.town_backup_max_age_days,
+        ) {
             Ok(_backup) => (StatusCode::OK, "Town uploaded").into_response(),
             Err(response) => response,
         }

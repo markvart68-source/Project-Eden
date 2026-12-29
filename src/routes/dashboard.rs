@@ -2110,9 +2110,32 @@ async fn database_query(
             }),
         );
     }
+    // Pre-sql záloha vzniká PŘED maintenance write zámkem:
+    // plná záloha trvá sekundy a pod zámkem by po celou dobu
+    // blokovala herní požadavky (naměřené p99 2,5 s). Hra
+    // mezitím může uložit město, takže záloha je stav těsně
+    // před zápisem, ne přesný snímek v okamžiku zápisu;
+    // samotný SQL zápis pak běží pod write zámkem.
+    let backup_name = if kind.is_write() {
+        let backup_state = state.clone();
+        match tokio::task::spawn_blocking(move || backup_before_sql(&backup_state, "pre-sql")).await
+        {
+            Ok(Ok(name)) => Some(name),
+            Ok(Err(response)) => return response,
+            Err(err) => {
+                tracing::error!(%err, "záloha před SQL zápisem selhala");
+                return error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Záloha před zápisem selhala, zápis neproběhl.",
+                );
+            }
+        }
+    } else {
+        None
+    };
     // Zápis pod maintenance write zámkem: herní požadavky
-    // mezitím čekají, takže záloha i zápis vidí konzistentní
-    // data. Čtení stačí read zámek.
+    // mezitím čekají jen po dobu samotného SQL příkazu.
+    // Čtení stačí read zámek.
     let maintenance = std::sync::Arc::clone(&state.maintenance);
     let _write_guard;
     let _read_guard;
@@ -2124,14 +2147,6 @@ async fn database_query(
     let sql = parsed.sql;
     blocking(move || {
         let fingerprint = crate::db_admin::sql_fingerprint(&sql);
-        let backup_name = if kind.is_write() {
-            match backup_before_sql(&state, "pre-sql") {
-                Ok(name) => Some(name),
-                Err(response) => return response,
-            }
-        } else {
-            None
-        };
         match crate::db_admin::execute_sql(&state.db, &sql) {
             Ok(result) => {
                 if kind.is_write() {
@@ -2224,19 +2239,31 @@ async fn database_action(
             }),
         );
     }
+    // Záloha před VACUUM stejně jako pre-sql: před zámkem,
+    // aby plná záloha neblokovala herní požadavky.
+    let backup_name = if action.needs_backup() {
+        let backup_state = state.clone();
+        match tokio::task::spawn_blocking(move || backup_before_sql(&backup_state, "pre-vacuum"))
+            .await
+        {
+            Ok(Ok(name)) => Some(name),
+            Ok(Err(response)) => return response,
+            Err(err) => {
+                tracing::error!(%err, "záloha před VACUUM selhala");
+                return error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Záloha před VACUUM selhala, akce neproběhla.",
+                );
+            }
+        }
+    } else {
+        None
+    };
     // Údržba pod write zámkem jako zápisy z konzole.
     let maintenance = std::sync::Arc::clone(&state.maintenance);
     let _guard = maintenance.write().await;
-    blocking(move || {
-        let backup_name = if action.needs_backup() {
-            match backup_before_sql(&state, "pre-vacuum") {
-                Ok(name) => Some(name),
-                Err(response) => return response,
-            }
-        } else {
-            None
-        };
-        match crate::db_admin::run_action(&state.db, action) {
+    blocking(
+        move || match crate::db_admin::run_action(&state.db, action) {
             Ok(message) => {
                 audit(
                     &state,
@@ -2265,8 +2292,8 @@ async fn database_action(
                 );
                 db_error_response(&err)
             }
-        }
-    })
+        },
+    )
     .await
 }
 

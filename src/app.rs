@@ -90,6 +90,10 @@ pub struct AppState {
     /// spritů, semafor generování a rate limit prohlížení
     /// (viz `town_viewer_guard`).
     pub town_viewer_guard: Arc<crate::town_viewer_guard::TownViewerGuard>,
+    /// Limity těžkých dashboard endpointů (SQL konzole,
+    /// analyzátor, editor měn, kontrola DLC, zálohy…),
+    /// viz `dashboard_guard`.
+    pub dashboard_guard: Arc<crate::dashboard_guard::DashboardGuard>,
 }
 
 impl AppState {
@@ -137,6 +141,7 @@ impl AppState {
             town_viewer_assets: Arc::new(crate::town_viewer::TownViewerAssets::default()),
             town_viewer_dlc: Arc::new(crate::town_viewer_dlc::DlcIndexManager::default()),
             town_viewer_guard: Arc::new(crate::town_viewer_guard::TownViewerGuard::default()),
+            dashboard_guard: Arc::new(crate::dashboard_guard::DashboardGuard::default()),
         };
         // Diagnostický snímek pro crash dump: jen počty a
         // stavy, nikdy tokeny, hesla ani e-maily hráčů.
@@ -177,6 +182,10 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::routes::router(&state.config))
         .fallback(not_found)
         .layer(from_fn_with_state(state.clone(), server_status))
+        .layer(from_fn_with_state(
+            state.clone(),
+            dashboard_guard_middleware,
+        ))
         .layer(from_fn_with_state(state.clone(), rate_limit_middleware))
         .layer(from_fn_with_state(state.clone(), metrics_middleware))
         .layer(CompressionLayer::new())
@@ -200,6 +209,80 @@ pub fn service(state: AppState) -> AppService {
         ServiceBuilder::new()
             .layer(from_fn(normalize_double_slash))
             .service(router(state)),
+    )
+}
+
+/// Limity těžkých dashboard endpointů (viz
+/// [`crate::dashboard_guard`]): rate limit na aktéra
+/// (otisk session cookie / admin klíče, jinak IP) a semafor
+/// souběžnosti kategorie. Překročení → 429, vyčerpaná
+/// souběžnost → 503, obojí s `Retry-After` a JSON chybou,
+/// kterou dashboardy zobrazí.
+async fn dashboard_guard_middleware(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(category) =
+        crate::dashboard_guard::classify(request.method().as_str(), request.uri().path())
+    else {
+        return next.run(request).await;
+    };
+    let actor = dashboard_actor_key(&request);
+    match state.dashboard_guard.check(category, &actor) {
+        Ok(_permit) => next.run(request).await,
+        Err(rejection) => {
+            let retry_secs = rejection.retry_after().as_secs().max(1);
+            let (status, message) = match rejection {
+                crate::dashboard_guard::GuardRejection::RateLimited(_) => (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    format!(
+                        "Příliš mnoho požadavků na tuto operaci. Zkus to znovu za {retry_secs} s."
+                    ),
+                ),
+                crate::dashboard_guard::GuardRejection::Busy => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Operace právě běží a server je vytížený. Zkus to znovu za chvíli.".to_owned(),
+                ),
+            };
+            tracing::warn!(
+                category = category.as_str(),
+                path = request.uri().path(),
+                "limit těžkého dashboard endpointu, vracím {status}"
+            );
+            (
+                status,
+                [(header::RETRY_AFTER, retry_secs.to_string())],
+                Json(serde_json::json!({ "success": false, "error": message })),
+            )
+                .into_response()
+        }
+    }
+}
+
+/// Klíč aktéra pro limity dashboardu: otisk session cookie
+/// nebo admin klíče (hodnoty se nikam neukládají), jinak IP.
+fn dashboard_actor_key(request: &Request) -> String {
+    use sha2::{Digest, Sha256};
+    let headers = request.headers();
+    let secret = crate::routes::dashboard::cookie_value(headers, "adminSession")
+        .or_else(|| crate::routes::dashboard::cookie_value(headers, "userToken"))
+        .or_else(|| {
+            headers
+                .get("x-admin-key")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        });
+    if let Some(secret) = secret.filter(|v| !v.is_empty()) {
+        return format!("session:{:x}", Sha256::digest(secret.as_bytes()));
+    }
+    let connect_info = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .copied();
+    format!(
+        "ip:{}",
+        crate::rate_limit::client_ip(headers, connect_info.as_ref())
     )
 }
 
