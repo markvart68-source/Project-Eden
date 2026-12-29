@@ -658,3 +658,44 @@ async fn role_change_delete_and_last_admin_guards() {
         assert!(entry.detail.contains(MOD_EMAIL), "{action}");
     }
 }
+
+#[tokio::test]
+async fn moderator_can_use_currency_editor_like_set_donuts() {
+    let fx = fixture();
+    let admin = setup_admin(&fx.app).await;
+    let token = invite(&fx.app, &admin, MOD_EMAIL, "moderator").await;
+    let response = accept_invite(&fx.app, &token, MOD_PASSWORD).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let moderator = response.cookie_pair();
+    let mod_auth = [("cookie", moderator.as_str())];
+
+    // Editor měn má stejná práva jako dosavadní setDonuts:
+    // moderátor smí číst i upravovat.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/savefiles/currencies?mayhemId=111",
+        &mod_auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/savefiles/currencies/update",
+        &mod_auth,
+        json!({"mayhemId": "111", "currency": "donuts", "operation": "set", "amount": 777}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["donuts"], 777);
+
+    let entries = fx.state.db.list_audit_log(10).unwrap();
+    let entry = entries
+        .iter()
+        .find(|e| e.action == "currency_update")
+        .expect("audit záznam editoru měn");
+    assert_eq!(entry.role, "moderator");
+    assert_eq!(entry.actor, MOD_EMAIL);
+}

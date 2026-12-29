@@ -64,6 +64,8 @@ pub struct AppState {
     pub game_rate_limiter: Arc<Mutex<crate::rate_limit::SlidingWindowLimiter>>,
     /// Rate limit odesílání ověřovacích kódů (na IP i e-mail).
     pub code_rate_limiter: Arc<Mutex<crate::rate_limit::SlidingWindowLimiter>>,
+    /// Rate limit úprav měn v user dashboardu (na hráče).
+    pub currency_rate_limiter: Arc<Mutex<crate::rate_limit::SlidingWindowLimiter>>,
     /// Zálohy (Fáze 5, modul 24).
     pub backups: Arc<BackupManager>,
     /// Cache JSON konfigurací (Fáze 5, modul 25).
@@ -113,6 +115,9 @@ impl AppState {
                 crate::rate_limit::SlidingWindowLimiter::default(),
             )),
             code_rate_limiter: Arc::new(Mutex::new(
+                crate::rate_limit::SlidingWindowLimiter::default(),
+            )),
+            currency_rate_limiter: Arc::new(Mutex::new(
                 crate::rate_limit::SlidingWindowLimiter::default(),
             )),
             backups,

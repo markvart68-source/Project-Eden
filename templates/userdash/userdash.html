@@ -53,6 +53,45 @@
     </div>
   </section>
 
+  <section class="ud-card ud-card-wide">
+    <h2>{{ ui.t.ud_currencies }}</h2>
+    <p class="ud-muted">{{ ui.t.ud_currencies_intro }}</p>
+    <p class="dash-msg" id="ce-warning"></p>
+    <div class="ud-table-wrap">
+      <table class="dash-table"><thead><tr>
+        <th></th><th>{{ ui.t.currency_amount }}</th><th>{{ ui.t.currency_amount }}</th><th></th>
+      </tr></thead><tbody>
+        <tr><td>{{ ui.t.col_donuts }}</td><td id="ce-donuts">–</td>
+          <td><input id="ce-donuts-amount" type="number" min="0" step="1"></td>
+          <td>
+            <button class="btn btn-small" onclick="currencyChange('donuts','set')">{{ ui.t.set }}</button>
+            <button class="btn btn-small" onclick="currencyChange('donuts','add')">{{ ui.t.add }}</button>
+            <button class="btn btn-secondary btn-small" onclick="currencyChange('donuts','subtract')">{{ ui.t.remove }}</button>
+          </td></tr>
+        <tr><td>{{ ui.t.money }}</td><td id="ce-money">–</td>
+          <td><input id="ce-money-amount" type="number" min="0" step="1"></td>
+          <td>
+            <button class="btn btn-small" onclick="currencyChange('money','set')">{{ ui.t.set }}</button>
+            <button class="btn btn-small" onclick="currencyChange('money','add')">{{ ui.t.add }}</button>
+            <button class="btn btn-secondary btn-small" onclick="currencyChange('money','subtract')">{{ ui.t.remove }}</button>
+          </td></tr>
+      </tbody></table>
+    </div>
+    <h3>{{ ui.t.spendables }}</h3>
+    <div class="ud-table-wrap">
+      <table class="dash-table"><thead><tr>
+        <th>{{ ui.t.currency_type }}</th><th>{{ ui.t.currency_amount }}</th>
+        <th>{{ ui.t.currency_next_time }}</th><th>{{ ui.t.currency_amount }}</th><th></th>
+      </tr></thead><tbody id="ce-spendables"></tbody></table>
+    </div>
+    <div class="ud-row">
+      <input id="ce-new-type" type="number" min="0" step="1" placeholder="{{ ui.t.currency_type }}">
+      <input id="ce-new-amount" type="number" min="0" step="1" placeholder="{{ ui.t.currency_amount }}">
+      <input id="ce-new-next" type="number" min="0" step="1" placeholder="{{ ui.t.currency_next_time }}">
+      <button class="btn btn-secondary" onclick="currencyAddType()">{{ ui.t.currency_add_type }}</button>
+    </div>
+  </section>
+
   <section class="ud-card" id="leaderboard-section" hidden>
     <h2>{{ ui.t.ud_leaderboard }}</h2>
     <div class="ud-table-wrap">
@@ -227,6 +266,57 @@ async function loadLeaderboard(){
   document.getElementById('leaderboard').innerHTML =
     r.data.players.map(p => `<tr><td>${esc(p.rank)}</td><td>${avatarImg(p.avatarUrl)}${esc(p.username)}</td><td>${esc(p.level)}</td></tr>`).join('');
 }
-loadAccount(); loadFriends(); loadLeaderboard();
+const CE_TEXT = document.documentElement.lang === 'en' ? {
+  online: 'You are in the game right now – the client may overwrite money and special currencies on the next town save. Donuts are stored separately.',
+  town: 'Town state: ', confirm: 'Really change this currency?', done: 'Currency updated.'
+} : {
+  online: 'Jsi právě ve hře – klient může peníze a speciální měny při dalším uložení města přepsat. Donuty jsou uložené zvlášť.',
+  town: 'Stav města: ', confirm: 'Opravdu upravit měnu?', done: 'Měna upravena.'
+};
+function renderCurrencies(d){
+  document.getElementById('ce-donuts').textContent = d.donuts;
+  document.getElementById('ce-money').textContent = d.money ?? '–';
+  document.getElementById('ce-warning').textContent =
+    (d.online ? CE_TEXT.online + ' ' : '') + CE_TEXT.town + d.townStatus;
+  document.getElementById('ce-spendables').innerHTML = (d.spendables || []).map(s => `<tr>
+    <td>${esc(s.type)}</td><td>${esc(s.amount)}</td>
+    <td><input id="ce-next-${esc(s.type)}" type="number" min="0" step="1" value="${esc(s.nextTime)}"></td>
+    <td><input id="ce-amount-${esc(s.type)}" type="number" min="0" step="1"></td>
+    <td>
+      <button class="btn btn-small" onclick="spendableChange(${esc(s.type)},'set')">{{ ui.t.set }}</button>
+      <button class="btn btn-small" onclick="spendableChange(${esc(s.type)},'add')">{{ ui.t.add }}</button>
+      <button class="btn btn-secondary btn-small" onclick="spendableChange(${esc(s.type)},'subtract')">{{ ui.t.remove }}</button>
+      <button class="btn btn-secondary btn-small" onclick="spendableChange(${esc(s.type)},'remove')">{{ ui.t.delete }}</button>
+    </td></tr>`).join('');
+}
+async function loadCurrencies(){
+  const r = await api('/userdash/api/currencies');
+  if (!r.ok) { msg((r.data && r.data.error) || r.text); return; }
+  renderCurrencies(r.data);
+}
+async function currencyPost(body){
+  if (!confirm(CE_TEXT.confirm)) return;
+  const r = await api('/userdash/api/currencies/update', {method:'POST', body: JSON.stringify(body)});
+  msg(r.ok ? CE_TEXT.done : ((r.data && r.data.error) || r.text));
+  if (r.ok) renderCurrencies(r.data);
+}
+function currencyChange(currency, operation){
+  const amount = Number(document.getElementById('ce-' + currency + '-amount').value);
+  currencyPost({currency, operation, amount});
+}
+function spendableChange(type, operation){
+  const amount = Number(document.getElementById('ce-amount-' + type).value);
+  const next = document.getElementById('ce-next-' + type).value;
+  currencyPost({currency:'spendable', operation, amount, type,
+    nextTime: next === '' ? null : Number(next)});
+}
+function currencyAddType(){
+  const type = Number(document.getElementById('ce-new-type').value);
+  const amount = Number(document.getElementById('ce-new-amount').value);
+  const next = document.getElementById('ce-new-next').value;
+  currencyPost({currency:'spendable', operation:'set', amount, type,
+    nextTime: next === '' ? null : Number(next)});
+}
+loadAccount(); loadFriends(); loadLeaderboard(); loadCurrencies();
 </script>
 {% endblock %}

@@ -2507,3 +2507,260 @@ async fn town_analysis_api_requires_admin_and_reports_states() {
     assert_eq!(response.status, StatusCode::OK);
     assert_eq!(response.json()["status"], "corrupt");
 }
+
+fn currency_town_bytes() -> Vec<u8> {
+    use prost::Message;
+    crate::proto::data::LandMessage {
+        id: Some("111".to_owned()),
+        user_data: Some(crate::proto::data::land_message::UserData {
+            level: Some(9),
+            money: Some(1234),
+            ..Default::default()
+        }),
+        spendables_data: Some(crate::proto::data::land_message::SpendablesData {
+            header: Some(crate::proto::data::land_message::EntityHeader { id: Some(7) }),
+            spendable: vec![crate::proto::data::SpendableElement {
+                r#type: Some(10),
+                amount: Some(50),
+                next_time: Some(1_700_000_000),
+            }],
+        }),
+        ..Default::default()
+    }
+    .encode_to_vec()
+}
+
+#[tokio::test]
+async fn admin_currency_editor_balances_updates_backup_and_audit() {
+    let fx = fixture();
+    // Bez přihlášení odmítnuto i pod userdash mountem.
+    for uri in [
+        "/dashboard/api/savefiles/currencies?mayhemId=111",
+        "/userdash/api/savefiles/currencies?mayhemId=111",
+    ] {
+        let response = call(&fx.app, "GET", uri, &[], Body::empty()).await;
+        assert_eq!(response.status, StatusCode::UNAUTHORIZED, "{uri}");
+    }
+    let cookie = admin_cookie(&fx.app).await;
+    let auth = [("cookie", cookie.as_str())];
+    let land_path = fx.state.config.data_directory.join("111").join("111.land");
+    std::fs::write(&land_path, currency_town_bytes()).unwrap();
+    fx.state.town_cache.invalidate("111");
+
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/savefiles/currencies?mayhemId=111",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let json = response.json();
+    assert_eq!(json["townStatus"], "ok");
+    assert_eq!(json["online"], true);
+    assert_eq!(json["donuts"], 25);
+    assert_eq!(json["money"], 1234);
+    assert_eq!(json["spendables"][0]["type"], 10);
+    assert_eq!(json["spendables"][0]["amount"], 50);
+
+    // Donuty add přes currency_store.
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/savefiles/currencies/update",
+        &auth,
+        json!({"mayhemId": "111", "currency": "donuts", "operation": "add", "amount": 75}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["donuts"], 100);
+    assert_eq!(response.json()["change"]["old"], 25);
+    assert_eq!(response.json()["change"]["new"], 100);
+
+    // Peníze set: záloha města vznikne, cache i disk sedí.
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/savefiles/currencies/update",
+        &auth,
+        json!({"mayhemId": "111", "currency": "money", "operation": "set", "amount": 5000}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let json = response.json();
+    assert_eq!(json["money"], 5000);
+    let backup = json["change"]["backup"].as_str().unwrap().to_owned();
+    assert!(backup.contains(".bak-"), "{backup}");
+    assert!(land_path.parent().unwrap().join(&backup).is_file());
+    let disk = std::fs::read(&land_path).unwrap();
+    assert_eq!(
+        crate::currency_editor::read_town_currencies(&disk)
+            .unwrap()
+            .money,
+        5000
+    );
+
+    // Spendable: nový typ, pak odstranění existujícího.
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/savefiles/currencies/update",
+        &auth,
+        json!({"mayhemId": "111", "currency": "spendable", "operation": "set",
+               "type": 42, "amount": 9, "nextTime": 1800000000}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["spendables"].as_array().unwrap().len(), 2);
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/savefiles/currencies/update",
+        &auth,
+        json!({"mayhemId": "111", "currency": "spendable", "operation": "remove", "type": 10}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let spendables = response.json()["spendables"].as_array().unwrap().clone();
+    assert_eq!(spendables.len(), 1);
+    assert_eq!(spendables[0]["type"], 42);
+
+    // Neplatné hodnoty se odmítnou.
+    for body in [
+        json!({"mayhemId": "111", "currency": "donuts", "operation": "add", "amount": -5}),
+        json!({"mayhemId": "111", "currency": "money", "operation": "add", "amount": 0}),
+        json!({"mayhemId": "111", "currency": "money", "operation": "set", "amount": 4294967296u64}),
+        json!({"mayhemId": "111", "currency": "spendable", "operation": "subtract",
+               "type": 999, "amount": 1}),
+    ] {
+        let response = call_json(
+            &fx.app,
+            "POST",
+            "/dashboard/api/savefiles/currencies/update",
+            &auth,
+            body,
+        )
+        .await;
+        assert_eq!(
+            response.status,
+            StatusCode::BAD_REQUEST,
+            "{}",
+            response.text()
+        );
+    }
+
+    // Audit obsahuje změny s aktérem admina.
+    let entries = fx.state.db.list_audit_log(20).unwrap();
+    let currency_entries: Vec<_> = entries
+        .iter()
+        .filter(|e| e.action == "currency_update")
+        .collect();
+    assert_eq!(currency_entries.len(), 4);
+    assert!(currency_entries.iter().all(|e| e.role == "admin"));
+    assert!(
+        currency_entries
+            .iter()
+            .any(|e| e.detail.contains("currency=money") && e.detail.contains("old=1234"))
+    );
+}
+
+#[tokio::test]
+async fn user_currency_editor_only_own_account() {
+    let fx = fixture();
+    // Bez přihlášení 401.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/currencies",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/userdash/api/currencies/update",
+        &[],
+        json!({"currency": "donuts", "operation": "add", "amount": 10}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+
+    let land_path = fx.state.config.data_directory.join("111").join("111.land");
+    std::fs::write(&land_path, currency_town_bytes()).unwrap();
+    fx.state.town_cache.invalidate("111");
+    let auth = [("cookie", "userToken=token-a")];
+
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/currencies",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["mayhemId"], "111");
+    assert_eq!(response.json()["money"], 1234);
+
+    // Podvržené mayhemId v těle se ignoruje: změní se jen
+    // vlastní účet (111), hráč 222 zůstane beze změny.
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/userdash/api/currencies/update",
+        &auth,
+        json!({"mayhemId": "222", "currency": "donuts", "operation": "add", "amount": 1000}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["mayhemId"], "111");
+    assert_eq!(response.json()["donuts"], 1025);
+    let other = fx.state.db.user_by_mayhem_id("222").unwrap().unwrap();
+    let other_path = fx
+        .state
+        .config
+        .data_directory
+        .join("222")
+        .join("222.currency");
+    assert_eq!(crate::currency_store::peek_balance(&other_path, 25), 25);
+    assert_eq!(other.mayhem_id.as_deref(), Some("222"));
+
+    // Peníze a spendable vlastního města.
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/userdash/api/currencies/update",
+        &auth,
+        json!({"currency": "money", "operation": "subtract", "amount": 234}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["money"], 1000);
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/userdash/api/currencies/update",
+        &auth,
+        json!({"currency": "spendable", "operation": "add", "type": 10, "amount": 5}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["spendables"][0]["amount"], 55);
+
+    // Audit s rolí player.
+    let entries = fx.state.db.list_audit_log(20).unwrap();
+    let currency_entries: Vec<_> = entries
+        .iter()
+        .filter(|e| e.action == "currency_update")
+        .collect();
+    assert_eq!(currency_entries.len(), 3);
+    assert!(currency_entries.iter().all(|e| e.role == "player"));
+    assert!(
+        currency_entries
+            .iter()
+            .all(|e| e.actor.starts_with("player:111"))
+    );
+}

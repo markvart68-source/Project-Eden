@@ -702,6 +702,42 @@ prost-build a vendored protoc, takže není potřeba nic instalovat navíc.
   neznámá pole novějšího klienta. Odmítnutá uložení
   počítá metrika `town_save_rejected_total` v `/metrics`.
 
+### Editor měn
+
+V obou dashboardech je editor měn, vždy zapnutý (bez přepínače
+v konfiguraci):
+
+- **Admin dashboard** (Uložená města → *Editor měn* u hráče,
+  smí i moderátor stejně jako dosavadní nastavení donutů):
+  přehled zůstatků a úpravy donutů, herních peněz
+  (`userData.money`) i speciálních/eventových měn
+  (`spendablesData`) – nastavit přesnou hodnotu, přidat,
+  odebrat (nikdy pod 0), u speciálních měn i přidat nový typ
+  nebo typ odstranit, včetně `nextTime`.
+- **User dashboard** (sekce *Měny*): hráč si stejně upraví
+  jen vlastní měny; server si hráče bere z přihlášení, ne
+  z parametru, takže cizí účet upravit nejde. Změny mají
+  rate limit 30 úprav za 10 minut na hráče.
+
+Donuty jdou dál přes `donuts.txt` (zdroj pravdy) se
+synchronizací `.currency`; nastavení přesné hodnoty zapíše
+i `total_awarded`, přidání zvýší obojí, odebrání sníží jen
+zůstatek, `total_purchased` se nemění. Peníze a speciální
+měny se mění cíleným patchem souboru města (neznámá
+protobuf pole zůstanou zachovaná), před zápisem vznikne
+záloha `<soubor>.bak-<čas>` a zápis je atomický s validací
+jako u bezpečného ukládání města. Každá změna se zapisuje
+do audit logu (aktér, hráč, měna/typ, operace, stará a nová
+hodnota).
+
+Pozor na běžící hru: když je hráč právě ve hře, herní
+klient může peníze a speciální měny při dalším uložení
+města přepsat svými hodnotami – editor na to upozorní,
+úpravy je bezpečnější dělat mimo hru. Donuty jsou uložené
+zvlášť a přepis města se jich netýká. Bez města (nebo
+s poškozeným městem) jdou upravit jen donuty, peníze
+a speciální měny editor odmítne s vysvětlením.
+
 ## Provoz (Fáze 5)
 
 - **Zálohy (modul 24):** ZIP adresáře `data/` včetně

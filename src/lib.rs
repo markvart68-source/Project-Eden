@@ -23,6 +23,7 @@ pub mod avatar;
 pub mod backup;
 pub mod backup_remote;
 pub mod config;
+pub mod currency_editor;
 pub mod currency_store;
 pub mod db;
 pub mod db_admin;

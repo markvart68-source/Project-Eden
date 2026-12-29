@@ -1097,7 +1097,7 @@ async fn logins_list(
 
 // --- Savefiles ---
 
-fn currency_path(state: &AppState, user: &UserRecord) -> Option<PathBuf> {
+pub(super) fn currency_path(state: &AppState, user: &UserRecord) -> Option<PathBuf> {
     let mayhem_id = user.mayhem_id.as_deref()?;
     match user.currency_save_path.as_deref().filter(|p| !p.is_empty()) {
         Some(path) => Some(PathBuf::from(path)),
@@ -1111,7 +1111,7 @@ fn currency_path(state: &AppState, user: &UserRecord) -> Option<PathBuf> {
     }
 }
 
-fn land_path(state: &AppState, user: &UserRecord) -> Option<PathBuf> {
+pub(super) fn land_path(state: &AppState, user: &UserRecord) -> Option<PathBuf> {
     let mayhem_id = user.mayhem_id.as_deref()?;
     match user.land_save_path.as_deref().filter(|p| !p.is_empty()) {
         Some(path) => Some(PathBuf::from(path)),
@@ -1178,6 +1178,380 @@ async fn savefiles_set_donuts(
                 tracing::error!(%err, "zápis měny selhal");
                 (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response()
             }
+        }
+    })
+    .await
+}
+
+/// Výsledek jedné úpravy měny (pro audit a odpověď API).
+pub(super) struct CurrencyChange {
+    pub currency: String,
+    pub operation: String,
+    pub spendable_type: Option<u32>,
+    pub old_value: i64,
+    pub new_value: i64,
+    pub backup: Option<String>,
+}
+
+fn currency_error(status: StatusCode, message: &str) -> Response {
+    (
+        status,
+        axum::Json(json!({"success": false, "error": message})),
+    )
+        .into_response()
+}
+
+/// Zůstatky měn hráče pro editor (admin i user dashboard):
+/// donuty, peníze a spendables z města, stav města a zda
+/// je hráč online (klient pak může peníze/spendables při
+/// dalším uložení města přepsat; donuty jsou zvlášť).
+pub(super) fn currency_balances(state: &AppState, user: &UserRecord) -> Value {
+    let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
+    let donuts = currency_path(state, user)
+        .map(|path| crate::currency_store::peek_balance(&path, state.config.starting_donuts))
+        .unwrap_or(state.config.starting_donuts);
+    let online = state
+        .sessions
+        .active_sessions()
+        .iter()
+        .any(|s| s.mayhem_id == mayhem_id);
+    let (town_status, money, spendables) = match land_path(state, user) {
+        Some(path) => match state.town_cache.read(&mayhem_id, &path) {
+            Ok(bytes) if bytes.is_empty() => ("empty", None, Vec::new()),
+            Ok(bytes) => match crate::currency_editor::read_town_currencies(&bytes) {
+                Ok(currencies) => (
+                    "ok",
+                    Some(currencies.money),
+                    currencies
+                        .spendables
+                        .iter()
+                        .map(|s| {
+                            json!({
+                                "type": s.spendable_type,
+                                "amount": s.amount,
+                                "nextTime": s.next_time,
+                            })
+                        })
+                        .collect(),
+                ),
+                Err(_) => ("corrupt", None, Vec::new()),
+            },
+            Err(_) => ("missing", None, Vec::new()),
+        },
+        None => ("missing", None, Vec::new()),
+    };
+    json!({
+        "success": true,
+        "mayhemId": mayhem_id,
+        "username": user.user_name,
+        "online": online,
+        "townStatus": town_status,
+        "donuts": donuts,
+        "money": money,
+        "spendables": spendables,
+    })
+}
+
+/// Nezáporné celé číslo z JSON těla (číslo i řetězec),
+/// nejvýš `max`. Záporné, desetinné a přetečené odmítne.
+fn amount_field(body: &Value, name: &str, max: u64) -> Option<u64> {
+    let value = body.get(name)?;
+    let parsed = match value {
+        Value::Number(n) => n.as_u64()?,
+        Value::String(s) => s.trim().parse::<u64>().ok()?,
+        _ => return None,
+    };
+    (parsed <= max).then_some(parsed)
+}
+
+/// Společná úprava měny pro admin i user dashboard.
+/// Tělo: {currency: donuts|money|spendable,
+/// operation: set|add|subtract|remove, amount,
+/// type?, nextTime?}. Cílového hráče určuje volající
+/// (admin z mayhemId, hráč vždy jen sám sebe ze session),
+/// tady se žádné ID z těla nečte. Vrací nové zůstatky
+/// a popis změny pro audit.
+pub(super) fn apply_currency_update(
+    state: &AppState,
+    user: &UserRecord,
+    body: &Value,
+) -> Result<(Value, CurrencyChange), Response> {
+    use crate::currency_editor::{Operation, compute_donuts, compute_u32};
+    let mayhem_id = user
+        .mayhem_id
+        .clone()
+        .ok_or_else(|| currency_error(StatusCode::BAD_REQUEST, "Player has no mayhemId"))?;
+    let currency = str_field(body, "currency")
+        .filter(|c| matches!(c.as_str(), "donuts" | "money" | "spendable"))
+        .ok_or_else(|| {
+            currency_error(
+                StatusCode::BAD_REQUEST,
+                "Invalid currency (donuts|money|spendable)",
+            )
+        })?;
+    let operation = str_field(body, "operation")
+        .and_then(|o| Operation::parse(&o))
+        .ok_or_else(|| {
+            currency_error(
+                StatusCode::BAD_REQUEST,
+                "Invalid operation (set|add|subtract|remove)",
+            )
+        })?;
+    if operation == Operation::Remove && currency != "spendable" {
+        return Err(currency_error(
+            StatusCode::BAD_REQUEST,
+            "Remove is only for spendable currencies",
+        ));
+    }
+    let max_amount = if currency == "donuts" {
+        i32::MAX as u64
+    } else {
+        u64::from(u32::MAX)
+    };
+    let amount = if operation == Operation::Remove {
+        0
+    } else {
+        let amount = amount_field(body, "amount", max_amount).ok_or_else(|| {
+            currency_error(
+                StatusCode::BAD_REQUEST,
+                "Invalid amount (whole number in range required)",
+            )
+        })?;
+        if operation != Operation::Set && amount == 0 {
+            return Err(currency_error(
+                StatusCode::BAD_REQUEST,
+                "Amount must be at least 1",
+            ));
+        }
+        amount
+    };
+    let spendable_type = if currency == "spendable" {
+        Some(
+            amount_field(body, "type", u64::from(u32::MAX))
+                .map(|t| t as u32)
+                .ok_or_else(|| currency_error(StatusCode::BAD_REQUEST, "Invalid spendable type"))?,
+        )
+    } else {
+        None
+    };
+    let next_time = match body.get("nextTime") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(
+            i64_field(body, "nextTime")
+                .filter(|t| *t >= 0)
+                .ok_or_else(|| currency_error(StatusCode::BAD_REQUEST, "Invalid nextTime"))?,
+        ),
+    };
+
+    let change = if currency == "donuts" {
+        let path = currency_path(state, user)
+            .ok_or_else(|| currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"))?;
+        let mut donuts =
+            crate::currency_store::load(&mayhem_id, &path, state.config.starting_donuts).map_err(
+                |err| {
+                    tracing::error!(%err, "editor měn: načtení donutů selhalo");
+                    currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error")
+                },
+            )?;
+        let old_value = i64::from(donuts.balance);
+        let new_balance = compute_donuts(donuts.balance, operation, amount as i64);
+        donuts.balance = new_balance;
+        // Sjednoceno se setDonuts/bulk: set přepíše
+        // total_awarded, add ho zvýší, subtract nemění.
+        match operation {
+            Operation::Set => donuts.total_awarded = new_balance,
+            Operation::Add => {
+                donuts.total_awarded = i64::from(donuts.total_awarded)
+                    .saturating_add(amount as i64)
+                    .min(i64::from(i32::MAX)) as i32;
+            }
+            _ => {}
+        }
+        donuts.updated_at = now_ms();
+        crate::currency_store::save(&mayhem_id, &path, &donuts).map_err(|err| {
+            tracing::error!(%err, "editor měn: zápis donutů selhal");
+            currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error")
+        })?;
+        CurrencyChange {
+            currency: currency.clone(),
+            operation: operation.as_str().to_owned(),
+            spendable_type: None,
+            old_value,
+            new_value: i64::from(new_balance),
+            backup: None,
+        }
+    } else {
+        // Peníze/spendables žijí v městě: bez platného
+        // města se neupravují (donuty jdou i bez něj).
+        let path = land_path(state, user)
+            .ok_or_else(|| currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"))?;
+        let bytes = match state.town_cache.read(&mayhem_id, &path) {
+            Ok(bytes) if !bytes.is_empty() => bytes,
+            Ok(_) => {
+                return Err(currency_error(
+                    StatusCode::BAD_REQUEST,
+                    "Town is empty (new player); money and spendables cannot be edited yet",
+                ));
+            }
+            Err(_) => {
+                return Err(currency_error(
+                    StatusCode::BAD_REQUEST,
+                    "Town file not found; money and spendables cannot be edited",
+                ));
+            }
+        };
+        let currencies = crate::currency_editor::read_town_currencies(&bytes).map_err(|_| {
+            currency_error(
+                StatusCode::BAD_REQUEST,
+                "Town is corrupt; money and spendables cannot be edited",
+            )
+        })?;
+        let (old_value, new_value, patched) = if currency == "money" {
+            let new_money = compute_u32(currencies.money, operation, amount);
+            let patched =
+                crate::currency_editor::patch_money(&bytes, new_money).map_err(|err| {
+                    tracing::error!(%err, "editor měn: patch peněz selhal");
+                    currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error")
+                })?;
+            (i64::from(currencies.money), i64::from(new_money), patched)
+        } else {
+            let spendable_type = spendable_type.expect("spendable type ověřen výše");
+            let existing = currencies
+                .spendables
+                .iter()
+                .find(|s| s.spendable_type == spendable_type);
+            let old_amount = existing.map(|s| s.amount).unwrap_or(0);
+            if existing.is_none() && matches!(operation, Operation::Subtract | Operation::Remove) {
+                return Err(currency_error(
+                    StatusCode::BAD_REQUEST,
+                    "Spendable type not found in town",
+                ));
+            }
+            let new_amount = if operation == Operation::Remove {
+                None
+            } else {
+                Some(compute_u32(old_amount, operation, amount))
+            };
+            let patched = crate::currency_editor::patch_spendable(
+                &bytes,
+                spendable_type,
+                new_amount,
+                next_time,
+            )
+            .map_err(|err| {
+                tracing::error!(%err, "editor měn: patch spendable selhal");
+                currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error")
+            })?;
+            (
+                i64::from(old_amount),
+                i64::from(new_amount.unwrap_or(0)),
+                patched,
+            )
+        };
+        // Záloha původního města + atomický zápis + cache,
+        // stejně jako import města.
+        let backup = write_town_file(
+            &path,
+            &Bytes::from(patched),
+            Some((&state.town_cache, &mayhem_id)),
+        )
+        .map_err(|response| {
+            // write_town_file vrací textové chyby importu;
+            // pro editor je přelož na JSON tvar.
+            let status = response.status();
+            currency_error(status, "Town update failed")
+        })?;
+        CurrencyChange {
+            currency: currency.clone(),
+            operation: operation.as_str().to_owned(),
+            spendable_type,
+            old_value,
+            new_value,
+            backup: backup
+                .as_deref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned()),
+        }
+    };
+    Ok((currency_balances(state, user), change))
+}
+
+/// GET /dashboard/api/savefiles/currencies?mayhemId=… –
+/// zůstatky měn hráče pro editor (admin i moderátor,
+/// stejně jako dosavadní setDonuts).
+async fn savefiles_currencies(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<MayhemQuery>,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let Some(mayhem_id) = query.mayhem_id else {
+        return currency_error(StatusCode::BAD_REQUEST, "No mayhemId given");
+    };
+    blocking(move || {
+        let user = match state.db.user_by_mayhem_id(&mayhem_id) {
+            Ok(Some(user)) => user,
+            _ => return currency_error(StatusCode::NOT_FOUND, "No such player"),
+        };
+        axum::Json(currency_balances(&state, &user)).into_response()
+    })
+    .await
+}
+
+/// POST /dashboard/api/savefiles/currencies/update –
+/// úprava měny hráče z editoru (admin i moderátor jako
+/// setDonuts). Audit: aktér, hráč, měna, operace,
+/// stará/nová hodnota, záloha města.
+async fn savefiles_currencies_update(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let actor = admin_actor(&state, &headers);
+    let body = json_body(&body);
+    let Some(mayhem_id) = str_field(&body, "mayhemId") else {
+        return currency_error(StatusCode::BAD_REQUEST, "No mayhemId given");
+    };
+    blocking(move || {
+        let user = match state.db.user_by_mayhem_id(&mayhem_id) {
+            Ok(Some(user)) => user,
+            _ => return currency_error(StatusCode::NOT_FOUND, "No such player"),
+        };
+        match apply_currency_update(&state, &user, &body) {
+            Ok((mut balances, change)) => {
+                audit(
+                    &state,
+                    &actor,
+                    "currency_update",
+                    &format!(
+                        "mayhemId={mayhem_id} currency={} type={} operation={} old={} new={} backup={}",
+                        change.currency,
+                        change
+                            .spendable_type
+                            .map(|t| t.to_string())
+                            .unwrap_or_default(),
+                        change.operation,
+                        change.old_value,
+                        change.new_value,
+                        change.backup.clone().unwrap_or_default()
+                    ),
+                );
+                balances["change"] = json!({
+                    "currency": change.currency,
+                    "operation": change.operation,
+                    "type": change.spendable_type,
+                    "old": change.old_value,
+                    "new": change.new_value,
+                    "backup": change.backup,
+                });
+                axum::Json(balances).into_response()
+            }
+            Err(response) => response,
         }
     })
     .await
@@ -2426,6 +2800,11 @@ pub fn router() -> Router<AppState> {
         .route("/bulk/reset-timers", post(bulk_reset_timers))
         .route("/logins", get(logins_list))
         .route("/savefiles/setDonuts", post(savefiles_set_donuts))
+        .route("/savefiles/currencies", get(savefiles_currencies))
+        .route(
+            "/savefiles/currencies/update",
+            post(savefiles_currencies_update),
+        )
         .route("/savefiles/get", post(savefiles_get))
         .route("/savefiles/upload", post(savefiles_upload))
         .route("/savefiles/export", get(savefiles_export))

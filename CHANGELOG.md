@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Added
+
+- Currency editor in both dashboards, always enabled (no
+  configuration switch). Admin dashboard (Saved towns →
+  Currency editor, moderators included like set-donuts) and
+  the user dashboard (Currencies section, own account only,
+  taken from the login session) can set/add/subtract donuts,
+  in-game money (`userData.money`) and special/event
+  currencies (`spendablesData`), including adding/removing
+  special currency types with `nextTime`. Donuts keep going
+  through `donuts.txt` with `.currency` sync (set also writes
+  `total_awarded`, add increases both, subtract lowers only
+  the balance). Money/special currencies are patched in the
+  town file preserving unknown protobuf fields, with a
+  `<file>.bak-<time>` backup before the atomic validated
+  write and town-cache update. Every change is audit-logged
+  (actor, player, currency/type, operation, old/new value);
+  user edits are rate limited (30 per 10 minutes). The editor
+  warns when the player is online, because the game client
+  may overwrite money/special currencies on the next town
+  save; without a town only donuts can be edited.
+
 - **Analyzátor města a bezpečné ukládání města**: v sekci
   Uložená města přibylo tlačítko Analyzovat město (admin
   i moderátor) – úroveň, peníze, počty budov/postav/jobů/

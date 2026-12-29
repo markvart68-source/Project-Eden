@@ -734,6 +734,45 @@ nothing extra needs to be installed.
   lost. Rejected saves are counted by the
   `town_save_rejected_total` metric in `/metrics`.
 
+### Currency editor
+
+Both dashboards include a currency editor, always enabled
+(no configuration switch):
+
+- **Admin dashboard** (Saved towns → *Currency editor* next
+  to a player; moderators may use it too, like the previous
+  set-donuts action): balances overview and editing of
+  donuts, in-game money (`userData.money`) and special/event
+  currencies (`spendablesData`) – set an exact value, add,
+  subtract (never below 0), and for special currencies also
+  add a new type or remove a type, including `nextTime`.
+- **User dashboard** (*Currencies* section): a player edits
+  only their own currencies the same way; the server takes
+  the player from the login session, never from a request
+  parameter, so another account cannot be changed. Changes
+  are rate limited to 30 edits per 10 minutes per player.
+
+Donuts still go through `donuts.txt` (source of truth) with
+`.currency` synchronization; setting an exact value also
+writes `total_awarded`, adding increases both, subtracting
+lowers only the balance, and `total_purchased` is preserved.
+Money and special currencies are changed by a targeted
+patch of the town file (unknown protobuf fields are
+preserved), the town is backed up as `<file>.bak-<time>`
+before writing, and the write is atomic and validated like
+safe town saving. Every change is written to the audit log
+(actor, player, currency/type, operation, old and new
+value).
+
+Beware of a running game: while a player is in the game,
+the client may overwrite money and special currencies with
+its own values on the next town save – the editor warns
+about this, and edits are safer while out of the game.
+Donuts are stored separately and are not affected by a town
+overwrite. Without a town (or with a corrupt town) only
+donuts can be edited; money and special currencies are
+refused with an explanation.
+
 ## Operations (Phase 5)
 
 - **Backups (module 24):** a ZIP of the `data/` directory

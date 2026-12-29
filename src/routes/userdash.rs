@@ -28,9 +28,11 @@ use axum::routing::{get, post};
 use rand::RngExt;
 use serde_json::{Value, json};
 
-use super::common::blocking;
+use super::common::{blocking, now_secs};
 use super::dashboard::{cookie_secure_suffix, cookie_value};
-use super::dashboard_api::{export_town_file, read_town_upload, write_town_file};
+use super::dashboard_api::{
+    apply_currency_update, currency_balances, export_town_file, read_town_upload, write_town_file,
+};
 use super::dashboard_ui::Ui;
 use crate::app::AppState;
 use crate::db::UserRecord;
@@ -652,6 +654,99 @@ fn percent_encode_path(segment: &str) -> String {
     out
 }
 
+/// GET /userdash/api/currencies – vlastní zůstatky měn
+/// přihlášeného hráče (editor měn je vždy zapnutý).
+/// Hráč se bere jen z cookie session, nikdy z parametru.
+async fn currencies(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    blocking(move || match user_from_cookie(&state, &headers) {
+        Some(user) => axum::Json(currency_balances(&state, &user)).into_response(),
+        None => (
+            StatusCode::UNAUTHORIZED,
+            axum::Json(json!({"success": false, "error": "Not logged in"})),
+        )
+            .into_response(),
+    })
+    .await
+}
+
+/// POST /userdash/api/currencies/update – úprava vlastních
+/// měn. Případné mayhemId v těle se ignoruje, cílem je
+/// vždy přihlášený hráč. Rate limit 30 úprav / 10 minut
+/// na hráče, každá změna jde do audit logu (role player).
+async fn currencies_update(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let body = json_body(&body);
+    blocking(move || {
+        let Some(user) = user_from_cookie(&state, &headers) else {
+            return (
+                StatusCode::UNAUTHORIZED,
+                axum::Json(json!({"success": false, "error": "Not logged in"})),
+            )
+                .into_response();
+        };
+        let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
+        let retry_after = state
+            .currency_rate_limiter
+            .lock()
+            .expect("currency rate limiter mutex je otrávený")
+            .check(
+                &format!("currency-user:{mayhem_id}"),
+                30,
+                std::time::Duration::from_secs(10 * 60),
+            );
+        if let Some(retry_after) = retry_after {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, retry_after.as_secs().max(1).to_string())],
+                axum::Json(json!({"success": false, "error": "Too many currency changes"})),
+            )
+                .into_response();
+        }
+        match apply_currency_update(&state, &user, &body) {
+            Ok((mut balances, change)) => {
+                let actor = format!(
+                    "player:{mayhem_id} ({})",
+                    user.user_name.clone().unwrap_or_default()
+                );
+                if let Err(err) = state.db.insert_audit_log(
+                    &actor,
+                    "player",
+                    "currency_update",
+                    &format!(
+                        "mayhemId={mayhem_id} currency={} type={} operation={} old={} new={} backup={}",
+                        change.currency,
+                        change
+                            .spendable_type
+                            .map(|t| t.to_string())
+                            .unwrap_or_default(),
+                        change.operation,
+                        change.old_value,
+                        change.new_value,
+                        change.backup.clone().unwrap_or_default()
+                    ),
+                    now_secs(),
+                ) {
+                    tracing::error!(%err, "zápis do audit logu selhal");
+                }
+                balances["change"] = json!({
+                    "currency": change.currency,
+                    "operation": change.operation,
+                    "type": change.spendable_type,
+                    "old": change.old_value,
+                    "new": change.new_value,
+                    "backup": change.backup,
+                });
+                axum::Json(balances).into_response()
+            }
+            Err(response) => response,
+        }
+    })
+    .await
+}
+
 pub fn router() -> Router<AppState> {
     let account_api = Router::new()
         .route("/signup", post(signup))
@@ -659,6 +754,8 @@ pub fn router() -> Router<AppState> {
         .route("/logout", post(logout))
         .route("/sendCode", post(send_code))
         .route("/getAccountInfo", get(get_account_info))
+        .route("/currencies", get(currencies))
+        .route("/currencies/update", post(currencies_update))
         .route("/leaderboard", get(leaderboard))
         .route("/changeUsername", post(change_username))
         .route("/changeEmail", post(change_email))

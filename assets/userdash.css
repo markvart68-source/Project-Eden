@@ -315,13 +315,15 @@ a:hover {
 }
 
 .ud-row input[type="text"],
-.ud-row input[type="email"] {
+.ud-row input[type="email"],
+.ud-row input[type="number"] {
   flex: 1;
   min-width: 10rem;
 }
 
 input[type="text"],
 input[type="email"],
+input[type="number"],
 input[type="file"] {
   padding: 0.65rem 0.8rem;
   background-color: var(--input-bg);
