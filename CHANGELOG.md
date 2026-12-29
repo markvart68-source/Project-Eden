@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Fixed
+
+- APK patcher verified against a real client 4.69.5 APK: the
+  native DLC address uses HTTP (the patcher required HTTPS and
+  refused), the `armeabi-v7a/libscorpio.so` URL offset is
+  `0x2f0c08` (was `0x300c08`), and game/DLC addresses in the
+  binary `AndroidManifest.xml` are UTF-16LE and are now rewritten
+  with the same character count so the string pool stays valid.
+  Dry-run and a real patch pass: 3 URL replacements, all four
+  native libraries patched, dex header fixed, signatures removed,
+  no old address left in UTF-8 or UTF-16.
+
 ### Added
 
 - APK patcher in the admin dashboard (`/dashboard/apkpatcher`,

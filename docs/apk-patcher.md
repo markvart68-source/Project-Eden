@@ -64,13 +64,17 @@ patch, opravené dex hlavičky a odstraněné podpisové soubory.
   rozbily offsety uvnitř souboru; kratší adresa se doplní lomítky na
   konci cesty. Delší adresa než původní se v binárních souborech
   odmítne s vysvětlením — použij kratší hostitele nebo IP adresu.
+  Adresy v binárním `AndroidManifest.xml` jsou v UTF-16LE; patcher je
+  přepisuje se stejným počtem znaků (kratší adresa doplněná lomítky),
+  aby se nerozbil string pool manifestu.
 - Po úpravě `.dex` se přepočítá SHA-1 podpis a Adler-32 kontrolní
   součet v hlavičce.
 - Nativní knihovny `libscorpio.so` a `libscorpio-neon.so` se patchují
   podle přesných SHA-256 otisků čtyř známých verzí (arm64-v8a a
   armeabi-v7a, běžná i neon): přepíše se DLC URL na známém offsetu a
   instrukce nastavující délku řetězce. Nová DLC URL smí mít nejvýš
-  89 bajtů.
+  89 bajtů. Původní nativní DLC adresa může být přes HTTP i HTTPS;
+  obě varianty patcher pozná a přepíše.
 - Neznámý otisk knihovny patcher odmítne, nikdy nepatchuje naslepo.
   S `--allow-unknown-native` pokračuje, ale DLC adresa v nativním kódu
   zůstane původní a klient DLC z tvého serveru stahovat nebude.
@@ -110,8 +114,12 @@ zůstane na disku. Vlastní debug klíč si vytvoříš například přes
 - CLI patcher zatím není součástí release balíčků serveru; staví se
   ze zdrojů přes cargo. V admin dashboardu je patcher součástí
   serveru.
-- Reálný klient a instalace patchnutého APK zatím nejsou ověřené
-  end-to-end; patcher je testovaný na syntetických APK.
+- Patcher je ověřený na reálném APK klienta 4.69.5
+  (`com.ea.game.simpsons4_row`): dry-run i ostrý patch prošly, všechny
+  čtyři nativní knihovny se patchnuly, adresy v `classes.dex` a
+  v UTF-16LE manifestu se přepsaly a stará adresa nikde nezůstala.
+  Instalace podepsaného APK a běh klienta end-to-end ověřené zatím
+  nejsou.
 
 ## English summary
 

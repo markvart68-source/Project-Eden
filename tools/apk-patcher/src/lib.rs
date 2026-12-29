@@ -27,6 +27,9 @@ const GAME_SERVER_URL: &str = "https://prod.simpsons-ea.com";
 const DIRECTOR_URL: &str = "https://syn-dir.sn.eamobile.com";
 const DLC_URL: &str =
     "https://oct2018-4-35-0-uam5h44a.tstodlc.eamobile.com/netstorage/gameasset/direct/simpsons/";
+/// Nativní knihovny reálného klienta 4.69.5 nesou DLC adresu přes HTTP.
+const DLC_HTTP_URL: &str =
+    "http://oct2018-4-35-0-uam5h44a.tstodlc.eamobile.com/netstorage/gameasset/direct/simpsons/";
 
 /// Požadavek na patch: nové adresy serveru a DLC.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,7 +205,7 @@ const NATIVE_RULES: &[NativeRule] = &[
         sha256: "9eae61f7ae7ae3a8880809e7ffab33e5ae63582d6ad2d941d539d65639a6a47a",
         name: "lib/armeabi-v7a/libscorpio.so",
         arch: Arch::Arm32,
-        url_offset: 0x0030_0c08,
+        url_offset: 0x002f_0c08,
         patches: &[
             (0x011c_1398, Instr::Arm32MovR0Buffer),
             (0x011c_13c8, Instr::Arm32AddR0Buffer),
@@ -280,8 +283,10 @@ fn patch_native_library(data: &mut [u8], rule: &NativeRule, dlc_url: &str) -> Re
     }
     // Na offsetu musí být původní DLC URL, jinak otisk sedí, ale soubor
     // není to, co čekáme – radši skončit než poškodit data.
-    let original = &data[rule.url_offset..rule.url_offset + DLC_URL.len().min(16)];
-    if !original.starts_with(b"https://") {
+    let at_offset = &data[rule.url_offset..];
+    let known =
+        at_offset.starts_with(DLC_URL.as_bytes()) || at_offset.starts_with(DLC_HTTP_URL.as_bytes());
+    if !known {
         return Err(format!(
             "na offsetu DLC URL v {} není původní adresa, patch odmítnut",
             rule.name
@@ -369,6 +374,30 @@ fn same_length_replacement(original: &str, new_url: &str) -> Result<Vec<u8>, Str
     let mut out = new_url.as_bytes().to_vec();
     out.resize(original.len(), b'/');
     Ok(out)
+}
+
+fn utf16le(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+/// Náhrada stejného počtu znaků v UTF-16LE pro binární Android XML.
+/// String pool ukládá délku řetězce zvlášť, takže délka v znacích se
+/// nesmí změnit; kratší URL se doplní lomítky jako u UTF-8 binární
+/// náhrady. Delší URL se odmítne.
+fn same_length_replacement_utf16(original: &str, new_url: &str) -> Result<Vec<u8>, String> {
+    if new_url.chars().count() > original.chars().count() {
+        return Err(format!(
+            "nová adresa {new_url} ({} znaků) je delší než původní {original} ({} znaků); \
+             v binárním AndroidManifest.xml ji nelze bezpečně přepsat, použij kratší adresu",
+            new_url.chars().count(),
+            original.chars().count()
+        ));
+    }
+    let mut padded = new_url.to_owned();
+    while padded.chars().count() < original.chars().count() {
+        padded.push('/');
+    }
+    Ok(utf16le(&padded))
 }
 
 fn replace_all(data: &mut Vec<u8>, from: &[u8], to: &[u8]) -> usize {
@@ -545,10 +574,11 @@ fn patch_entries(request: &PatchRequest, entries: &mut [Entry]) -> Result<Report
         entries_total: entries.len(),
         ..Report::default()
     };
-    let replacements: [(&str, &str); 3] = [
+    let replacements: [(&str, &str); 4] = [
         (GAME_SERVER_URL, request.server.as_str()),
         (DIRECTOR_URL, request.server.as_str()),
         (DLC_URL, request.dlc.as_str()),
+        (DLC_HTTP_URL, request.dlc.as_str()),
     ];
 
     for entry in entries.iter_mut() {
@@ -586,17 +616,24 @@ fn patch_entries(request: &PatchRequest, entries: &mut [Entry]) -> Result<Report
         let text = is_text_entry(&entry.name, &entry.data);
         let mut changed = 0usize;
         for (original, new_url) in &replacements {
-            let found = count_occurrences(&entry.data, original.as_bytes());
-            if found == 0 {
-                continue;
+            if count_occurrences(&entry.data, original.as_bytes()) > 0 {
+                let replacement: Vec<u8> = if text {
+                    new_url.as_bytes().to_vec()
+                } else {
+                    same_length_replacement(original, new_url)
+                        .map_err(|err| format!("{}: {err}", entry.name))?
+                };
+                changed += replace_all(&mut entry.data, original.as_bytes(), &replacement);
             }
-            let replacement: Vec<u8> = if text {
-                new_url.as_bytes().to_vec()
-            } else {
-                same_length_replacement(original, new_url)
-                    .map_err(|err| format!("{}: {err}", entry.name))?
-            };
-            changed += replace_all(&mut entry.data, original.as_bytes(), &replacement);
+            // Binární AndroidManifest.xml drží adresy v UTF-16LE.
+            if !text {
+                let original16 = utf16le(original);
+                if count_occurrences(&entry.data, &original16) > 0 {
+                    let replacement16 = same_length_replacement_utf16(original, new_url)
+                        .map_err(|err| format!("{}: {err}", entry.name))?;
+                    changed += replace_all(&mut entry.data, &original16, &replacement16);
+                }
+            }
         }
         if changed > 0 {
             if entry.name.ends_with(".dex") && fix_dex_header(&mut entry.data) {
@@ -946,6 +983,57 @@ mod tests {
         // add x9, x0, #29 (string)
         let word = u32::from_le_bytes(data[0x012c_d6b4..0x012c_d6b8].try_into().unwrap());
         assert_eq!(word, 0x9100_0000 | (29 << 10) | 9);
+    }
+
+    #[test]
+    fn native_rule_accepts_http_dlc_url() {
+        // Reálný klient 4.69.5: nativní DLC adresa je přes HTTP a
+        // armeabi-v7a/libscorpio.so ji má na offsetu 0x2f0c08.
+        let rule = NATIVE_RULES
+            .iter()
+            .find(|rule| rule.name == "lib/armeabi-v7a/libscorpio.so")
+            .unwrap();
+        assert_eq!(rule.url_offset, 0x002f_0c08);
+        let mut data = vec![0u8; 0x011c_2000];
+        data[rule.url_offset..rule.url_offset + DLC_HTTP_URL.len()]
+            .copy_from_slice(DLC_HTTP_URL.as_bytes());
+        patch_native_library(&mut data, rule, "http://192.168.1.42:4242/dlc/").unwrap();
+        assert_eq!(
+            &data[rule.url_offset..rule.url_offset + 29],
+            b"http://192.168.1.42:4242/dlc/"
+        );
+    }
+
+    #[test]
+    fn utf16_manifest_replacement_keeps_length() {
+        let mut data = vec![0x03, 0x00, 0x08, 0x00];
+        data.extend_from_slice(&utf16le(GAME_SERVER_URL));
+        data.extend_from_slice(&[0, 0]);
+        data.extend_from_slice(&utf16le(DLC_URL));
+        let original_len = data.len();
+        let mut entries = vec![entry("AndroidManifest.xml", data)];
+        let report = patch_entries(&options(), &mut entries).unwrap();
+        assert_eq!(report.replacements, 2);
+        assert_eq!(entries[0].data.len(), original_len);
+        assert_eq!(
+            count_occurrences(&entries[0].data, &utf16le(GAME_SERVER_URL)),
+            0
+        );
+        assert_eq!(count_occurrences(&entries[0].data, &utf16le(DLC_URL)), 0);
+        assert_eq!(
+            count_occurrences(&entries[0].data, &utf16le("http://192.168.1.42:4242")),
+            2
+        );
+    }
+
+    #[test]
+    fn utf16_manifest_rejects_too_long_url() {
+        let mut opts = options();
+        opts.server = "http://a-very-long-hostname.example.com:4242".to_owned();
+        let mut data = vec![0x03, 0x00, 0x08, 0x00];
+        data.extend_from_slice(&utf16le(GAME_SERVER_URL));
+        let mut entries = vec![entry("AndroidManifest.xml", data)];
+        assert!(patch_entries(&opts, &mut entries).is_err());
     }
 
     #[test]
