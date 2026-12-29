@@ -1,0 +1,80 @@
+# Průvodce dashboardy
+
+Obrázky jsou pořízené na lokálním testovacím serveru se syntetickými hráči Homer, Marge, Bart a Lisa. Neobsahují reálné účty ani města. Po nahrání obrázků do repozitáře jsou cesty `docs/images/*.png`.
+
+## Admin dashboard
+
+![Admin dashboard a menu](images/admin-dashboard.png)
+
+Vlevo je hlavní menu. **Přehled** ukazuje stav serveru, průvodce prvním spuštěním, verzi a aktualizace.
+
+![Uložená města](images/admin-savefiles.png)
+
+**Uložená města** slouží k vyhledání hráče a otevření analyzátoru, editoru měn, resetu timerů nebo smazání města.
+
+![Analyzátor města](images/admin-town-analyzer.png)
+
+**Analyzátor města** ukazuje úroveň, peníze, budovy, postavy, joby, questy, měny, velikost částí a zdravotní kontroly. Nic nemaže ani neopravuje automaticky.
+
+![Editor měn v admin dashboardu](images/admin-currency-editor.png)
+
+**Editor měn** nastavuje, přidává a odebírá donuty, peníze a speciální měny. Před úpravou peněz a speciálních měn vzniká záloha města.
+
+![SQL konzole](images/admin-sql-console.png)
+
+**Databáze / SQL konzole** je jen pro admina. Před zápisem se vytvoří záloha a destruktivní příkazy vyžadují potvrzení.
+
+![Prohlížeč herních dat](images/admin-gamedata-search.png)
+
+**Herní data** vyhledávají budovy, postavy, joby, questy a měny podle ID i názvu.
+
+![Kontrola DLC](images/admin-dlc-check.png)
+
+**DLC** porovná složku DLC s manifestem a hlásí chybějící soubory, velikosti a CRC.
+
+![Town viewer v admin dashboardu](images/admin-town-viewer.png)
+
+**Town viewer** nejdřív vyhledá hráče, pak tlačítkem **Zobrazit** otevře město. Uvnitř jde hledat budovu, zoomovat, přepínat popisky, silnice, dekorace a sníh a obnovit snímek.
+
+![Plánování eventů](images/admin-events.png)
+
+**Event** nastavuje herní čas, historické předvolby a plánované eventy.
+
+![Konfigurace](images/admin-config.png)
+
+**Konfigurace** upravuje nastavení serveru. Některé změny platí až po restartu; stránka to u polí uvádí.
+
+![Živá konzole](images/admin-console.png)
+
+**Konzole** ukazuje logy v reálném čase s filtry podle úrovně a hledáním.
+
+## User dashboard
+
+![User dashboard](images/user-dashboard.png)
+
+Hráč vidí účet, avatar, město, žebříček, přátele, měny, prohlížeč měst a herní data.
+
+![Editor měn hráče](images/user-currency-editor.png)
+
+Hráč upravuje jen vlastní donuty, peníze a speciální měny.
+
+![Prohlížeč měst hráče](images/user-town-viewer.png)
+
+Hráč prohlíží vlastní město a města přijatých přátel. Prohlížení je jen čtení a nezapisuje herní návštěvu.
+
+## English captions
+
+- `admin-dashboard.png` — admin overview, first-run guide, version and updates.
+- `admin-savefiles.png` — saved towns and per-player actions.
+- `admin-town-analyzer.png` — town analysis and health checks.
+- `admin-currency-editor.png` — admin currency editor.
+- `admin-sql-console.png` — database overview and SQL console.
+- `admin-gamedata-search.png` — game-data browser search.
+- `admin-dlc-check.png` — DLC completeness check.
+- `admin-town-viewer.png` — admin town viewer.
+- `admin-events.png` — event time, presets and schedules.
+- `admin-config.png` — server configuration.
+- `admin-console.png` — live server console.
+- `user-dashboard.png` — player dashboard.
+- `user-currency-editor.png` — player currency editor.
+- `user-town-viewer.png` — player town viewer for own and accepted friends' towns.

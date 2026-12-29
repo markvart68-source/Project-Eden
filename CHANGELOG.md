@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Documentation split: root README files are now operator/player
+  guides (installation, client patching, configuration, dashboard
+  management, features, troubleshooting), while technical and
+  developer documentation moved to `docs/` (architecture, protocol
+  compatibility, data formats, DLC dictionaries, town viewer
+  internals, security, development, CI/releases) with a dashboard
+  guide using fresh screenshots from a synthetic test server. The
+  GitHub Wiki is prepared as a landing page linking into `docs/`.
+
 ## v0.1.0-alpha.16 — 2026-12-29
 
 ### Added

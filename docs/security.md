@@ -1,0 +1,203 @@
+# Bezpečnostní model
+
+Admin a hráčské účty, oprávnění, rate limiting, audit a HTTPS.
+
+## Dashboardy a zabezpečení (Fáze 4)
+
+- Šablony jsou vlastní, čisté askama 0.16 šablony v `templates/`
+  (ne pixelová kopie Pug originálu); původní CSS, `events.json`
+  a obrázek user dashboardu jsou převzaté pod GPL-3.0 v `assets/`
+  a vložené do binárky. Cesty `/dashboard`, `/userdash` a tvary
+  většiny JSON odpovědí zůstávají kompatibilní s originálem.
+- Přihlášení do admin dashboardu je e-mailem a heslem. Při prvním
+  spuštění bez účtu dashboard nabídne setup formulář
+  (e-mail, heslo aspoň 10 znaků); setup endpoint funguje, jen
+  dokud žádný účet neexistuje, a vytvoří prvního admina. Heslo
+  se ukládá jen jako argon2id hash v tabulce `AdminAccount`
+  v `users.db`. V sekci **Zabezpečení** (`/dashboard/security`)
+  jde vlastní heslo změnit a zapnout dvoufázové ověření (2FA):
+  TOTP kód z autentizační aplikace (QR kód i ruční zadání
+  secretu) a 8 jednorázových záložních kódů, které se zobrazí
+  jen jednou (v DB jsou jen jejich SHA-256 hashe). Heslo i 2FA
+  má každý účet vlastní. Přihlášení s 2FA má druhý krok pro
+  6místný kód, nebo záložní kód. Neúspěšná přihlášení omezuje
+  rate limiter: po 5 neúspěších se IP i e-mail zamknou na
+  15 minut. Cookie `adminSession` obsahuje jen náhodný
+  server-side session token (platnost 48 h), je HttpOnly a
+  SameSite=Strict; logout session na serveru ruší.
+- **Více účtů s rolemi**: účtů dashboardu může být víc, každý
+  s rolí `admin` (smí vše) nebo `moderator` (jen čtení
+  a bezpečné akce: ban/odbanování a whitelist hráčů, nastavení
+  donutů, reset timerů, event a plánování eventů, vytvoření
+  zálohy, vlastní heslo a 2FA). Moderátor nesmí konfiguraci
+  (ani číst), obnovu ani mazání záloh, mazání hráčů/měst/logů,
+  úpravu identity hráče, import města, hromadné akce,
+  start/stop/restart serveru, aktualizace ani správu účtů –
+  vynuceno na serveru (API i stránky vrací `403`, menu položky
+  se moderátorovi navíc skryjí). Stávající účet z doby před
+  rolemi se při migraci databáze stane prvním adminem (heslo
+  i 2FA fungují dál). Další účty přidává admin v sekci
+  **Zabezpečení → Účty dashboardu** pozvánkou: server vytvoří
+  jednorázový odkaz `/dashboard/invite?token=…` (platnost
+  7 dní, v DB je jen SHA-256 hash tokenu, odkaz se ukáže jen
+  jednou), který admin pozvanému předá bezpečnou cestou;
+  pozvaný si na odkazu nastaví vlastní heslo (admin ho nikdy
+  nevidí) a je rovnou přihlášený. Čekající pozvánku jde
+  obnovit novým odkazem; aktivnímu účtu pozvánka heslo
+  nepřepíše. Admin tamtéž mění role a odebírá účty – vlastní
+  roli/účet si změnit nemůže a posledního admina nelze
+  degradovat ani smazat. Role se při každém požadavku čte
+  z databáze, takže povýšení/degradace/odebrání platí okamžitě
+  i pro existující session. API: `GET
+  /dashboard/api/security/accounts`, `POST
+  .../accounts/invite|role|delete` (jen admin), `POST
+  /dashboard/invite/accept` (přijetí pozvánky).
+- `admin_key` z konfigurace už neslouží k přihlášení v prohlížeči,
+  zůstává jen pro API klienty přes hlavičku `x-admin-key`
+  (skripty, metriky), porovnává se v konstantním čase a má práva
+  plného admina (v auditu jako actor `x-admin-key`, role
+  `admin`; nastavení zabezpečení přes klíč míří na první admin
+  účet). Původní cookie `adminKey` už nefunguje. Nouzový reset
+  (zapomenuté heslo i 2FA): v `config.toml` nastav
+  `admin_reset = true` a restartuj server – při startu se smažou
+  **všechny** účty dashboardu (admini i moderátoři) a dashboard
+  znovu nabídne setup prvního admina. Po vytvoření nového účtu
+  `admin_reset` zase vypni, jinak se účty smažou při každém
+  startu.
+- User dashboard používá cookie `userToken` s `UserAccessToken`
+  hráče (HttpOnly, SameSite=Strict) jako originál. Ověřovací kód
+  se při loginu kontroluje, když je zapnuté SMTP **nebo** TSTO API
+  (originál při samotném TSTO kód nekontroloval); odeslání kódu
+  znovu používá funkce z identity proxy Fáze 3. Když není zapnuté
+  ani jedno, kód se neposílá ani nekontroluje jako v originálu –
+  pro veřejný provoz proto SMTP nebo TSTO API zapni.
+- Dashboardy posílají bezpečnostní hlavičky: CSP (jen vlastní
+  zdroje, žádný cizí rám – clickjacking; inline skripty šablon
+  jsou povolené), `X-Content-Type-Options: nosniff`,
+  `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`
+  a střídmou `Permissions-Policy`. Herní API je nemá, aby se
+  nerozbil klient. Hesla, kódy a TOTP secret se v paměti drží
+  jako `Zeroizing` a po použití přepíšou; kód serveru
+  i launcheru zakazuje `unsafe` (`#![forbid(unsafe_code)]`).
+- Cookies mají příznak `Secure` jen při zapnutém HTTPS
+  (`https_enabled`, viz sekce Volitelné HTTPS níže), aby
+  dashboard fungoval i lokálně přes HTTP. Při veřejném provozu
+  HTTPS zapni (nebo server postav za HTTPS reverse proxy)
+  a `admin_key` drž v tajnosti; CORS zůstává permisivní kvůli
+  hernímu klientovi jako v originálu.
+- Konfigurace v dashboardu používá snake_case klíče TOML
+  konfigurace (originál měl camelCase JSON). `GET
+  /dashboard/api/config/get` nikdy nevrací tajemství (`admin_key`,
+  `jwt_secret`, `tsto_api_key`, `smtp_pass`,
+  `backup_remote_password` jsou prázdné) a update
+  prázdnou hodnotu tajemství chápe jako „ponechat“. Mění se jen
+  známé klíče v config souboru; běžící proces se nepřenačítá,
+  změny platí po restartu (tlačítko restartu spouští stejnou
+  binárku se stejnými argumenty jako originál).
+- Jazyk a vzhled admin dashboardu: přepínač v postranním menu
+  (na login/setup stránce nahoře) volí češtinu (výchozí), nebo
+  angličtinu (cookie `dash_lang`) a vzhled automaticky podle
+  systému (`prefers-color-scheme`, výchozí), světlý, nebo tmavý
+  (cookie `dash_theme`; CSS proměnné v `assets/dashboard.css`).
+  Přeložené jsou menu, nadpisy, tlačítka, hlavní popisky a úvodní
+  texty všech admin stránek včetně login/setup, průvodce prvním
+  spuštěním a hlavní dynamická tlačítka v tabulkách. Nepřeložené
+  zůstávají odpovědi a chybové zprávy API (tvar kompatibilní
+  s originálem), názvy konfiguračních klíčů, obsah logů a audit
+  logu a některé potvrzovací hlášky v JS. Stejný jazyk a vzhled
+  (včetně přepínačů v horní liště) má i user dashboard.
+- Import města z originálu jedním kliknutím: v admin dashboardu
+  v sekci **Uložená města** u vybraného hráče tlačítko
+  *Importovat město* (v user dashboardu totéž pro vlastní
+  město) – vybere se soubor `.land` exportovaný z původního
+  serveru (tam tlačítko Export town, případně soubor
+  `data/<mayhemId>/<mayhemId>.land`). Soubor se před uložením
+  ověří jako platný protobuf `LandMessage` (max. 50 MiB);
+  neplatný soubor se odmítne (`400 Invalid town file`) a původní
+  město zůstane beze změny. Před přepsáním se původní město
+  zálohuje vedle něj jako `<soubor>.bak-<unix čas>` a zápis je
+  atomický. Hráč by při importu neměl být ve hře.
+- Zálohy a logy viz sekce „Provoz (Fáze 5)“ níže.
+- Další vědomé odchylky: `friends/debug/all-users` vyžaduje admina
+  (originál přijímal jakýkoli neověřený token), mazání měst/účtů
+  validuje MayhemId proti path traversal, smazání uživatele maže
+  i řádky přátelství v obou směrech, `event/set` vrací odpověď
+  jen jednou (originál měl double-response bug) a
+  `general/statistics.connectedUsers` počítá aktivní herní
+  sessions. `players/count` zůstává veřejný jako v originálu,
+  vrací ale jen počet aktivních hráčů.
+
+
+### Rate limiting a audit log
+
+- **Rate limiting** chrání proti zneužití, neomezuje běžné
+  hraní (limity jdou změnit v `config.toml`, 0 = vypnuto,
+  změny platí po restartu):
+  - herní API: `rate_limit_game_per_minute = 600` requestů za
+    minutu z jedné IP,
+  - odesílání ověřovacích kódů e-mailem (`progreg/code`
+    a userdash `sendCode`):
+    `rate_limit_code_email_per_10_minutes = 5` na jeden e-mail
+    a `rate_limit_code_ip_per_10_minutes = 20` na jednu IP
+    za 10 minut.
+  Při překročení server vrací `429` s hlavičkou `Retry-After`.
+  Dashboard (včetně statiky), DLC stahování ani `/health`
+  se neomezují. IP klienta se bere z `x-forwarded-for`
+  (server za reverse proxy/tunelem), jinak ze skutečné
+  adresy spojení.
+- **Audit log admin akcí** v tabulce `AdminAuditLog`
+  v `users.db`: kdo (e-mail účtu, `x-admin-key` pro API
+  klienty, nebo `system`), s jakou rolí (`admin`/`moderator`/
+  `system`; starší záznamy roli nemají), co, kdy a detail bez
+  citlivých dat (nikdy hesla, kódy, secrety ani pozvánkové
+  tokeny; u změn konfigurace jen názvy klíčů). Loguje se
+  setup/login/logout, pozvánky, přijetí pozvánky, změny rolí
+  a odebrání účtů, změna hesla a 2FA,
+  změny konfigurace, start/stop/restart serveru, zálohy
+  (vytvoření/smazání/obnova), kontrola a instalace
+  aktualizace, uživatelské akce (úprava, mazání, donuty,
+  reset timerů, upload/export/mazání savefile), hromadné
+  akce (donuty, reset timerů), ban/odbanování a whitelist
+  hráčů, vyčištění logů, změny eventu a plánování eventů
+  (včetně automatického zapnutí/vypnutí plánem, actor `system`). Drží se posledních 10 000 záznamů.
+  Zobrazení: sekce **Audit log** v dashboardu
+  (`/dashboard/audit`), API `GET /dashboard/api/audit?limit=200`
+  (přihlášený účet libovolné role, nebo `x-admin-key`).
+
+
+## Volitelné HTTPS
+
+Výchozí je jen HTTP na `listen_port` (4242), protože herní
+klient očekává HTTP – tak to zůstává, dokud HTTPS výslovně
+nezapneš. Se zapnutým HTTPS přibude **druhý listener** na
+`https_port` se stejnými routami (dashboard i API) a HTTP
+běží dál, takže zapnutí HTTPS hru nerozbije:
+
+```toml
+https_enabled = true
+https_port = 8443                 # musí se lišit od listen_port
+https_cert_path = "cert.pem"      # řetěz certifikátů v PEM (fullchain.pem)
+https_key_path = "key.pem"        # privátní klíč v PEM bez hesla (privkey.pem)
+```
+
+- Dashboard pak používej přes `https://<server>:8443/dashboard`.
+  Cookies dashboardů (`adminSession`, `adminPending2fa`,
+  `userToken`) mají při zapnutém HTTPS příznak `Secure`, takže
+  přes HTTP adresu prohlížeč přihlášení neudrží – to je záměr.
+- Certifikát si obstarej sám, např. Let's Encrypt (certbot)
+  pro svou doménu; server certifikáty sám nevydává ani
+  neobnovuje. Po obnově certifikátu server restartuj.
+  Self-signed certifikát funguje taky, prohlížeč na něj ale
+  bude varovat.
+- Chybějící nebo neplatný certifikát/klíč při zapnutém HTTPS
+  znamená **chybu při startu** se srozumitelnou hláškou –
+  server nenastartuje vůbec, žádný tichý fallback na HTTP.
+- Klíč drž v tajnosti a mimo zálohy dat (`data/`); cesty lze
+  zadat i přes prostředí `GSR_HTTPS_ENABLED`, `GSR_HTTPS_PORT`,
+  `GSR_HTTPS_CERT_PATH`, `GSR_HTTPS_KEY_PATH`. Změna platí po
+  restartu. TLS běží přes rustls (HTTP/1.1); autoupdater,
+  dashboard i Docker fungují dál jako dosud.
+- V Dockeru odkomentuj v `docker-compose.yml` port `8443`
+  a mount složky s certifikáty a cesty v `config.toml` nastav
+  na mountnuté soubory. Healthcheck dál kontroluje HTTP
+  `/health` uvnitř kontejneru.

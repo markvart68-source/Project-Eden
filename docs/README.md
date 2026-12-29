@@ -1,0 +1,23 @@
+# Dokumentace Project Eden
+
+Technická a vývojová dokumentace je v této složce a verzuje se spolu s kódem. Návod pro provozovatele a hráče je v [README](../README.md) a [README.en.md](../README.en.md). GitHub Wiki je vstupní rozcestník a odkazuje sem; zdroj pravdy je `docs/`.
+
+## Provoz a dashboardy
+
+- [Průvodce dashboardy](dashboard-guide.md) — aktuální obrázky a orientace v admin i user dashboardu.
+
+## Technická dokumentace
+
+- [Architektura](architecture.md)
+- [Herní protokol a kompatibilita](protocol-compatibility.md)
+- [Databáze a formáty dat](data-formats.md)
+- [DLC data a generátory slovníků](dlc-data.md)
+- [Town viewer interně](town-viewer.md)
+- [Bezpečnostní model](security.md)
+- [Vývoj a testování](development.md)
+- [CI a vydávání releasů](release-process.md)
+- [Jak přidat funkci](adding-features.md)
+
+## English summary
+
+`docs/` is the versioned technical documentation for Project Eden: architecture, protocol compatibility, database and town data formats, DLC dictionaries, town viewer internals, security, development, CI/releases and contribution notes. Operator and player instructions stay in the root README files. The GitHub Wiki is a landing page that links here.
