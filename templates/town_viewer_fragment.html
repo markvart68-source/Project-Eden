@@ -284,9 +284,11 @@ function updateInfo(){
   $('tv-info').textContent = text;
 }
 async function load(url){
+  const seq = ++loadSeq;
   $('tv-info').textContent = L.loading;
   const res = await fetch(url);
   const json = await res.json().catch(() => null);
+  if (seq !== loadSeq) return;
   if (!res.ok || !json) { $('tv-info').textContent = (json && json.error) || res.status; return; }
   data = json;
   objects = (data.objects || []).slice().sort((a,b) => (a.x+a.y) - (b.x+b.y));
@@ -300,12 +302,12 @@ async function load(url){
   fit();
   if (data.dlcIndexStatus === 'indexing' && loadRetries < 60) {
     loadRetries++;
-    setTimeout(() => load(url), 10000);
+    setTimeout(() => { if (seq === loadSeq) load(url); }, 10000);
   } else {
     loadRetries = 0;
   }
 }
-let loadRetries = 0;
+let loadRetries = 0, loadSeq = 0;
 window.tvLoad = load;
 function centerOn(obj){
   const [vw, vh] = viewSize();

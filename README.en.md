@@ -856,8 +856,15 @@ python3 tools/generate_game_data.py <path>/Main/gamescripts
 ### Town viewer
 
 The admin dashboard has a *Town viewer* page (player
-picker) and the user dashboard a *My town* section (own
-town only). The isometric canvas view supports mouse and
+picker) and the user dashboard a *Town viewer* section:
+the player picks their own town (the default) or an
+accepted friend's town (accepted friendship in either
+direction; pending invitations do not expose towns).
+The server checks permissions on every request from the
+player session – a stranger's town returns 403, no login
+returns 401, and the town list contains no e-mails.
+Viewing is read-only: it records no in-game visit
+(`FriendVisits`) and no audit entry. The isometric canvas view supports mouse and
 touch pan, wheel/pinch/button zoom, building search by
 name, click-for-detail, toggles for labels, roads/rivers,
 decorations and snow sprite variants, and view reset.

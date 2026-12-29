@@ -814,7 +814,14 @@ python3 tools/generate_game_data.py <cesta>/Main/gamescripts
 ### Town viewer
 
 Admin dashboard má stránku *Town viewer* (výběr hráče),
-user dashboard sekci *Moje město* (jen vlastní město).
+user dashboard sekci *Prohlížeč měst*: hráč si vybere
+vlastní město (výchozí) nebo město přijatého přítele
+(accepted přátelství v obou směrech; čekající pozvánky
+města neukazují). Práva kontroluje server na každém
+požadavku podle session hráče – cizí město bez přijatého
+přátelství vrátí 403, bez přihlášení 401 a v seznamu
+měst nejsou žádné e-maily. Prohlížení je jen čtení:
+nezapisuje herní návštěvu (`FriendVisits`) ani audit.
 Izometrický canvas pohled umí posun myší i dotykem, zoom
 kolečkem, pinch i tlačítky, vyhledávání budovy podle názvu,
 klik na budovu s detailem, přepínače popisků, silnic/řek,

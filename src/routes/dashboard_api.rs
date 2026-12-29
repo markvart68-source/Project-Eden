@@ -33,6 +33,7 @@ use axum::extract::{Multipart, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use prost::Message;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -3111,6 +3112,40 @@ pub(super) fn town_layout_json(state: &AppState, user: &UserRecord) -> Value {
     value["assetsDir"] = json!(state.config.town_viewer_assets_dir.display().to_string());
     value["dlcDir"] = json!(state.config.dlc_directory.display().to_string());
     value
+}
+
+/// Souhrn města pro výběr v town vieweru hráče: jméno,
+/// úroveň a stav města. Žádné e-maily ani tokeny.
+pub(super) fn town_viewer_summary(
+    state: &AppState,
+    mayhem_id: &str,
+    user_name: Option<&str>,
+    land_save_path: Option<&str>,
+    is_self: bool,
+) -> Value {
+    let path = match land_save_path.filter(|p| !p.is_empty()) {
+        Some(path) => PathBuf::from(path),
+        None => user_dir(state, mayhem_id).join(format!("{mayhem_id}.land")),
+    };
+    let bytes = state.town_cache.read(mayhem_id, &path).unwrap_or_default();
+    let (status, level) = if bytes.is_empty() {
+        ("missing", None)
+    } else {
+        match crate::proto::data::LandMessage::decode(&bytes[..]) {
+            Ok(land) => (
+                "exists",
+                land.user_data.as_ref().and_then(|user| user.level),
+            ),
+            Err(_) => ("corrupt", None),
+        }
+    };
+    json!({
+        "mayhemId": mayhem_id,
+        "username": user_name,
+        "level": level,
+        "townStatus": status,
+        "isSelf": is_self,
+    })
 }
 
 /// GET /dashboard/api/savefiles/town-layout?mayhemId=… –

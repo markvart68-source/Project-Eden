@@ -678,6 +678,48 @@ impl Database {
         Ok(out)
     }
 
+    /// Přijatí přátelé pro town viewer: accepted v obou
+    /// směrech (přijetí pozvánky vytváří oba řádky, starší
+    /// data můžou mít jen jeden), bez citlivých sloupců.
+    pub fn accepted_town_friends(&self, owner_mayhem_id: &str) -> Result<Vec<TownFriend>, DbError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT MayhemId, UserName, LandSavePath FROM UserData
+             WHERE MayhemId != ?1 AND MayhemId IN (
+                SELECT friendMayhemId FROM Friends
+                WHERE ownerMayhemId = ?1 AND status = 'accepted'
+                UNION
+                SELECT ownerMayhemId FROM Friends
+                WHERE friendMayhemId = ?1 AND status = 'accepted')
+             ORDER BY UserName COLLATE NOCASE, MayhemId",
+        )?;
+        let rows = stmt.query_map(params![owner_mayhem_id], |row| {
+            Ok(TownFriend {
+                mayhem_id: row.get(0)?,
+                user_name: row.get(1)?,
+                land_save_path: row.get(2)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+    }
+
+    /// Accepted přátelství v libovolném směru (town viewer;
+    /// herní návštěva města používá směr owner → friend,
+    /// přijetí pozvánky ale zakládá oba řádky).
+    pub fn is_accepted_friend_either_way(&self, a: &str, b: &str) -> Result<bool, DbError> {
+        let found: Option<i64> = self
+            .lock()
+            .query_row(
+                "SELECT 1 FROM Friends WHERE status = 'accepted' AND \
+                 ((ownerMayhemId = ?1 AND friendMayhemId = ?2) \
+                  OR (ownerMayhemId = ?2 AND friendMayhemId = ?1)) LIMIT 1",
+                params![a, b],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
     pub fn is_accepted_friend(&self, owner: &str, friend: &str) -> Result<bool, DbError> {
         let found: Option<i64> = self
             .lock()
@@ -2042,6 +2084,14 @@ pub struct FriendEntry {
     pub user_name: Option<String>,
     /// Unix sekundy (Friends.createdAt).
     pub created_at: i64,
+}
+
+/// Přijatý přítel pro town viewer (bez e-mailu a tokenů).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TownFriend {
+    pub mayhem_id: Option<String>,
+    pub user_name: Option<String>,
+    pub land_save_path: Option<String>,
 }
 
 /// Schéma totožné s `setup.js` originálu (včetně názvů indexů).

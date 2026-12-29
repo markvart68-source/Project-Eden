@@ -21,7 +21,7 @@
 use askama::Template;
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Multipart, State};
+use axum::extract::{Multipart, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
@@ -32,7 +32,7 @@ use super::common::{blocking, now_secs};
 use super::dashboard::{cookie_secure_suffix, cookie_value};
 use super::dashboard_api::{
     apply_currency_update, currency_balances, export_town_file, read_town_upload, town_layout_json,
-    write_town_file,
+    town_viewer_summary, write_town_file,
 };
 use super::dashboard_ui::Ui;
 use crate::app::AppState;
@@ -748,17 +748,120 @@ async fn currencies_update(
     .await
 }
 
-/// GET /userdash/api/town-layout – rozložení vlastního města
-/// pro town viewer. Hráč se bere jen z cookie session,
-/// případné mayhemId v dotazu se ignoruje.
-async fn town_layout(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    blocking(move || match user_from_cookie(&state, &headers) {
-        Some(user) => axum::Json(town_layout_json(&state, &user)).into_response(),
-        None => (
-            StatusCode::UNAUTHORIZED,
-            axum::Json(json!({"success": false, "error": "Not logged in"})),
-        )
-            .into_response(),
+fn not_logged_in() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        axum::Json(json!({"success": false, "error": "Not logged in"})),
+    )
+        .into_response()
+}
+
+/// GET /userdash/api/town-viewer/towns – města pro výběr
+/// v town vieweru: vlastní + přijatí přátelé (accepted
+/// v obou směrech), jméno, úroveň a stav města. Pending
+/// pozvánky se neukazují, e-maily se neposílají.
+async fn town_viewer_towns(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    blocking(move || {
+        let Some(me) = user_from_cookie(&state, &headers) else {
+            return not_logged_in();
+        };
+        let my_mayhem = me.mayhem_id.clone().unwrap_or_default();
+        let mut towns = vec![town_viewer_summary(
+            &state,
+            &my_mayhem,
+            me.user_name.as_deref(),
+            me.land_save_path.as_deref(),
+            true,
+        )];
+        match state.db.accepted_town_friends(&my_mayhem) {
+            Ok(friends) => {
+                for friend in friends {
+                    let Some(mayhem_id) = friend.mayhem_id.as_deref() else {
+                        continue;
+                    };
+                    towns.push(town_viewer_summary(
+                        &state,
+                        mayhem_id,
+                        friend.user_name.as_deref(),
+                        friend.land_save_path.as_deref(),
+                        false,
+                    ));
+                }
+            }
+            Err(err) => {
+                tracing::error!(%err, "seznam měst přátel pro town viewer selhal");
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    axum::Json(json!({"success": false, "error": "Internal error"})),
+                )
+                    .into_response();
+            }
+        }
+        axum::Json(json!({"success": true, "towns": towns})).into_response()
+    })
+    .await
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct TownLayoutQuery {
+    #[serde(rename = "mayhemId")]
+    mayhem_id: Option<String>,
+}
+
+/// GET /userdash/api/town-layout[?mayhemId=…] – rozložení
+/// města pro town viewer. Hráč se bere jen z cookie
+/// session; bez mayhemId (nebo s vlastním) vlastní město,
+/// s cizím jen město přijatého přítele (accepted v obou
+/// směrech), jinak 403. Prohlížení nezapisuje herní
+/// návštěvu (FriendVisits) ani audit – jen čtení.
+async fn town_layout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<TownLayoutQuery>,
+) -> Response {
+    blocking(move || {
+        let Some(me) = user_from_cookie(&state, &headers) else {
+            return not_logged_in();
+        };
+        let my_mayhem = me.mayhem_id.clone().unwrap_or_default();
+        let target_id = query
+            .mayhem_id
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| my_mayhem.clone());
+        if target_id == my_mayhem {
+            let mut value = town_layout_json(&state, &me);
+            value["isSelf"] = json!(true);
+            return axum::Json(value).into_response();
+        }
+        let allowed = state
+            .db
+            .is_accepted_friend_either_way(&my_mayhem, &target_id)
+            .unwrap_or_else(|err| {
+                tracing::error!(%err, "kontrola přátelství pro town viewer selhala");
+                false
+            });
+        if !allowed {
+            return (
+                StatusCode::FORBIDDEN,
+                axum::Json(json!({
+                    "success": false,
+                    "error": "Only your own town and accepted friends' towns can be viewed"
+                })),
+            )
+                .into_response();
+        }
+        match state.db.user_by_mayhem_id(&target_id) {
+            Ok(Some(friend)) => {
+                let mut value = town_layout_json(&state, &friend);
+                value["isSelf"] = json!(false);
+                axum::Json(value).into_response()
+            }
+            _ => (
+                StatusCode::NOT_FOUND,
+                axum::Json(json!({"success": false, "error": "No such player"})),
+            )
+                .into_response(),
+        }
     })
     .await
 }
@@ -772,6 +875,7 @@ pub fn router() -> Router<AppState> {
         .route("/getAccountInfo", get(get_account_info))
         .route("/currencies", get(currencies))
         .route("/town-layout", get(town_layout))
+        .route("/town-viewer/towns", get(town_viewer_towns))
         .route("/currencies/update", post(currencies_update))
         .route("/leaderboard", get(leaderboard))
         .route("/changeUsername", post(change_username))

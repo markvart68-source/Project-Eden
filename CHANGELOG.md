@@ -5,7 +5,13 @@
 ### Added
 
 - Town viewer in both dashboards (admin *Town viewer* page
-  with player picker, user dashboard *My town*): own
+  with player picker, user dashboard *Town viewer* with a
+  picker for the player's own town and accepted friends'
+  towns – accepted in either direction, pending invitations
+  expose nothing, server-side permission check per request,
+  403 for strangers, 401 logged out, no e-mails in the town
+  list, and viewing records no in-game `FriendVisits` visit
+  or audit entry): own
   isometric canvas renderer with pan/zoom/pinch, building
   search and click detail, label/road/decoration/snow
   toggles and view reset. Sprites come from the operator's

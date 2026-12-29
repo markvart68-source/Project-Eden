@@ -3018,6 +3018,7 @@ async fn town_viewer_layout_sprite_and_permissions() {
         "/dashboard/api/savefiles/town-layout?mayhemId=111",
         "/userdash/api/savefiles/town-layout?mayhemId=111",
         "/userdash/api/town-layout",
+        "/userdash/api/town-viewer/towns",
         "/dashboard/api/town-viewer/sprite?path=buildings/x/Neutral/Neutral.webp",
         "/userdash/api/town-viewer/sprite?path=buildings/x/Neutral/Neutral.webp",
     ] {
@@ -3133,8 +3134,19 @@ async fn town_viewer_layout_sprite_and_permissions() {
         assert_eq!(response.status, StatusCode::BAD_REQUEST, "{bad}");
     }
 
-    // Hráč vidí jen vlastní město; podvržené mayhemId se ignoruje.
+    // Hráč vidí vlastní město; cizí bez přátelství ne.
     let user_auth = [("cookie", "userToken=token-a")];
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/town-layout",
+        &user_auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["mayhemId"], "111");
+    assert_eq!(response.json()["isSelf"], true);
     let response = call(
         &fx.app,
         "GET",
@@ -3143,8 +3155,7 @@ async fn town_viewer_layout_sprite_and_permissions() {
         Body::empty(),
     )
     .await;
-    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
-    assert_eq!(response.json()["mayhemId"], "111");
+    assert_eq!(response.status, StatusCode::FORBIDDEN);
     // Admin endpoint hráči nepovolí cizí město.
     let response = call(
         &fx.app,
@@ -3180,6 +3191,132 @@ async fn town_viewer_layout_sprite_and_permissions() {
     let response = call(&fx.app, "GET", "/userdash", &user_auth, Body::empty()).await;
     assert_eq!(response.status, StatusCode::OK);
     assert!(response.text().contains("tv-canvas"));
+}
+
+#[tokio::test]
+async fn town_viewer_friend_towns_permissions() {
+    use prost::Message;
+    let fx = fixture();
+    // Města přátel/cizích: Marge (222) úroveň 20, Bart (333)
+    // pending, Lisa (444) accepted jen v opačném směru.
+    for (id, level) in [("222", 20), ("333", 5), ("444", 30)] {
+        let land = crate::proto::data::LandMessage {
+            id: Some(id.to_owned()),
+            user_data: Some(crate::proto::data::land_message::UserData {
+                level: Some(level),
+                ..Default::default()
+            }),
+            building_data: vec![crate::proto::data::land_message::BuildingData {
+                header: Some(crate::proto::data::land_message::EntityHeader { id: Some(1) }),
+                building: Some(1),
+                position_x: Some(1.0),
+                position_y: Some(2.0),
+                build_state: Some(5),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let dir = fx.state.config.data_directory.join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{id}.land"));
+        std::fs::write(&path, land.encode_to_vec()).unwrap();
+        fx.state.town_cache.invalidate(id);
+        if id == "444" {
+            let mut lisa = user("444", 1004, "Lisa", "lisa@example.test", "token-d");
+            lisa.land_save_path = Some(path.to_string_lossy().into_owned());
+            fx.state.db.insert_user(&lisa).unwrap();
+        } else {
+            fx.state
+                .db
+                .update_land_save_path(id, &path.to_string_lossy())
+                .unwrap();
+        }
+    }
+    fx.state
+        .db
+        .insert_friend("111", "222", "accepted", 1)
+        .unwrap();
+    fx.state
+        .db
+        .insert_friend("444", "111", "accepted", 2)
+        .unwrap();
+    fx.state
+        .db
+        .insert_friend("111", "333", "pending", 3)
+        .unwrap();
+
+    let user_auth = [("cookie", "userToken=token-a")];
+    // Seznam: vlastní + accepted v obou směrech, pending ne,
+    // žádné e-maily.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/town-viewer/towns",
+        &user_auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert!(
+        !response.text().contains("@example.test"),
+        "{}",
+        response.text()
+    );
+    let towns = response.json()["towns"].as_array().unwrap().clone();
+    let ids: Vec<&str> = towns
+        .iter()
+        .filter_map(|t| t["mayhemId"].as_str())
+        .collect();
+    assert_eq!(ids, vec!["111", "444", "222"], "{towns:?}");
+    assert_eq!(towns[0]["isSelf"], true);
+    let marge = towns.iter().find(|t| t["mayhemId"] == "222").unwrap();
+    assert_eq!(marge["username"], "Marge");
+    assert_eq!(marge["level"], 20);
+    assert_eq!(marge["townStatus"], "exists");
+
+    // Město přijatého přítele i v opačném směru jde prohlédnout.
+    for id in ["222", "444"] {
+        let response = call(
+            &fx.app,
+            "GET",
+            &format!("/userdash/api/town-layout?mayhemId={id}"),
+            &user_auth,
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::OK, "{id}: {}", response.text());
+        assert_eq!(response.json()["mayhemId"], id);
+        assert_eq!(response.json()["isSelf"], false);
+    }
+    // Pending i neexistující cizí město: 403.
+    for id in ["333", "999"] {
+        let response = call(
+            &fx.app,
+            "GET",
+            &format!("/userdash/api/town-layout?mayhemId={id}"),
+            &user_auth,
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::FORBIDDEN, "{id}");
+    }
+    // Bez přihlášení 401.
+    for uri in [
+        "/userdash/api/town-viewer/towns",
+        "/userdash/api/town-layout?mayhemId=222",
+    ] {
+        let response = call(&fx.app, "GET", uri, &[], Body::empty()).await;
+        assert_eq!(response.status, StatusCode::UNAUTHORIZED, "{uri}");
+    }
+    // Prohlížení nezapisuje herní návštěvu.
+    assert!(
+        fx.state.db.friend_visitors("222", 10).unwrap().is_empty(),
+        "town viewer nesmí zapisovat FriendVisits"
+    );
+    // UI výběr města se renderuje.
+    let response = call(&fx.app, "GET", "/userdash", &user_auth, Body::empty()).await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert!(response.text().contains("tv-town-select"));
 }
 
 #[tokio::test]
