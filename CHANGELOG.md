@@ -4,6 +4,17 @@
 
 ### Fixed
 
+- APK patcher startup crash fixes found on a real device: the
+  `armeabi-v7a/libscorpio.so` length-instruction offsets were
+  `0x10000` too high (public rules), so the patch overwrote
+  register-move instructions instead of the length immediates;
+  the patcher now verifies the original length instructions at
+  every offset and refuses to patch foreign code. Game, director
+  and DLC addresses in the binary `AndroidManifest.xml` string
+  pool and in dex string data are now rewritten in exact form
+  without slash padding (`http://host//////`), using their length
+  prefixes and zeroed slack, so client URL parsing sees the same
+  address shape as the original.
 - Dashboard English translation completed and dark mode audited:
   80 previously hardcoded Czech/English UI messages (bulk actions,
   events, updates, users, security, login/setup/invite, players,

@@ -59,14 +59,16 @@ patch, opravené dex hlavičky a odstraněné podpisové soubory.
   director API (`https://syn-dir.sn.eamobile.com`) a DLC serveru se
   přepíšou na zadané adresy.
 - V textových souborech (JSON, XML, properties a podobné) se adresa
-  nahradí přímo. V binárních souborech (dex, binární XML, ostatní)
-  musí mít nová adresa stejnou délku jako původní, jinak by se
-  rozbily offsety uvnitř souboru; kratší adresa se doplní lomítky na
-  konci cesty. Delší adresa než původní se v binárních souborech
-  odmítne s vysvětlením — použij kratší hostitele nebo IP adresu.
-  Adresy v binárním `AndroidManifest.xml` jsou v UTF-16LE; patcher je
-  přepisuje se stejným počtem znaků (kratší adresa doplněná lomítky),
-  aby se nerozbil string pool manifestu.
+  nahradí přímo. Adresy ve string poolu binárního
+  `AndroidManifest.xml` (UTF-16LE) a ve string datech dex souborů
+  se přepisují na přesný tvar nové adresy bez paddingu: řetězce tam
+  mají vlastní délkové prefixy, takže kratší adresa se zapíše na
+  stejné místo a zbytek se vynuluje, offsety se nemění. V ostatních
+  binárních souborech musí mít nová adresa stejnou délku jako
+  původní, jinak by se rozbily offsety uvnitř souboru; kratší
+  adresa se doplní lomítky na konci cesty. Delší adresa než původní
+  se v binárních souborech odmítne s vysvětlením — použij kratší
+  hostitele nebo IP adresu.
 - Po úpravě `.dex` se přepočítá SHA-1 podpis a Adler-32 kontrolní
   součet v hlavičce.
 - Nativní knihovny `libscorpio.so` a `libscorpio-neon.so` se patchují
@@ -74,7 +76,11 @@ patch, opravené dex hlavičky a odstraněné podpisové soubory.
   armeabi-v7a, běžná i neon): přepíše se DLC URL na známém offsetu a
   instrukce nastavující délku řetězce. Nová DLC URL smí mít nejvýš
   89 bajtů. Původní nativní DLC adresa může být přes HTTP i HTTPS;
-  obě varianty patcher pozná a přepíše.
+  obě varianty patcher pozná a přepíše. Před patchem ověří, že na
+  offsetech opravdu jsou původní délkové instrukce; jinak patch
+  odmítne, aby nepoškodil cizí kód (u `armeabi-v7a/libscorpio.so`
+  jsou správné offsety o `0x10000` níž, než uvádějí veřejná
+  pravidla).
 - Neznámý otisk knihovny patcher odmítne, nikdy nepatchuje naslepo.
   S `--allow-unknown-native` pokračuje, ale DLC adresa v nativním kódu
   zůstane původní a klient DLC z tvého serveru stahovat nebude.

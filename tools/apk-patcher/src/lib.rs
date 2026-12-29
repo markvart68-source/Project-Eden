@@ -206,11 +206,16 @@ const NATIVE_RULES: &[NativeRule] = &[
         name: "lib/armeabi-v7a/libscorpio.so",
         arch: Arch::Arm32,
         url_offset: 0x002f_0c08,
+        // Pozor: veřejná pravidla mají tyhle offsety o 0x10000 výš;
+        // na reálném APK 4.69.5 tam nejsou délkové instrukce, ale
+        // přesuny registrů, a jejich přepsání knihovnu poškodí.
+        // Správné instrukce (mov/add s hodnotami 90/90/89/89) jsou
+        // o 0x10000 níž, stejně jako URL oproti veřejným pravidlům.
         patches: &[
-            (0x011c_1398, Instr::Arm32MovR0Buffer),
-            (0x011c_13c8, Instr::Arm32AddR0Buffer),
-            (0x011c_13e4, Instr::Arm32MovR2String),
-            (0x011c_13f4, Instr::Arm32AddR0String),
+            (0x011b_1398, Instr::Arm32MovR0Buffer),
+            (0x011b_13c8, Instr::Arm32AddR0Buffer),
+            (0x011b_13e4, Instr::Arm32MovR2String),
+            (0x011b_13f4, Instr::Arm32AddR0String),
         ],
     },
     NativeRule {
@@ -284,13 +289,39 @@ fn patch_native_library(data: &mut [u8], rule: &NativeRule, dlc_url: &str) -> Re
     // Na offsetu musí být původní DLC URL, jinak otisk sedí, ale soubor
     // není to, co čekáme – radši skončit než poškodit data.
     let at_offset = &data[rule.url_offset..];
-    let known =
-        at_offset.starts_with(DLC_URL.as_bytes()) || at_offset.starts_with(DLC_HTTP_URL.as_bytes());
-    if !known {
+    let original_len = if at_offset.starts_with(DLC_URL.as_bytes()) {
+        DLC_URL.len()
+    } else if at_offset.starts_with(DLC_HTTP_URL.as_bytes()) {
+        DLC_HTTP_URL.len()
+    } else {
         return Err(format!(
             "na offsetu DLC URL v {} není původní adresa, patch odmítnut",
             rule.name
         ));
+    };
+    // Na offsetech instrukcí musí být původní délkové instrukce pro
+    // původní URL. Kdyby tam bylo něco jiného (špatný offset
+    // v pravidlech), přepsání by poškodilo cizí kód a klient by
+    // padal při startu – radši patch odmítnout.
+    for (offset, instr) in rule.patches {
+        if offset + 4 > data.len() {
+            return Err(format!("{} je kratší, než pravidla čekají", rule.name));
+        }
+        // U arm64-neon je původní třetí instrukce add x9, x0, #89,
+        // patch ji podle pravidel mění na add x0, x0, #délka.
+        let expected = if *instr == Instr::Arm64AddX0String {
+            0x9100_0000 | ((original_len as u32) << 10) | 9
+        } else {
+            encode_instr(*instr, (original_len + 1) as u32, original_len as u32)?
+        };
+        let actual = u32::from_le_bytes(data[*offset..*offset + 4].try_into().unwrap());
+        if actual != expected {
+            return Err(format!(
+                "na offsetu {offset:#x} v {} není očekávaná délková instrukce \
+                 ({actual:#010x} místo {expected:#010x}), patch odmítnut",
+                rule.name
+            ));
+        }
     }
     data[rule.url_offset..rule.url_offset + dlc_url.len()].copy_from_slice(dlc_url.as_bytes());
     data[rule.url_offset + dlc_url.len()] = 0;
@@ -398,6 +429,188 @@ fn same_length_replacement_utf16(original: &str, new_url: &str) -> Result<Vec<u8
         padded.push('/');
     }
     Ok(utf16le(&padded))
+}
+
+fn read_u16(data: &[u8], offset: usize) -> Option<u16> {
+    data.get(offset..offset + 2)
+        .map(|bytes| u16::from_le_bytes(bytes.try_into().unwrap()))
+}
+
+fn read_u32(data: &[u8], offset: usize) -> Option<u32> {
+    data.get(offset..offset + 4)
+        .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
+}
+
+/// Přepíše známé adresy v string poolu binárního Android XML na
+/// přesný tvar nové adresy, bez paddingu lomítky. Řetězce v poolu
+/// mají vlastní délkový prefix a offsety se nemění: kratší adresa
+/// se zapíše na stejné místo, ukončí nulou a zbytek původního
+/// řetězce se vynuluje. Padding lomítky (`http://host//////`)
+/// klientova parsování adres nemusí přežít, přesný tvar ano.
+/// Vrací None, když soubor není binární XML s UTF-16 string
+/// poolem; volající pak použije obecnou náhradu.
+fn patch_binary_xml_strings(
+    data: &mut [u8],
+    replacements: &[(&str, &str)],
+) -> Option<Result<usize, String>> {
+    if !data.starts_with(&[0x03, 0x00, 0x08, 0x00]) {
+        return None;
+    }
+    let mut chunk = 8usize;
+    while chunk + 8 <= data.len() {
+        let chunk_type = read_u16(data, chunk)?;
+        let header_size = read_u16(data, chunk + 2)? as usize;
+        let chunk_size = read_u32(data, chunk + 4)? as usize;
+        if chunk_size < 8 || chunk + chunk_size > data.len() {
+            return None;
+        }
+        if chunk_type == 0x0001 {
+            // ResStringPool_header: stringCount, styleCount, flags,
+            // stringsStart, stylesStart za hlavičkou chun-ku.
+            if header_size < 28 {
+                return None;
+            }
+            let string_count = read_u32(data, chunk + 8)? as usize;
+            let flags = read_u32(data, chunk + 16)?;
+            let strings_start = read_u32(data, chunk + 20)? as usize;
+            if flags & 0x100 != 0 {
+                // UTF-8 string pool necháváme obecné náhradě.
+                return None;
+            }
+            let mut changed = 0usize;
+            for index in 0..string_count {
+                let relative = read_u32(data, chunk + header_size + index * 4)? as usize;
+                let start = chunk + strings_start + relative;
+                let first = read_u16(data, start)?;
+                let (length, prefix) = if first & 0x8000 != 0 {
+                    let second = read_u16(data, start + 2)?;
+                    ((((first & 0x7fff) as usize) << 16) | second as usize, 4)
+                } else {
+                    (first as usize, 2)
+                };
+                let text_start = start + prefix;
+                let text_end = text_start + length * 2;
+                if text_end + 2 > chunk + chunk_size {
+                    return None;
+                }
+                let units: Vec<u16> = data[text_start..text_end]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|bytes| u16::from_le_bytes(*bytes))
+                    .collect();
+                let Ok(text) = String::from_utf16(&units) else {
+                    continue;
+                };
+                let Some((_, new_url)) = replacements
+                    .iter()
+                    .find(|(original, _)| *original == text.as_str())
+                else {
+                    continue;
+                };
+                if new_url.chars().count() > length {
+                    return Some(Err(format!(
+                        "nová adresa {new_url} je delší než původní {text}; \
+                         v binárním AndroidManifest.xml ji nelze bezpečně \
+                         přepsat, použij kratší adresu"
+                    )));
+                }
+                let encoded = utf16le(new_url);
+                data[start..start + 2]
+                    .copy_from_slice(&(new_url.chars().count() as u16).to_le_bytes());
+                if prefix == 4 {
+                    data[start + 2..start + 4].copy_from_slice(&[0, 0]);
+                }
+                data[text_start..text_start + encoded.len()].copy_from_slice(&encoded);
+                for byte in &mut data[text_start + encoded.len()..text_end + 2] {
+                    *byte = 0;
+                }
+                changed += 1;
+            }
+            return Some(Ok(changed));
+        }
+        chunk += chunk_size;
+    }
+    None
+}
+
+/// Přepíše známé adresy v string datech dex souboru na přesný
+/// tvar nové adresy, bez paddingu lomítky. Každý řetězec má
+/// uleb128 délkový prefix a vlastní offset v string_ids, takže
+/// kratší adresa se zapíše na stejné místo a zbytek se vynuluje;
+/// offsety ostatních řetězců se nemění. Vrací None, když soubor
+/// není platný dex; volající pak použije obecnou náhradu.
+fn patch_dex_strings(
+    data: &mut [u8],
+    replacements: &[(&str, &str)],
+) -> Option<Result<usize, String>> {
+    if data.len() < 112 || !data.starts_with(b"dex\n") {
+        return None;
+    }
+    let string_ids_size = read_u32(data, 56)? as usize;
+    let string_ids_off = read_u32(data, 60)? as usize;
+    if string_ids_off + string_ids_size * 4 > data.len() {
+        return None;
+    }
+    let mut changed = 0usize;
+    for index in 0..string_ids_size {
+        let offset = read_u32(data, string_ids_off + index * 4)? as usize;
+        // uleb128 délka v UTF-16 jednotkách, pak MUTF-8 bajty a nula.
+        let mut pos = offset;
+        let mut utf16_len = 0usize;
+        let mut shift = 0;
+        loop {
+            let byte = *data.get(pos)?;
+            pos += 1;
+            utf16_len |= ((byte & 0x7f) as usize) << shift;
+            if byte & 0x80 == 0 {
+                break;
+            }
+            shift += 7;
+            if shift > 28 {
+                return None;
+            }
+        }
+        let text_start = pos;
+        let end = data[text_start..].iter().position(|byte| *byte == 0)?;
+        let text_end = text_start + end;
+        let Ok(text) = std::str::from_utf8(&data[text_start..text_end]) else {
+            continue;
+        };
+        let Some((_, new_url)) = replacements.iter().find(|(original, _)| *original == text) else {
+            continue;
+        };
+        if new_url.len() > end || new_url.chars().count() > utf16_len {
+            return Some(Err(format!(
+                "nová adresa {new_url} je delší než původní {text}; \
+                 v dex souboru ji nelze bezpečně přepsat, použij kratší adresu"
+            )));
+        }
+        // Délkový prefix: jedna bajtová uleb128 stačí pro adresy
+        // do 127 znaků; delší původní řetězce mají prefix delší
+        // a nový kratší prefix nechá zbytek jako nulový slack.
+        let mut prefix = Vec::new();
+        let mut value = new_url.chars().count();
+        loop {
+            let mut byte = (value & 0x7f) as u8;
+            value >>= 7;
+            if value > 0 {
+                byte |= 0x80;
+            }
+            prefix.push(byte);
+            if value == 0 {
+                break;
+            }
+        }
+        data[offset..offset + prefix.len()].copy_from_slice(&prefix);
+        let new_start = offset + prefix.len();
+        data[new_start..new_start + new_url.len()].copy_from_slice(new_url.as_bytes());
+        for byte in &mut data[new_start + new_url.len()..=text_end] {
+            *byte = 0;
+        }
+        changed += 1;
+    }
+    Some(Ok(changed))
 }
 
 fn replace_all(data: &mut Vec<u8>, from: &[u8], to: &[u8]) -> usize {
@@ -615,7 +828,23 @@ fn patch_entries(request: &PatchRequest, entries: &mut [Entry]) -> Result<Report
 
         let text = is_text_entry(&entry.name, &entry.data);
         let mut changed = 0usize;
+        // Manifest a dex mají řetězce s délkovými prefixy: adresy
+        // přepíšeme na přesný tvar bez paddingu lomítky.
+        let exact = if entry.name == "AndroidManifest.xml" {
+            patch_binary_xml_strings(&mut entry.data, &replacements)
+        } else if entry.name.ends_with(".dex") {
+            patch_dex_strings(&mut entry.data, &replacements)
+        } else {
+            None
+        };
+        if let Some(result) = exact {
+            changed = result.map_err(|err| format!("{}: {err}", entry.name))?;
+        }
+        let exact_handled = changed > 0;
         for (original, new_url) in &replacements {
+            if exact_handled {
+                break;
+            }
             if count_occurrences(&entry.data, original.as_bytes()) > 0 {
                 let replacement: Vec<u8> = if text {
                     new_url.as_bytes().to_vec()
@@ -966,13 +1195,27 @@ mod tests {
         assert!(report.native_patched.is_empty());
     }
 
+    fn plant_native(data: &mut [u8], rule: &NativeRule, original_url: &str) {
+        data[rule.url_offset..rule.url_offset + original_url.len()]
+            .copy_from_slice(original_url.as_bytes());
+        for (offset, instr) in rule.patches {
+            let word = encode_instr(
+                *instr,
+                (original_url.len() + 1) as u32,
+                original_url.len() as u32,
+            )
+            .unwrap();
+            data[*offset..*offset + 4].copy_from_slice(&word.to_le_bytes());
+        }
+    }
+
     #[test]
     fn native_rule_patches_url_and_lengths() {
         // Syntetická knihovna ve tvaru pravidla arm64: původní URL na
         // offsetu, délkové instrukce na svých offsetech.
         let rule = NATIVE_RULES[0];
         let mut data = vec![0u8; 0x012c_e000];
-        data[rule.url_offset..rule.url_offset + DLC_URL.len()].copy_from_slice(DLC_URL.as_bytes());
+        plant_native(&mut data, &rule, DLC_URL);
         patch_native_library(&mut data, &rule, "http://192.168.1.42:4242/dlc/").unwrap();
         let url = &data[rule.url_offset..rule.url_offset + 29];
         assert_eq!(url, b"http://192.168.1.42:4242/dlc/");
@@ -994,9 +1237,11 @@ mod tests {
             .find(|rule| rule.name == "lib/armeabi-v7a/libscorpio.so")
             .unwrap();
         assert_eq!(rule.url_offset, 0x002f_0c08);
+        // Délkové instrukce jsou o 0x10000 níž, než uvádějí veřejná
+        // pravidla; na jejich offsetech jsou přesuny registrů.
+        assert_eq!(rule.patches[0].0, 0x011b_1398);
         let mut data = vec![0u8; 0x011c_2000];
-        data[rule.url_offset..rule.url_offset + DLC_HTTP_URL.len()]
-            .copy_from_slice(DLC_HTTP_URL.as_bytes());
+        plant_native(&mut data, rule, DLC_HTTP_URL);
         patch_native_library(&mut data, rule, "http://192.168.1.42:4242/dlc/").unwrap();
         assert_eq!(
             &data[rule.url_offset..rule.url_offset + 29],
@@ -1027,6 +1272,87 @@ mod tests {
     }
 
     #[test]
+    fn binary_xml_strings_are_exact_without_slash_padding() {
+        // Minimální binární XML: hlavička souboru + UTF-16 string
+        // pool se dvěma adresami.
+        let strings = [DLC_URL, GAME_SERVER_URL];
+        let header_size = 28usize;
+        let offsets_at = 8 + header_size;
+        let strings_start = header_size + strings.len() * 4;
+        let mut pool = Vec::new();
+        pool.extend_from_slice(&1u16.to_le_bytes());
+        pool.extend_from_slice(&(header_size as u16).to_le_bytes());
+        pool.extend_from_slice(&0u32.to_le_bytes()); // velikost doplníme
+        pool.extend_from_slice(&(strings.len() as u32).to_le_bytes());
+        pool.extend_from_slice(&0u32.to_le_bytes()); // styleCount
+        pool.extend_from_slice(&0u32.to_le_bytes()); // flags UTF-16
+        pool.extend_from_slice(&(strings_start as u32).to_le_bytes());
+        pool.extend_from_slice(&0u32.to_le_bytes()); // stylesStart
+        let mut body = Vec::new();
+        for text in strings {
+            pool.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            body.extend_from_slice(&(text.chars().count() as u16).to_le_bytes());
+            body.extend_from_slice(&utf16le(text));
+            body.extend_from_slice(&[0, 0]);
+        }
+        pool.extend_from_slice(&body);
+        let pool_size = pool.len() as u32;
+        pool[4..8].copy_from_slice(&pool_size.to_le_bytes());
+        let mut data = Vec::new();
+        data.extend_from_slice(&[0x03, 0x00, 0x08, 0x00]);
+        data.extend_from_slice(&((8 + pool.len()) as u32).to_le_bytes());
+        data.extend_from_slice(&pool);
+        let _ = offsets_at;
+
+        let mut entries = vec![entry("AndroidManifest.xml", data)];
+        let report = patch_entries(&options(), &mut entries).unwrap();
+        assert_eq!(report.replacements, 2);
+        let patched = &entries[0].data;
+        // Přesné adresy s délkou v prefixu, žádné lomítkové paddingy.
+        assert_eq!(
+            count_occurrences(patched, &utf16le("http://192.168.1.42:4242/dlc/")),
+            1
+        );
+        assert_eq!(
+            count_occurrences(patched, &utf16le("http://192.168.1.42:4242////")),
+            0
+        );
+        let dlc_at = patched
+            .windows(2)
+            .position(|w| w == [29, 0])
+            .expect("délkový prefix nové DLC adresy");
+        assert!(patched[dlc_at + 2..].starts_with(&utf16le("http://192.168.1.42:4242/dlc/")));
+    }
+
+    #[test]
+    fn dex_strings_are_exact_without_slash_padding() {
+        // Minimální dex: hlavička, jeden string_id a string data
+        // s director adresou.
+        let mut data = vec![0u8; 200];
+        data[..4].copy_from_slice(b"dex\n");
+        data[4..8].copy_from_slice(b"035\0");
+        data[56..60].copy_from_slice(&1u32.to_le_bytes());
+        data[60..64].copy_from_slice(&112u32.to_le_bytes());
+        let string_at = 120usize;
+        data[112..116].copy_from_slice(&(string_at as u32).to_le_bytes());
+        data[string_at] = DIRECTOR_URL.len() as u8;
+        data[string_at + 1..string_at + 1 + DIRECTOR_URL.len()]
+            .copy_from_slice(DIRECTOR_URL.as_bytes());
+        let mut entries = vec![entry("classes.dex", data)];
+        let report = patch_entries(&options(), &mut entries).unwrap();
+        assert_eq!(report.replacements, 1);
+        assert_eq!(report.dex_fixed, 1);
+        let dex = &entries[0].data;
+        assert_eq!(dex[string_at], 24);
+        assert_eq!(
+            &dex[string_at + 1..string_at + 25],
+            b"http://192.168.1.42:4242"
+        );
+        assert_eq!(dex[string_at + 25], 0);
+        assert_eq!(count_occurrences(dex, b"192.168.1.42:4242/"), 0);
+    }
+
+    #[test]
     fn utf16_manifest_rejects_too_long_url() {
         let mut opts = options();
         opts.server = "http://a-very-long-hostname.example.com:4242".to_owned();
@@ -1040,11 +1366,17 @@ mod tests {
     fn native_rule_rejects_long_url_and_wrong_content() {
         let rule = NATIVE_RULES[0];
         let mut data = vec![0u8; 0x012c_e000];
-        data[rule.url_offset..rule.url_offset + DLC_URL.len()].copy_from_slice(DLC_URL.as_bytes());
+        plant_native(&mut data, &rule, DLC_URL);
         let long = format!("http://{}/dlc/", "a".repeat(100));
         assert!(patch_native_library(&mut data.clone(), &rule, &long).is_err());
         let mut wrong = vec![0u8; 0x012c_e000];
         assert!(patch_native_library(&mut wrong, &rule, "http://h/dlc/").is_err());
+        // Správná URL, ale cizí instrukce na délkových offsetech:
+        // patch se musí odmítnout, ne poškodit kód.
+        let mut wrong_instr = vec![0u8; 0x012c_e000];
+        wrong_instr[rule.url_offset..rule.url_offset + DLC_URL.len()]
+            .copy_from_slice(DLC_URL.as_bytes());
+        assert!(patch_native_library(&mut wrong_instr, &rule, "http://h/dlc/").is_err());
     }
 
     #[test]
