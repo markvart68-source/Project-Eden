@@ -57,6 +57,55 @@ pub struct TownSpendable {
     pub next_time: Option<i64>,
 }
 
+/// Pojmenovaný typ s počtem výskytů ve městě (budovy, postavy).
+/// Název je ze slovníku `game_names`, pokud je id známé.
+#[derive(Debug, Clone, Serialize)]
+pub struct TownNamedCount {
+    pub id: u32,
+    pub name: Option<&'static str>,
+    pub internal_name: Option<&'static str>,
+    pub count: usize,
+}
+
+/// Odkaz na entitu města (postava/budova u jobu) s názvem typu.
+#[derive(Debug, Clone, Serialize)]
+pub struct TownEntityRef {
+    /// Instance ID entity ve městě.
+    pub instance_id: u32,
+    /// ID typu entity, pokud je ve městě známé.
+    pub type_id: Option<u32>,
+    pub name: Option<&'static str>,
+    pub internal_name: Option<&'static str>,
+}
+
+/// Jeden aktivní job města s názvem a odkazovanou postavou/budovou.
+#[derive(Debug, Clone, Serialize)]
+pub struct TownJob {
+    pub job_id: Option<u32>,
+    pub name: Option<&'static str>,
+    pub internal_name: Option<&'static str>,
+    pub state: Option<i32>,
+    pub character: Option<TownEntityRef>,
+    pub building: Option<TownEntityRef>,
+}
+
+/// Jeden quest města s názvem a stavem.
+#[derive(Debug, Clone, Serialize)]
+pub struct TownQuest {
+    pub quest_id: Option<u32>,
+    pub name: Option<&'static str>,
+    pub internal_name: Option<&'static str>,
+    pub state: Option<i32>,
+    pub times_completed: Option<i32>,
+}
+
+/// Limity pojmenovaných přehledů, aby API/UI/CLI nevypisovaly
+/// tisíce řádků; zbytek je souhrnně v `other_*` polích.
+pub const TOP_BUILDINGS_LIMIT: usize = 20;
+pub const TOP_CHARACTERS_LIMIT: usize = 50;
+pub const ACTIVE_JOBS_LIMIT: usize = 50;
+pub const NAMED_QUESTS_LIMIT: usize = 50;
+
 /// Výsledek analýzy města.
 #[derive(Debug, Clone, Serialize)]
 pub struct TownAnalysis {
@@ -70,9 +119,31 @@ pub struct TownAnalysis {
     pub building_types: usize,
     pub building_states: BTreeMap<String, usize>,
     pub characters: usize,
+    pub character_types: usize,
     pub jobs: usize,
+    pub job_types: usize,
     pub quests: usize,
+    pub quest_types: usize,
     pub quest_states: BTreeMap<String, usize>,
+    /// Kolik typů z města má název ve slovníku `game_names`.
+    pub named_building_types: usize,
+    pub named_character_types: usize,
+    pub named_job_types: usize,
+    pub named_quest_types: usize,
+    /// Nejčastější typy budov (limit `TOP_BUILDINGS_LIMIT`).
+    pub top_buildings: Vec<TownNamedCount>,
+    pub other_building_types: usize,
+    pub other_buildings: usize,
+    /// Postavy podle typu (limit `TOP_CHARACTERS_LIMIT`).
+    pub top_characters: Vec<TownNamedCount>,
+    pub other_character_types: usize,
+    pub other_characters: usize,
+    /// Aktivní joby (limit `ACTIVE_JOBS_LIMIT`).
+    pub active_jobs: Vec<TownJob>,
+    pub other_jobs: usize,
+    /// Questy s názvy podle stavu (limit `NAMED_QUESTS_LIMIT`).
+    pub named_quests: Vec<TownQuest>,
+    pub other_quests: usize,
     pub inventory_items: usize,
     pub notifications: usize,
     pub memorabilia_items: usize,
@@ -103,9 +174,26 @@ impl TownAnalysis {
             building_types: 0,
             building_states: BTreeMap::new(),
             characters: 0,
+            character_types: 0,
             jobs: 0,
+            job_types: 0,
             quests: 0,
+            quest_types: 0,
             quest_states: BTreeMap::new(),
+            named_building_types: 0,
+            named_character_types: 0,
+            named_job_types: 0,
+            named_quest_types: 0,
+            top_buildings: Vec::new(),
+            other_building_types: 0,
+            other_buildings: 0,
+            top_characters: Vec::new(),
+            other_character_types: 0,
+            other_characters: 0,
+            active_jobs: Vec::new(),
+            other_jobs: 0,
+            named_quests: Vec::new(),
+            other_quests: 0,
             inventory_items: 0,
             notifications: 0,
             memorabilia_items: 0,
@@ -288,6 +376,56 @@ fn duplicates(ids: impl Iterator<Item = u32>) -> usize {
         }
     }
     dup
+}
+
+/// Pojmenovaný přehled typů: seřadí podle počtu sestupně
+/// (při shodě podle id), ořízne na limit a vrátí i souhrn zbytku
+/// (počet typů, počet výskytů) a počet pojmenovaných typů.
+fn named_counts(
+    ids: impl Iterator<Item = u32>,
+    lookup: fn(u32) -> Option<crate::game_names::GameName>,
+    limit: usize,
+) -> (Vec<TownNamedCount>, usize, usize, usize) {
+    let mut counts: BTreeMap<u32, usize> = BTreeMap::new();
+    for id in ids {
+        *counts.entry(id).or_default() += 1;
+    }
+    let named_types = counts.keys().filter(|id| lookup(**id).is_some()).count();
+    let mut rows: Vec<TownNamedCount> = counts
+        .into_iter()
+        .map(|(id, count)| {
+            let known = lookup(id);
+            TownNamedCount {
+                id,
+                name: known.map(|entry| entry.name),
+                internal_name: known.map(|entry| entry.internal_name),
+                count,
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| b.count.cmp(&a.count).then(a.id.cmp(&b.id)));
+    let other_types = rows.len().saturating_sub(limit);
+    let other_count: usize = rows.iter().skip(limit).map(|row| row.count).sum();
+    rows.truncate(limit);
+    (rows, other_types, other_count, named_types)
+}
+
+/// Odkaz na entitu podle instance ID; typ a název se dohledají
+/// v mapě instance ID -> typ, pokud entita ve městě existuje.
+fn entity_ref(
+    instance_id: Option<u32>,
+    types_by_instance: &BTreeMap<u32, u32>,
+    lookup: fn(u32) -> Option<crate::game_names::GameName>,
+) -> Option<TownEntityRef> {
+    let instance_id = instance_id?;
+    let type_id = types_by_instance.get(&instance_id).copied();
+    let known = type_id.and_then(lookup);
+    Some(TownEntityRef {
+        instance_id,
+        type_id,
+        name: known.map(|entry| entry.name),
+        internal_name: known.map(|entry| entry.internal_name),
+    })
 }
 
 /// Analyzuje raw bajty města. Nikdy nepanikaří ani nic
@@ -583,6 +721,98 @@ pub fn analyze_town(bytes: &[u8]) -> TownAnalysis {
         checks.push(check("terrain_mismatch", "warn", terrain_detail.join(", ")));
     }
 
+    // Pojmenované přehledy ze slovníků game_names (DLC data).
+    let (top_buildings, other_building_types, other_buildings, named_building_types) = named_counts(
+        land.building_data.iter().filter_map(|b| b.building),
+        crate::game_names::building_name,
+        TOP_BUILDINGS_LIMIT,
+    );
+    let (top_characters, other_character_types, other_characters, named_character_types) =
+        named_counts(
+            land.character_data.iter().filter_map(|c| c.character),
+            crate::game_names::character_name,
+            TOP_CHARACTERS_LIMIT,
+        );
+    let character_types = land
+        .character_data
+        .iter()
+        .filter_map(|c| c.character)
+        .collect::<HashSet<_>>()
+        .len();
+    let job_type_ids: HashSet<u32> = land.job_data.iter().filter_map(|j| j.job).collect();
+    let named_job_types = job_type_ids
+        .iter()
+        .filter(|id| crate::game_names::job_name(**id).is_some())
+        .count();
+    let quest_type_ids: HashSet<u32> = land.quest_data.iter().filter_map(|q| q.quest_id).collect();
+    let named_quest_types = quest_type_ids
+        .iter()
+        .filter(|id| crate::game_names::quest_name(**id).is_some())
+        .count();
+
+    let character_type_by_instance: BTreeMap<u32, u32> = land
+        .character_data
+        .iter()
+        .filter_map(|c| Some((c.header.as_ref().and_then(|h| h.id)?, c.character?)))
+        .collect();
+    let building_type_by_instance: BTreeMap<u32, u32> = land
+        .building_data
+        .iter()
+        .filter_map(|b| Some((b.header.as_ref().and_then(|h| h.id)?, b.building?)))
+        .collect();
+    let active_jobs: Vec<TownJob> = land
+        .job_data
+        .iter()
+        .take(ACTIVE_JOBS_LIMIT)
+        .map(|job| {
+            let known = job.job.and_then(crate::game_names::job_name);
+            TownJob {
+                job_id: job.job,
+                name: known.map(|entry| entry.name),
+                internal_name: known.map(|entry| entry.internal_name),
+                state: job.state,
+                character: entity_ref(
+                    job.char_ref,
+                    &character_type_by_instance,
+                    crate::game_names::character_name,
+                ),
+                building: entity_ref(
+                    job.building_ref,
+                    &building_type_by_instance,
+                    crate::game_names::building_name,
+                ),
+            }
+        })
+        .collect();
+    let other_jobs = land.job_data.len().saturating_sub(ACTIVE_JOBS_LIMIT);
+
+    let mut named_quests: Vec<TownQuest> = land
+        .quest_data
+        .iter()
+        .map(|quest| {
+            let known = quest.quest_id.and_then(crate::game_names::quest_name);
+            TownQuest {
+                quest_id: quest.quest_id,
+                name: known.map(|entry| entry.name),
+                internal_name: known.map(|entry| entry.internal_name),
+                state: quest.quest_state,
+                times_completed: quest.times_completed,
+            }
+        })
+        .collect();
+    named_quests.sort_by(|a, b| {
+        a.state
+            .unwrap_or_default()
+            .cmp(&b.state.unwrap_or_default())
+            .then(
+                a.quest_id
+                    .unwrap_or_default()
+                    .cmp(&b.quest_id.unwrap_or_default()),
+            )
+    });
+    let other_quests = named_quests.len().saturating_sub(NAMED_QUESTS_LIMIT);
+    named_quests.truncate(NAMED_QUESTS_LIMIT);
+
     TownAnalysis {
         status: TownStatus::Ok,
         size_bytes: bytes.len(),
@@ -599,9 +829,26 @@ pub fn analyze_town(bytes: &[u8]) -> TownAnalysis {
         building_types: building_types.len(),
         building_states,
         characters: land.character_data.len(),
+        character_types,
         jobs: land.job_data.len(),
+        job_types: job_type_ids.len(),
         quests: land.quest_data.len(),
+        quest_types: quest_type_ids.len(),
         quest_states,
+        named_building_types,
+        named_character_types,
+        named_job_types,
+        named_quest_types,
+        top_buildings,
+        other_building_types,
+        other_buildings,
+        top_characters,
+        other_character_types,
+        other_characters,
+        active_jobs,
+        other_jobs,
+        named_quests,
+        other_quests,
         inventory_items: land.inventory_item_data.len(),
         notifications: land.notification_data.len(),
         memorabilia_items: land.memorabilia_item_data.len(),
@@ -766,6 +1013,28 @@ mod tests {
         assert_eq!(analysis.spendables[0].name, Some("Real Estate Value"));
         assert_eq!(analysis.spendables[0].amount, 1234);
         assert_eq!(analysis.spendables[1].name, None);
+        // Pojmenované přehledy ze slovníků game_names.
+        assert_eq!(analysis.named_building_types, 1);
+        assert_eq!(analysis.top_buildings.len(), 1);
+        assert_eq!(analysis.top_buildings[0].id, 1002);
+        assert_eq!(analysis.top_buildings[0].name, Some("Chain Fence"));
+        assert_eq!(analysis.top_buildings[0].count, 2);
+        assert_eq!(analysis.other_building_types, 0);
+        assert_eq!(analysis.character_types, 1);
+        assert_eq!(analysis.named_character_types, 1);
+        assert_eq!(analysis.top_characters[0].name, Some("Homer"));
+        assert_eq!(analysis.job_types, 1);
+        assert_eq!(analysis.named_job_types, 1);
+        assert_eq!(analysis.active_jobs.len(), 1);
+        assert_eq!(analysis.active_jobs[0].name, Some("Income Tax 0"));
+        let job_character = analysis.active_jobs[0].character.as_ref().unwrap();
+        assert_eq!(job_character.name, Some("Homer"));
+        let job_building = analysis.active_jobs[0].building.as_ref().unwrap();
+        assert_eq!(job_building.name, Some("Chain Fence"));
+        assert_eq!(analysis.quest_types, 1);
+        assert_eq!(analysis.named_quest_types, 1);
+        assert_eq!(analysis.named_quests[0].name, Some("Mutate Listener"));
+        assert_eq!(analysis.named_quests[0].state, Some(5));
         assert_eq!(analysis.error_count(), 0);
         assert_eq!(analysis.warn_count(), 0);
         assert!(analysis.gzip_bytes > 0);
@@ -799,6 +1068,39 @@ mod tests {
                 .iter()
                 .any(|c| c.code == "inner_counts_mismatch")
         );
+    }
+
+    #[test]
+    fn named_overviews_limits_and_unknown_fallback() {
+        // 25 neznámých typů budov + 1 známý: top limit 20,
+        // zbytek souhrnně, neznámé id bez názvu.
+        let mut land = data::LandMessage::default();
+        for i in 0..25u32 {
+            land.building_data.push(lm::BuildingData {
+                header: header(1000 + i),
+                building: Some(900_000_000 + i),
+                ..Default::default()
+            });
+        }
+        land.building_data.push(lm::BuildingData {
+            header: header(2000),
+            building: Some(1),
+            ..Default::default()
+        });
+        land.building_data.push(lm::BuildingData {
+            header: header(2001),
+            building: Some(1),
+            ..Default::default()
+        });
+        let analysis = analyze_town(&land.encode_to_vec());
+        assert_eq!(analysis.building_types, 26);
+        assert_eq!(analysis.named_building_types, 1);
+        assert_eq!(analysis.top_buildings.len(), TOP_BUILDINGS_LIMIT);
+        assert_eq!(analysis.top_buildings[0].name, Some("Simpson Home"));
+        assert_eq!(analysis.top_buildings[0].count, 2);
+        assert!(analysis.top_buildings[1].name.is_none());
+        assert_eq!(analysis.other_building_types, 6);
+        assert_eq!(analysis.other_buildings, 6);
     }
 
     #[test]

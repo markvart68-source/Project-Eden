@@ -720,6 +720,17 @@ nothing extra needs to be installed.
   project-eden-server town help
   ```
 
+- The analyzer also shows **named overviews** from
+  dictionaries generated from DLC data (see Currency editor
+  below): most common building types (top 20 + the rest as
+  a summary), characters (top 50), active jobs including
+  their character and building (top 50), and quests by
+  state (top 50), always with name and ID, for example
+  *Chain Fence (1002)* or *Homer (3)*; an unknown ID is
+  shown as *Type <id>* / *ID <id>*. A summary reports how
+  many of the town's types have a name
+  (buildings/characters/jobs/quests).
+
 - **Safe town saving:** every `.land` write (game client,
   import in the admin and user dashboards, timer reset,
   new-player initialization) is validated first and
@@ -764,6 +775,15 @@ gamescripts of
 
 ```text
 python3 tools/generate_currency_names.py <path>/Main/gamescripts
+```
+
+The name dictionaries of buildings and decorations
+(3,449), characters (1,025), jobs (18,927) and quests
+(13,652) in `src/game_names.rs`, used by the town
+analyzer's named overviews, are generated the same way:
+
+```text
+python3 tools/generate_game_names.py <path>/Main/gamescripts
 ```
 
 Donuts still go through `donuts.txt` (source of truth) with

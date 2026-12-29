@@ -688,6 +688,15 @@ prost-build a vendored protoc, takže není potřeba nic instalovat navíc.
   project-eden-server town help
   ```
 
+- Analyzátor navíc ukazuje **pojmenované přehledy** ze
+  slovníků vygenerovaných z DLC dat (viz Editor měn níže):
+  nejčastější typy budov (top 20 + zbytek souhrnně), postavy
+  (top 50), aktivní joby včetně postavy a budovy (top 50)
+  a questy podle stavu (top 50), vždy s názvem a ID,
+  například *Chain Fence (1002)* nebo *Homer (3)*; neznámé
+  ID se ukáže jako *Typ <id>* / *ID <id>*. Souhrn udává,
+  kolik typů z města má název (budovy/postavy/joby/questy).
+
 - **Bezpečné ukládání města:** každé uložení `.land`
   (herní klient, import v dashboardu i user dashboardu,
   reset timerů, inicializace nového hráče) se nejdřív
@@ -730,6 +739,15 @@ gamescriptů projektu
 
 ```text
 python3 tools/generate_currency_names.py <cesta>/Main/gamescripts
+```
+
+Stejným způsobem jsou vygenerované slovníky názvů budov
+a dekorací (3 449), postav (1 025), jobů (18 927) a questů
+(13 652) v `src/game_names.rs` pro pojmenované přehledy
+analyzátoru města:
+
+```text
+python3 tools/generate_game_names.py <cesta>/Main/gamescripts
 ```
 
 Donuty jdou dál přes `donuts.txt` (zdroj pravdy) se

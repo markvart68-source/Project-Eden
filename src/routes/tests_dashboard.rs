@@ -2450,6 +2450,25 @@ async fn town_analysis_api_requires_admin_and_reports_states() {
             build_state: Some(5),
             ..Default::default()
         }],
+        character_data: vec![crate::proto::data::land_message::CharacterData {
+            header: Some(crate::proto::data::land_message::EntityHeader { id: Some(2) }),
+            character: Some(3),
+            ..Default::default()
+        }],
+        job_data: vec![crate::proto::data::land_message::JobData {
+            header: Some(crate::proto::data::land_message::EntityHeader { id: Some(3) }),
+            job: Some(1006),
+            char_ref: Some(2),
+            building_ref: Some(1),
+            state: Some(1),
+            ..Default::default()
+        }],
+        quest_data: vec![crate::proto::data::land_message::QuestData {
+            header: Some(crate::proto::data::land_message::EntityHeader { id: Some(4) }),
+            quest_id: Some(48014),
+            quest_state: Some(5),
+            ..Default::default()
+        }],
         spendables_data: Some(crate::proto::data::land_message::SpendablesData {
             header: None,
             spendable: vec![crate::proto::data::SpendableElement {
@@ -2479,6 +2498,15 @@ async fn town_analysis_api_requires_admin_and_reports_states() {
     assert_eq!(json["spendables"][0]["type"], 105_000);
     assert_eq!(json["spendables"][0]["name"], "Real Estate Value");
     assert_eq!(json["spendables"][0]["amount"], 777);
+    // Pojmenované přehledy ze slovníků game_names.
+    assert_eq!(json["top_buildings"][0]["name"], "Chain Fence");
+    assert_eq!(json["top_characters"][0]["name"], "Homer");
+    assert_eq!(json["active_jobs"][0]["name"], "Income Tax 0");
+    assert_eq!(json["active_jobs"][0]["character"]["name"], "Homer");
+    assert_eq!(json["active_jobs"][0]["building"]["name"], "Chain Fence");
+    assert_eq!(json["named_quests"][0]["name"], "Mutate Listener");
+    assert_eq!(json["named_building_types"], 1);
+    assert_eq!(json["named_quest_types"], 1);
     assert!(json["parts"].as_array().is_some_and(|p| !p.is_empty()));
     assert!(json["checks"].as_array().is_some_and(|c| !c.is_empty()));
 

@@ -54,6 +54,22 @@
 <section id="town-analysis" hidden>
   <h2>{{ ui.t.town_analysis }} <span id="ta-player"></span></h2>
   <div id="ta-summary"></div>
+  <h3>{{ ui.t.town_top_buildings }}</h3>
+  <table class="dash-table"><thead><tr>
+    <th></th><th>{{ ui.t.town_count }}</th>
+  </tr></thead><tbody id="ta-buildings"></tbody></table>
+  <h3>{{ ui.t.town_characters }}</h3>
+  <table class="dash-table"><thead><tr>
+    <th></th><th>{{ ui.t.town_count }}</th>
+  </tr></thead><tbody id="ta-characters"></tbody></table>
+  <h3>{{ ui.t.town_active_jobs }}</h3>
+  <table class="dash-table"><thead><tr>
+    <th></th><th>{{ ui.t.town_character }}</th><th>{{ ui.t.town_building }}</th><th>{{ ui.t.town_state }}</th>
+  </tr></thead><tbody id="ta-jobs"></tbody></table>
+  <h3>{{ ui.t.town_quests }}</h3>
+  <table class="dash-table"><thead><tr>
+    <th></th><th>{{ ui.t.town_state }}</th>
+  </tr></thead><tbody id="ta-quests"></tbody></table>
   <h3>{{ ui.t.spendables }}</h3>
   <table class="dash-table"><thead><tr>
     <th>{{ ui.t.currency_type }}</th><th>{{ ui.t.currency_amount }}</th>
@@ -191,6 +207,35 @@ const CHECK_TEXT = document.documentElement.lang === 'en' ? {
   land_blocks_ok:'Rozměry landBlocks sedí', land_blocks_mismatch:'Rozměry landBlocks nesedí',
   terrain_ok:'Velikosti terénních map sedí', terrain_mismatch:'Velikosti terénních map nesedí'
 };
+const TA_TEXT = document.documentElement.lang === 'en' ? {
+  typeWord: 'Type', idWord: 'ID', otherTypes: '… and {types} more types ({count}×)',
+  otherJobs: '… and {count} more jobs', otherQuests: '… and {count} more quests'
+} : {
+  typeWord: 'Typ', idWord: 'ID', otherTypes: '… a dalších {types} typů ({count}×)',
+  otherJobs: '… a dalších {count} jobů', otherQuests: '… a dalších {count} questů'
+};
+function namedLabel(row){
+  return row.name ? row.name + ' (' + row.id + ')' : TA_TEXT.typeWord + ' ' + row.id;
+}
+function entityLabel(entity){
+  if (!entity) return '';
+  if (entity.name) return entity.name + ' (' + entity.type_id + ')';
+  return entity.type_id != null ? TA_TEXT.typeWord + ' ' + entity.type_id
+    : 'instance ' + entity.instance_id;
+}
+function idLabel(name, id){
+  if (name) return name + ' (' + id + ')';
+  return id != null ? TA_TEXT.idWord + ' ' + id : TA_TEXT.idWord + ' ?';
+}
+function namedCountRows(rows, otherTypes, otherCount){
+  let html = (rows || []).map(row =>
+    '<tr><td>' + esc(namedLabel(row)) + '</td><td>' + esc(row.count) + '</td></tr>').join('');
+  if (otherTypes > 0) {
+    html += '<tr><td>' + esc(TA_TEXT.otherTypes
+      .replace('{types}', otherTypes).replace('{count}', otherCount)) + '</td><td></td></tr>';
+  }
+  return html;
+}
 async function analyzeTown(mayhemId){
   const r = await api('/dashboard/api/savefiles/town-analysis?mayhemId=' + encodeURIComponent(mayhemId));
   const panel = document.getElementById('town-analysis');
@@ -199,9 +244,10 @@ async function analyzeTown(mayhemId){
   const a = r.data || {};
   if (!r.ok || a.status === 'missing') {
     document.getElementById('ta-summary').textContent = a.error || r.text;
-    document.getElementById('ta-spendables').innerHTML = '';
-    document.getElementById('ta-parts').innerHTML = '';
-    document.getElementById('ta-checks').innerHTML = '';
+    for (const id of ['ta-buildings', 'ta-characters', 'ta-jobs', 'ta-quests',
+                      'ta-spendables', 'ta-parts', 'ta-checks']) {
+      document.getElementById(id).innerHTML = '';
+    }
     return;
   }
   const rows = [
@@ -215,12 +261,34 @@ async function analyzeTown(mayhemId){
     ['friend list', a.friend_list_entries], ['game objects', a.game_objects],
     ['special events', a.special_events],
     ['map', (a.land_block_width ?? '?') + '×' + (a.land_block_height ?? '?') +
-      ' (' + (a.land_blocks_unlocked ?? 0) + ')']
+      ' (' + (a.land_blocks_unlocked ?? 0) + ')'],
+    ['{{ ui.t.town_named_types }}',
+      (a.named_building_types ?? 0) + '/' + a.building_types + ', ' +
+      (a.named_character_types ?? 0) + '/' + (a.character_types ?? 0) + ', ' +
+      (a.named_job_types ?? 0) + '/' + (a.job_types ?? 0) + ', ' +
+      (a.named_quest_types ?? 0) + '/' + (a.quest_types ?? 0)]
   ];
   document.getElementById('ta-summary').innerHTML =
     '<table class="dash-table"><tbody>' +
     rows.map(row => '<tr><td>' + esc(row[0]) + '</td><td>' + esc(row[1]) + '</td></tr>').join('') +
     '</tbody></table>';
+  document.getElementById('ta-buildings').innerHTML =
+    namedCountRows(a.top_buildings, a.other_building_types, a.other_buildings);
+  document.getElementById('ta-characters').innerHTML =
+    namedCountRows(a.top_characters, a.other_character_types, a.other_characters);
+  document.getElementById('ta-jobs').innerHTML = (a.active_jobs || []).map(job =>
+    '<tr><td>' + esc(idLabel(job.name, job.job_id)) + '</td><td>' +
+    esc(entityLabel(job.character)) + '</td><td>' + esc(entityLabel(job.building)) +
+    '</td><td>' + esc(job.state ?? '') + '</td></tr>').join('') +
+    (a.other_jobs > 0
+      ? '<tr><td>' + esc(TA_TEXT.otherJobs.replace('{count}', a.other_jobs)) +
+        '</td><td></td><td></td><td></td></tr>' : '');
+  document.getElementById('ta-quests').innerHTML = (a.named_quests || []).map(quest =>
+    '<tr><td>' + esc(idLabel(quest.name, quest.quest_id)) + '</td><td>' +
+    esc(quest.state ?? '') + '</td></tr>').join('') +
+    (a.other_quests > 0
+      ? '<tr><td>' + esc(TA_TEXT.otherQuests.replace('{count}', a.other_quests)) +
+        '</td><td></td></tr>' : '');
   document.getElementById('ta-spendables').innerHTML = (a.spendables || []).map(s =>
     '<tr><td>' + esc(currencyLabel(s)) + '</td><td>' + esc(s.amount) + '</td></tr>').join('');
   document.getElementById('ta-parts').innerHTML = (a.parts || []).slice(0, 12).map(part =>

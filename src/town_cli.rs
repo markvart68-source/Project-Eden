@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use crate::config::Config;
-use crate::town_analysis::{TownAnalysis, TownStatus, analyze_town};
+use crate::town_analysis::{TownAnalysis, TownEntityRef, TownNamedCount, TownStatus, analyze_town};
 
 const HELP: &str = "\
 Analyzátor města Project Eden
@@ -141,6 +141,40 @@ pub fn check_text_cs(code: &str) -> &'static str {
     }
 }
 
+fn named_label(name: Option<&str>, id: u32) -> String {
+    match name {
+        Some(name) => format!("{name} ({id})"),
+        None => format!("Typ {id}"),
+    }
+}
+
+fn entity_label(entity: &TownEntityRef) -> String {
+    match (entity.name, entity.type_id) {
+        (Some(name), Some(id)) => format!("{name} ({id})"),
+        (_, Some(id)) => format!("Typ {id}"),
+        _ => format!("instance {}", entity.instance_id),
+    }
+}
+
+fn print_named_counts(
+    out: &mut dyn Write,
+    title: &str,
+    rows: &[TownNamedCount],
+    other_types: usize,
+    other_count: usize,
+) {
+    if rows.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "{title}:");
+    for row in rows {
+        let _ = writeln!(out, "  {}: {}×", named_label(row.name, row.id), row.count);
+    }
+    if other_types > 0 {
+        let _ = writeln!(out, "  … a dalších {other_types} typů ({other_count}×)");
+    }
+}
+
 fn print_analysis(analysis: &TownAnalysis, out: &mut dyn Write) {
     let status = match analysis.status {
         TownStatus::Ok => "v pořádku",
@@ -192,6 +226,70 @@ fn print_analysis(analysis: &TownAnalysis, out: &mut dyn Write) {
             "Mapa: {w}×{h} bloků, odemčeno {}",
             analysis.land_blocks_unlocked.unwrap_or(0)
         );
+    }
+    let _ = writeln!(
+        out,
+        "Pojmenované typy: budovy {}/{}, postavy {}/{}, joby {}/{}, questy {}/{}",
+        analysis.named_building_types,
+        analysis.building_types,
+        analysis.named_character_types,
+        analysis.character_types,
+        analysis.named_job_types,
+        analysis.job_types,
+        analysis.named_quest_types,
+        analysis.quest_types
+    );
+    print_named_counts(
+        out,
+        "Nejčastější budovy",
+        &analysis.top_buildings,
+        analysis.other_building_types,
+        analysis.other_buildings,
+    );
+    print_named_counts(
+        out,
+        "Postavy",
+        &analysis.top_characters,
+        analysis.other_character_types,
+        analysis.other_characters,
+    );
+    if !analysis.active_jobs.is_empty() {
+        let _ = writeln!(out, "Aktivní joby:");
+        for job in &analysis.active_jobs {
+            let label = match (job.name, job.job_id) {
+                (Some(name), Some(id)) => format!("{name} ({id})"),
+                (_, Some(id)) => format!("ID {id}"),
+                _ => "ID ?".to_owned(),
+            };
+            let mut line = format!("  {label}");
+            if let Some(character) = &job.character {
+                line.push_str(&format!(" – {}", entity_label(character)));
+            }
+            if let Some(building) = &job.building {
+                line.push_str(&format!(" @ {}", entity_label(building)));
+            }
+            if let Some(state) = job.state {
+                line.push_str(&format!(" (stav {state})"));
+            }
+            let _ = writeln!(out, "{line}");
+        }
+        if analysis.other_jobs > 0 {
+            let _ = writeln!(out, "  … a dalších {} jobů", analysis.other_jobs);
+        }
+    }
+    if !analysis.named_quests.is_empty() {
+        let _ = writeln!(out, "Questy:");
+        for quest in &analysis.named_quests {
+            let label = match (quest.name, quest.quest_id) {
+                (Some(name), Some(id)) => format!("{name} ({id})"),
+                (_, Some(id)) => format!("ID {id}"),
+                _ => "ID ?".to_owned(),
+            };
+            let _ = writeln!(out, "  {label}: stav {}", quest.state.unwrap_or_default());
+        }
+        if analysis.other_quests > 0 {
+            let _ = writeln!(out, "  … a dalších {} questů", analysis.other_quests);
+        }
     }
     if !analysis.spendables.is_empty() {
         let _ = writeln!(out, "Speciální měny:");
@@ -276,6 +374,30 @@ mod tests {
                 level: Some(3),
                 ..Default::default()
             }),
+            building_data: vec![crate::proto::data::land_message::BuildingData {
+                header: Some(crate::proto::data::land_message::EntityHeader { id: Some(10) }),
+                building: Some(1002),
+                ..Default::default()
+            }],
+            character_data: vec![crate::proto::data::land_message::CharacterData {
+                header: Some(crate::proto::data::land_message::EntityHeader { id: Some(20) }),
+                character: Some(3),
+                ..Default::default()
+            }],
+            job_data: vec![crate::proto::data::land_message::JobData {
+                header: Some(crate::proto::data::land_message::EntityHeader { id: Some(30) }),
+                job: Some(1006),
+                char_ref: Some(20),
+                building_ref: Some(10),
+                state: Some(1),
+                ..Default::default()
+            }],
+            quest_data: vec![crate::proto::data::land_message::QuestData {
+                header: Some(crate::proto::data::land_message::EntityHeader { id: Some(40) }),
+                quest_id: Some(48014),
+                quest_state: Some(5),
+                ..Default::default()
+            }],
             spendables_data: Some(crate::proto::data::land_message::SpendablesData {
                 header: None,
                 spendable: vec![crate::proto::data::SpendableElement {
@@ -301,6 +423,13 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("Úroveň: 3"), "{text}");
         assert!(text.contains("Real Estate Value (105000): 42"), "{text}");
+        assert!(text.contains("Chain Fence (1002): 1×"), "{text}");
+        assert!(text.contains("Homer (3): 1×"), "{text}");
+        assert!(
+            text.contains("Income Tax 0 (1006) – Homer (3) @ Chain Fence (1002)"),
+            "{text}"
+        );
+        assert!(text.contains("Mutate Listener (48014): stav 5"), "{text}");
 
         let mut out = Vec::new();
         let mut err = Vec::new();

@@ -35,6 +35,7 @@ pub mod event_schedule;
 pub mod file_cache;
 pub mod firewall;
 pub mod friend_visits;
+pub mod game_names;
 pub mod integrity;
 pub mod logging;
 pub mod metrics;
