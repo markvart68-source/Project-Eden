@@ -84,7 +84,7 @@ pub fn parse_manifest(text: &str) -> Vec<ManifestPackage> {
 
 /// Bezpečný basename souboru z manifestu (`Main:soubor.zip`
 /// -> `soubor.zip`); cokoli s cestou/`..` odmítne.
-fn safe_basename(file_name: &str) -> Option<String> {
+pub(crate) fn safe_basename(file_name: &str) -> Option<String> {
     let base = file_name.rsplit(':').next()?.trim();
     if base.is_empty() || base.contains('/') || base.contains('\\') || base == "." || base == ".." {
         return None;

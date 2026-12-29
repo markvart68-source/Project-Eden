@@ -36,6 +36,7 @@ pub mod db_cli;
 pub mod discord_presence;
 pub mod dlc_check;
 pub mod dlc_cli;
+pub mod dlc_pipeline;
 pub mod email;
 pub mod event_schedule;
 pub mod file_cache;

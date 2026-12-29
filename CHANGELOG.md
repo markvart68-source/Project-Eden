@@ -4,6 +4,25 @@
 
 ### Added
 
+- DLC pipeline tool `dlc build`: assembles a new DLC folder
+  from a complete DLC (`--base`) plus fixed gamescripts
+  (`--gamescripts`, copied to `Main/gamescripts/`) and
+  textpools (`--textpools`, copied to
+  `Main/textpools-<lang>/`, default `en`) into a new output
+  folder (`--output`). Top-level `*.zip` files in an overlay
+  folder are treated as fixed packages and copied to the
+  output root. The `DLCIndex-Main.xml` manifest is
+  regenerated from the actual packages (sizes and CRC32
+  fixed, missing packages added, the rest of the original
+  manifest preserved; a fresh manifest is created when the
+  base has none), `DLCIndex-Main.zip` is written alongside,
+  and the result is verified with the same completeness
+  check as `dlc check`. Inputs are read-only: the output
+  must be a new or empty folder outside every input, and
+  symlinks in inputs are refused, so a build can never
+  overwrite the source or the running DLC. No DLC data is
+  added to the repository or any release.
+
 - DLC cache headers and index fallback: DLC packages and index
   files are now served with `ETag`, `Last-Modified` and
   `Cache-Control` (packages one day, index files five minutes,

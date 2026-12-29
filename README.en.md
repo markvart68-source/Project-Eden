@@ -230,7 +230,11 @@ in the format the client asked for instead of `404`, so DLC still
 downloads.
 
 The admin dashboard **DLC** section compares the folder against
-`DLCIndex-Main.xml`. Technical details are in
+`DLCIndex-Main.xml`. The `dlc build` command assembles a new DLC
+from a complete DLC plus fixed gamescripts/textpools into a new
+folder, regenerates the manifest and verifies completeness; inputs
+are read-only and the output must not overwrite them. Technical
+details are in
 [docs/dlc-data.md](docs/dlc-data.md) and
 [docs/town-viewer.md](docs/town-viewer.md).
 
@@ -240,7 +244,7 @@ The server has terminal commands that also work without a
 running server: `project-eden-server --help`, `status`,
 `doctor`, `config validate|show`, `backup create|list|verify`,
 `user list|search|ban|unban`, `town export|import|analyze`,
-`dlc check|index`, `update check`, `logs tail`,
+`dlc check|index|build`, `update check`, `logs tail`,
 `crash list|show|dump`, `event list|schedule` and `db …`.
 Install bash, zsh, fish or PowerShell completions with
 `project-eden-server completions install <shell>`. The same

@@ -259,6 +259,15 @@ pub const COMMANDS: &[CommandSpec] = &[
     cmd!(
         "DLC",
         "DLC",
+        ["dlc", "build"],
+        "dlc build --base <cesta> --output <cesta> [--gamescripts <cesta>] [--textpools <cesta>] [--textpool-lang <lang>]",
+        "Sestaví nové DLC z úplného DLC a opravených gamescriptů/textpoolů do nového adresáře, přegeneruje manifest DLCIndex-Main.xml/.zip a ověří úplnost; vstupy jen čte a výstup je nesmí přepsat.",
+        "Build a new DLC from a complete DLC plus fixed gamescripts/textpools into a new folder, regenerate the DLCIndex-Main.xml/.zip manifest and verify completeness; inputs are read-only and the output must not overwrite them.",
+        "project-eden-server dlc build --base dlc-full --gamescripts fixed-gamescripts --textpools fixed-textpools --output dlc-out"
+    ),
+    cmd!(
+        "DLC",
+        "DLC",
         ["dlc", "index"],
         "dlc index [--config <config.toml>]",
         "Předindexuje DLC balíčky pro sprity town vieweru do cache adresáře.",
@@ -718,6 +727,7 @@ mod tests {
             &["user", "ban"][..],
             &["town", "import"][..],
             &["dlc", "index"][..],
+            &["dlc", "build"][..],
             &["update", "check"][..],
             &["logs", "tail"][..],
             &["crash", "show"][..],

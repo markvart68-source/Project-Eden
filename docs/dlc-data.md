@@ -83,3 +83,57 @@ formátu, který klient žádá, a klient DLC dál stáhne podle něj:
   `dlc_upstream_url` se nejdřív zkusí upstream a fallback
   nastupuje až po jeho selhání. Když žádný hlavní index
   neexistuje, zůstává `404` jako dosud.
+
+### DLC pipeline: sestavení nového DLC adresáře (`dlc build`)
+
+`dlc build` spojí úplné DLC s opravenými gamescripty a
+textpooly do **nového** výstupního adresáře, přegeneruje
+manifest/index a ověří úplnost proti němu. Slouží k přípravě
+opraveného DLC mimo běžící server; žádné DLC data se tím
+nedostávají do repozitáře ani do release.
+
+```text
+project-eden-server dlc build --base <úplné-dlc> --output <nový-adresář> \
+    [--gamescripts <adresář>] [--textpools <adresář>] \
+    [--textpool-lang <lang>]
+```
+
+- `--base` je adresář úplného DLC (balíčky a případně
+  `DLCIndex-Main.xml` v kořeni). Zkopíruje se celý včetně
+  podadresářů.
+- `--gamescripts` se kopíruje do `Main/gamescripts/` ve
+  výstupu. Když adresář obsahuje `Main/gamescripts/`
+  (nebo `gamescripts/`), použije se ten podadresář.
+- `--textpools` se kopíruje do `Main/textpools-<lang>/`
+  (výchozí `en`, mění `--textpool-lang`). Když adresář
+  obsahuje podadresáře `textpools-*` (případně pod `Main/`),
+  zkopíruje se každý pod svým názvem; adresář pojmenovaný
+  `textpools-<lang>` se použije tak, jak je.
+- Soubory `*.zip` v kořeni overlay adresáře jsou opravené
+  DLC balíčky: kopírují se do kořene výstupu a přepíšou
+  balíček stejného názvu z base DLC. Balíčky se nerozbalují
+  ani nepřepakovávají; loose gamescripty/textpooly zůstávají
+  jako soubory pod `Main/`.
+- Manifest `DLCIndex-Main.xml` se přegeneruje podle
+  skutečných balíčků ve výstupu: opraví se `FileSize` a
+  `IndexFileCRC`, balíčky chybějící v manifestu se doplní
+  a zbytek původního manifestu se zachová. Když manifest
+  v base DLC chybí, vytvoří se nový ze všech top-level
+  `*.zip` balíčků (kromě indexů). Zároveň se zapíše ZIP
+  podoba `DLCIndex-Main.zip`. Balíček uvedený v manifestu,
+  který ve výstupu chybí, se z manifestu nemaže, aby ho
+  ověření ohlásilo.
+- Nakonec proběhne stejná kontrola úplnosti jako
+  `dlc check` nad výstupem. Exit kód 0 = DLC úplné,
+  1 = nálezy nebo chyba sestavení, 2 = chyba použití.
+  Loose overlay soubory pod `Main/` se hlásí jako soubory
+  navíc mimo manifest; samy o sobě chybu nedělají.
+
+Bezpečnostní pravidla: vstupní adresáře se jen čtou a nikdy
+se nemění. Výstup musí být nový nebo prázdný adresář mimo
+všechny vstupy — výstup uvnitř vstupu, vstup uvnitř výstupu
+i neprázdný výstup nástroj odmítne, takže nemůže přepsat
+zdrojové ani běžící DLC. Symbolické odkazy ve vstupech se
+odmítají, aby kopie nemohla uniknout mimo zadané adresáře.
+Při chybě uprostřed kopírování může ve výstupu zůstat
+částečná kopie k prohlédnutí; nástroj ji sám nemaže.

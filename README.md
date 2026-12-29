@@ -224,7 +224,10 @@ chybí, obslouží se místo `404` hlavní index (`DLCIndex-Main.xml` /
 `.zip`) ve formátu, který klient žádá, aby DLC dál stáhl.
 
 Kontrola v admin dashboardu v sekci **DLC** porovná složku proti
-`DLCIndex-Main.xml`. Technické detaily jsou v
+`DLCIndex-Main.xml`. Příkaz `dlc build` sestaví nové DLC z úplného
+DLC a opravených gamescriptů/textpoolů do nového adresáře,
+přegeneruje manifest a ověří úplnost; vstupy jen čte a výstup je
+nesmí přepsat. Technické detaily jsou v
 [docs/dlc-data.md](docs/dlc-data.md) a
 [docs/town-viewer.md](docs/town-viewer.md).
 
@@ -234,7 +237,7 @@ Server má příkazy pro terminál i bez běžícího serveru:
 `project-eden-server --help`, `status`, `doctor`,
 `config validate|show`, `backup create|list|verify`,
 `user list|search|ban|unban`, `town export|import|analyze`,
-`dlc check|index`, `update check`, `logs tail`,
+`dlc check|index|build`, `update check`, `logs tail`,
 `crash list|show|dump`, `event list|schedule` a `db …`.
 Autocomplete pro bash, zsh, fish a PowerShell nainstaluje
 `project-eden-server completions install <shell>`. Stejná

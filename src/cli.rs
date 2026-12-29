@@ -284,12 +284,16 @@ fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             delegated.extend(args.iter().cloned());
             crate::town_cli::handle_cli_args(&delegated).unwrap_or(2)
         }
-        "dlc" if args.get(1).map(String::as_str) == Some("check") => {
+        "dlc" if matches!(args.get(1).map(String::as_str), Some("check" | "build")) => {
             if args
                 .get(2)
                 .is_some_and(|a| matches!(a.as_str(), "--help" | "-h"))
             {
-                let _ = write!(out, "{}", commands::render_help(&["dlc", "check"], english));
+                let _ = write!(
+                    out,
+                    "{}",
+                    commands::render_help(&["dlc", args[1].as_str()], english)
+                );
                 return 0;
             }
             let mut delegated = vec![parsed.config_path.to_string_lossy().into_owned()];

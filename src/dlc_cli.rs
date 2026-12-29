@@ -1,28 +1,42 @@
-//! Terminálová kontrola DLC: `project-eden-server dlc check`.
+//! Terminálové příkazy DLC: `dlc check` a `dlc build`.
 //!
-//! Porovná složku `dlc_directory` z konfigurace proti
-//! manifestu `DLCIndex-Main.xml`. Jen čte, nic neupravuje.
+//! `check` porovná složku `dlc_directory` z konfigurace proti
+//! manifestu `DLCIndex-Main.xml`, jen čte. `build` sestaví
+//! nové DLC z úplného DLC a opravených gamescriptů/textpoolů
+//! do nového adresáře (viz [`crate::dlc_pipeline`]); vstupy
+//! jen čte a výstup nesmí žádný vstup přepsat.
 
 use std::io::Write;
 use std::path::PathBuf;
 
 use crate::config::Config;
 use crate::dlc_check::check_dlc_directory;
+use crate::dlc_pipeline::{DlcBuildOptions, build_dlc};
 
 const HELP: &str = "\
-Kontrola úplnosti DLC Project Eden
+DLC nástroje Project Eden
 
 Použití:
   project-eden-server dlc check [--config <config.toml>]
   project-eden-server <config.toml> dlc check
+  project-eden-server dlc build --base <dlc> --output <nový-adresář>
+      [--gamescripts <adresář>] [--textpools <adresář>]
+      [--textpool-lang <lang>]
 
 Příkazy:
   check   Porovná dlc/ proti manifestu DLCIndex-Main.xml (jen čtení)
+  build   Sestaví nové DLC: zkopíruje úplné DLC z --base, přes něj
+          opravené gamescripty (do Main/gamescripts) a textpooly
+          (do Main/textpools-<lang>, výchozí en), přegeneruje
+          manifest DLCIndex-Main.xml/.zip a ověří úplnost.
+          Vstupy jen čte; výstup musí být nový/prázdný adresář
+          mimo vstupy. Soubory *.zip v kořeni overlay adresáře
+          se kopírují jako opravené balíčky do kořene výstupu.
   help    Tato nápověda
 
 Bez --config se použije config.toml v aktuálním adresáři.
 Exit kód 0 = DLC v pořádku, 2 = chyba použití,
-1 = manifest chybí nebo jsou nálezy.
+1 = manifest chybí, jsou nálezy nebo sestavení selhalo.
 ";
 
 /// Detekce CLI režimu z argumentů serveru.
@@ -122,9 +136,112 @@ fn run(args: &[String], config_path: PathBuf, out: &mut dyn Write, err: &mut dyn
             );
             i32::from(!report.ok)
         }
+        [arg, rest @ ..] if arg == "build" => cmd_build(rest, out, err),
         _ => {
             let _ = write!(err, "{HELP}");
             2
+        }
+    }
+}
+
+fn parse_build_args(args: &[String]) -> Result<DlcBuildOptions, String> {
+    let mut base: Option<PathBuf> = None;
+    let mut gamescripts: Option<PathBuf> = None;
+    let mut textpools: Option<PathBuf> = None;
+    let mut textpool_lang = "en".to_owned();
+    let mut output: Option<PathBuf> = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, value)) if name.starts_with("--") => (name, Some(value.to_owned())),
+            _ => (arg.as_str(), None),
+        };
+        let value = |iter: &mut std::slice::Iter<'_, String>| -> Result<String, String> {
+            match &inline {
+                Some(value) => Ok(value.clone()),
+                None => iter
+                    .next()
+                    .cloned()
+                    .ok_or_else(|| format!("volba {name} potřebuje hodnotu")),
+            }
+        };
+        match name {
+            "--base" => base = Some(PathBuf::from(value(&mut iter)?)),
+            "--gamescripts" => gamescripts = Some(PathBuf::from(value(&mut iter)?)),
+            "--textpools" => textpools = Some(PathBuf::from(value(&mut iter)?)),
+            "--textpool-lang" => textpool_lang = value(&mut iter)?,
+            "--output" => output = Some(PathBuf::from(value(&mut iter)?)),
+            _ => return Err(format!("neznámá volba {arg}")),
+        }
+    }
+    Ok(DlcBuildOptions {
+        base: base.ok_or("chybí --base <úplné-dlc>")?,
+        gamescripts,
+        textpools,
+        textpool_lang,
+        output: output.ok_or("chybí --output <nový-adresář>")?,
+    })
+}
+
+fn cmd_build(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let options = match parse_build_args(args) {
+        Ok(options) => options,
+        Err(message) => {
+            let _ = writeln!(err, "Chyba použití: {message}\n");
+            let _ = write!(err, "{HELP}");
+            return 2;
+        }
+    };
+    match build_dlc(&options) {
+        Ok(report) => {
+            let _ = writeln!(out, "Výstup: {}", report.output.display());
+            let _ = writeln!(
+                out,
+                "Zkopírováno z base DLC: {} souborů ({} B), z overlay: {} souborů",
+                report.copied_files, report.copied_bytes, report.overlay_files
+            );
+            let _ = writeln!(
+                out,
+                "Manifest DLCIndex-Main.xml/.zip přegenerován: {} balíčků",
+                report.manifest_packages
+            );
+            let check = &report.check;
+            let mut section = |title: &str, items: &[String]| {
+                if !items.is_empty() {
+                    let _ = writeln!(out, "{title} ({}):", items.len());
+                    for item in items {
+                        let _ = writeln!(out, "  {item}");
+                    }
+                }
+            };
+            section("Chybějící soubory", &check.missing);
+            section("Rozdílná velikost", &check.size_mismatch);
+            section("CRC neshody", &check.crc_mismatch);
+            section(
+                "Neplatné záznamy manifestu",
+                &check.invalid_manifest_entries,
+            );
+            if check.extra_files_total > 0 {
+                let _ = writeln!(
+                    out,
+                    "Soubory navíc mimo manifest ({}): loose overlay data a další soubory",
+                    check.extra_files_total
+                );
+            }
+            let _ = writeln!(
+                out,
+                "{}",
+                if check.ok {
+                    "Ověření úplnosti: DLC je úplné."
+                } else {
+                    "Ověření úplnosti: DLC není úplné, viz nálezy výše."
+                }
+            );
+            i32::from(!check.ok)
+        }
+        Err(message) => {
+            let _ = writeln!(err, "Sestavení DLC selhalo: {message}");
+            1
         }
     }
 }
@@ -147,5 +264,34 @@ mod tests {
         assert_eq!(config, PathBuf::from("y.toml"));
         assert_eq!(rest, vec!["check"]);
         assert!(split_dlc_args(&["town".to_owned()]).is_none());
+    }
+
+    #[test]
+    fn parse_build_args_variants() {
+        let args: Vec<String> = [
+            "--base",
+            "dlc-full",
+            "--gamescripts=fixed-gs",
+            "--textpools",
+            "fixed-tp",
+            "--textpool-lang",
+            "cs",
+            "--output",
+            "dlc-out",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let options = parse_build_args(&args).unwrap();
+        assert_eq!(options.base, PathBuf::from("dlc-full"));
+        assert_eq!(options.gamescripts, Some(PathBuf::from("fixed-gs")));
+        assert_eq!(options.textpools, Some(PathBuf::from("fixed-tp")));
+        assert_eq!(options.textpool_lang, "cs");
+        assert_eq!(options.output, PathBuf::from("dlc-out"));
+        // Chybějící povinné volby a neznámá volba jsou chyba použití.
+        assert!(parse_build_args(&["--output".to_owned(), "x".to_owned()]).is_err());
+        assert!(parse_build_args(&["--base".to_owned(), "x".to_owned()]).is_err());
+        assert!(parse_build_args(&["--nope".to_owned()]).is_err());
+        assert!(parse_build_args(&["--base".to_owned()]).is_err());
     }
 }
