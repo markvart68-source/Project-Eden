@@ -616,6 +616,57 @@ prost-build a vendored protoc, takže není potřeba nic instalovat navíc.
   nefungují (404) a adresy pro klienta zůstanou původní
   EA Origin URL. Výchozí je zapnuto, změna platí po restartu.
 
+### Správa databáze a SQL konzole
+
+- Sekce **Databáze** (`/dashboard/database`) je jen pro roli
+  `admin` (moderátor dostane `403` na stránce i API;
+  `x-admin-key` je plný admin jako jinde). Ukazuje přehled
+  `users.db` (soubor, velikost, WAL, tabulky s počty řádků),
+  schéma vybrané tabulky a stránkování řádků. Citlivé sloupce
+  (tokeny, `UserCred`, hashe hesel, TOTP secret, recovery
+  hashe, session hodnoty…) jsou v přehledu řádků maskované.
+- **SQL konzole** provede jeden SQL příkaz najednou, včetně
+  `INSERT`/`UPDATE`/`DELETE`/DDL. Pojistky: před každým
+  zápisem se automaticky vytvoří záloha `pre-sql` (když
+  záloha selže, zápis neproběhne), destruktivní příkazy
+  (`DELETE`, `DROP`, `ALTER`, `UPDATE` bez `WHERE`, `VACUUM`)
+  vyžadují zaškrtnuté potvrzení, výsledek je omezený na
+  500 řádků a příkaz na 10 s. Každá operace se zapíše do
+  audit logu (kdo, druh příkazu, otisk SQL bez literálů,
+  počet ovlivněných řádků, název zálohy). Zápisy běží pod
+  maintenance zámkem jako obnova zálohy, takže herní
+  požadavky mezitím čekají. Zakázané jsou `ATTACH`/`DETACH`,
+  `load_extension`, `VACUUM INTO` a řízení transakcí
+  (`BEGIN`/`COMMIT`/… – každý příkaz je atomický sám).
+  **Pozor:** výsledky dotazů v konzoli maskované nejsou a
+  můžou obsahovat citlivá data.
+- Údržba v dashboardu: kontrola integrity, WAL checkpoint,
+  `ANALYZE` a `VACUUM` (s potvrzením a zálohou `pre-vacuum`).
+- Stejná správa je v terminálu (server se nespouští,
+  respektuje `config.toml`, případně `--config <cesta>`):
+
+  ```text
+  project-eden-server db status
+  project-eden-server db tables
+  project-eden-server db schema Friends
+  project-eden-server db rows Friends --limit 20
+  project-eden-server db query "SELECT * FROM Friends LIMIT 10"
+  project-eden-server db query "DELETE FROM Friends WHERE status='pending'" --yes
+  project-eden-server db integrity
+  project-eden-server db checkpoint
+  project-eden-server db analyze
+  project-eden-server db vacuum --yes
+  project-eden-server db backup
+  project-eden-server db help
+  ```
+
+  Destruktivní příkazy v CLI vyžadují `--yes`, před zápisem
+  vzniká záloha `pre-sql` a operace se audituje (aktér
+  `cli`). CLI funguje i při běžícím serveru (WAL +
+  busy_timeout zápisy serializuje), ale záloha balí celou
+  složku `data/` – pro destruktivní zásahy je jistější
+  server nejdřív zastavit.
+
 ## Provoz (Fáze 5)
 
 - **Zálohy (modul 24):** ZIP adresáře `data/` včetně

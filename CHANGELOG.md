@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Správa databáze a plná SQL konzole**: nová sekce
+  Databáze v admin dashboardu (`/dashboard/database`, jen
+  role `admin`) s přehledem `users.db`, schématem tabulek,
+  stránkováním řádků s maskováním citlivých sloupců,
+  SQL konzolí (jeden příkaz, i INSERT/UPDATE/DELETE/DDL)
+  a údržbou (integrity, WAL checkpoint, ANALYZE, VACUUM).
+  Pojistky: záloha `pre-sql` před každým zápisem, potvrzení
+  destruktivních příkazů, limit 500 řádků a timeout 10 s,
+  audit každé operace bez SQL literálů, zápisy pod
+  maintenance zámkem. Stejná správa v terminálu:
+  `project-eden-server db status|tables|schema|rows|query|
+  integrity|checkpoint|analyze|vacuum|backup|help`
+  (destruktivní jen s `--yes`, záloha před zápisem).
+  rusqlite nově s feature `hooks` (progress handler pro
+  timeout konzole), žádná nová závislost.
+
 - **LRU cache měst v paměti**: opakované načítání města
   (GET protoland vlastní i přátel, friendData, žebříček,
   export, inspectLand) nově jde přes LRU cache v paměti

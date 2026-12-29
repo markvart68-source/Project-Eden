@@ -25,6 +25,11 @@ async fn main() -> anyhow::Result<()> {
     if let Some(code) = project_eden::firewall::handle_cli_args(&args) {
         std::process::exit(code);
     }
+    // Správa databáze z terminálu: `project-eden-server db …`
+    // (viz db_cli; server se při ní nespouští).
+    if let Some(code) = project_eden::db_cli::handle_cli_args(&args) {
+        std::process::exit(code);
+    }
     let config_path = std::env::args()
         .nth(1)
         .map(PathBuf::from)

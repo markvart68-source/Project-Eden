@@ -1,0 +1,160 @@
+{% extends "dashboard/base.html" %}
+{% block title %}{{ ui.t.nav_database }}{% endblock %}
+{% block content %}
+<h1>{{ ui.t.nav_database }}</h1>
+<p>{{ ui.t.db_intro }}</p>
+
+<h2>{{ ui.t.db_overview }}</h2>
+<div class="dash-row">
+  <button onclick="loadOverview()">{{ ui.t.refresh }}</button>
+  <span class="dash-msg" id="msg"></span>
+</div>
+<pre class="dash-pre" id="overview">{{ ui.t.loading }}</pre>
+<div class="db-table-wrap">
+<table class="dash-table">
+  <thead><tr><th>{{ ui.t.db_table }}</th><th>{{ ui.t.db_rows }}</th></tr></thead>
+  <tbody id="tables"></tbody>
+</table>
+</div>
+
+<h2>{{ ui.t.db_table }}</h2>
+<div class="dash-row">
+  <select id="table-select" onchange="loadTable(0)"></select>
+  <button onclick="loadTable(Math.max(0, offset - limit))">{{ ui.t.prev }}</button>
+  <button onclick="loadTable(offset + limit)">{{ ui.t.next }}</button>
+  <span id="page-info"></span>
+</div>
+<p>{{ ui.t.db_masked_note }}</p>
+<h3>{{ ui.t.db_schema }}</h3>
+<pre class="dash-pre" id="schema"></pre>
+<div class="db-table-wrap">
+<table class="dash-table">
+  <thead id="rows-head"></thead>
+  <tbody id="rows"></tbody>
+</table>
+</div>
+
+<h2>{{ ui.t.db_sql_title }}</h2>
+<p>{{ ui.t.db_sql_intro }}</p>
+<textarea id="sql" class="db-sql" rows="6" placeholder="{{ ui.t.db_sql_placeholder }}"></textarea>
+<div class="dash-row">
+  <label><input type="checkbox" id="confirm-destructive"> {{ ui.t.db_confirm_destructive }}</label>
+</div>
+<div class="dash-row">
+  <button onclick="runSql()">{{ ui.t.db_sql_run }}</button>
+  <span class="dash-msg" id="sql-msg"></span>
+</div>
+<div class="db-table-wrap">
+<table class="dash-table">
+  <thead id="sql-head"></thead>
+  <tbody id="sql-rows"></tbody>
+</table>
+</div>
+<pre class="dash-pre" id="sql-result"></pre>
+
+<h2>{{ ui.t.db_actions }}</h2>
+<div class="dash-row">
+  <button onclick="runAction('integrity')">{{ ui.t.db_integrity }}</button>
+  <button onclick="runAction('checkpoint')">{{ ui.t.db_checkpoint }}</button>
+  <button onclick="runAction('analyze')">{{ ui.t.db_analyze }}</button>
+  <button onclick="runAction('vacuum')">{{ ui.t.db_vacuum }}</button>
+  <span class="dash-msg" id="action-msg"></span>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+let limit = 50, offset = 0;
+function fmtBytes(n){ return n + ' B'; }
+async function loadOverview(){
+  const r = await api('/dashboard/api/database/overview');
+  if (!r.ok) { document.getElementById('msg').textContent = r.text; return; }
+  const d = r.data.data;
+  document.getElementById('msg').textContent = '';
+  document.getElementById('overview').textContent =
+    d.path + '\n' + fmtBytes(d.file_size) + ' (WAL ' + fmtBytes(d.wal_size) + '), ' +
+    d.journal_mode + ', ' + d.page_count + ' × ' + d.page_size + ' B';
+  document.getElementById('tables').innerHTML = d.tables.map(t =>
+    '<tr><td>' + esc(t.name) + ' (' + esc(t.kind) + ')</td><td>' + t.row_count + '</td></tr>'
+  ).join('');
+  const select = document.getElementById('table-select');
+  const current = select.value;
+  select.innerHTML = d.tables.map(t =>
+    '<option value="' + esc(t.name) + '">' + esc(t.name) + '</option>').join('');
+  if (current) select.value = current;
+  loadTable(offset);
+}
+async function loadTable(newOffset){
+  const name = document.getElementById('table-select').value;
+  if (!name) return;
+  offset = Math.max(0, newOffset);
+  const r = await api('/dashboard/api/database/table?name=' + encodeURIComponent(name) +
+    '&limit=' + limit + '&offset=' + offset);
+  if (!r.ok) { document.getElementById('msg').textContent = r.text; return; }
+  const d = r.data.data;
+  document.getElementById('page-info').textContent =
+    (offset + 1) + '–' + (offset + d.rows.length) + ' / ' + d.row_count;
+  document.getElementById('schema').textContent =
+    d.columns.map(c => c.name + ' ' + (c.type || '-') +
+      (c.primary_key ? ' PK' : '') + (c.not_null ? ' NOT NULL' : '')).join('\n') +
+    (d.sql ? '\n\n' + d.sql + ';' : '');
+  document.getElementById('rows-head').innerHTML =
+    '<tr>' + d.columns.map(c => '<th>' + esc(c.name) + '</th>').join('') + '</tr>';
+  document.getElementById('rows').innerHTML = d.rows.map(row =>
+    '<tr>' + row.map(v => '<td>' + esc(v === null ? 'NULL' : v) + '</td>').join('') + '</tr>'
+  ).join('');
+}
+async function runSql(){
+  const sql = document.getElementById('sql').value;
+  const confirm = document.getElementById('confirm-destructive').checked;
+  const r = await api('/dashboard/api/database/query', {
+    method: 'POST',
+    body: JSON.stringify({sql: sql, confirm_destructive: confirm})
+  });
+  const msg = document.getElementById('sql-msg');
+  document.getElementById('sql-head').innerHTML = '';
+  document.getElementById('sql-rows').innerHTML = '';
+  document.getElementById('sql-result').textContent = '';
+  if (!r.ok) {
+    msg.textContent = (r.data && r.data.error) || r.text;
+    if (r.data && r.data.needs_confirmation) {
+      document.getElementById('confirm-destructive').focus();
+    }
+    return;
+  }
+  const d = r.data.data;
+  msg.textContent = d.kind + ', ' + d.elapsed_ms + ' ms' +
+    (d.backup ? ', backup: ' + d.backup : '') +
+    (d.columns.length ? '' : ', affected: ' + d.affected);
+  if (d.columns.length) {
+    document.getElementById('sql-head').innerHTML =
+      '<tr>' + d.columns.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>';
+    document.getElementById('sql-rows').innerHTML = d.rows.map(row =>
+      '<tr>' + row.map(v => '<td>' + esc(v === null ? 'NULL' : v) + '</td>').join('') + '</tr>'
+    ).join('');
+    if (d.truncated) {
+      document.getElementById('sql-result').textContent = '… (truncated)';
+    }
+  }
+  loadOverview();
+}
+async function runAction(action){
+  const confirm = document.getElementById('confirm-destructive').checked;
+  const r = await api('/dashboard/api/database/action', {
+    method: 'POST',
+    body: JSON.stringify({action: action, confirm: confirm})
+  });
+  const msg = document.getElementById('action-msg');
+  if (!r.ok) {
+    msg.textContent = (r.data && r.data.error) || r.text;
+    if (r.data && r.data.needs_confirmation) {
+      document.getElementById('confirm-destructive').focus();
+    }
+    return;
+  }
+  msg.textContent = r.data.data.message +
+    (r.data.data.backup ? ' (backup: ' + r.data.data.backup + ')' : '');
+  loadOverview();
+}
+loadOverview();
+</script>
+{% endblock %}

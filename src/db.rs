@@ -183,6 +183,31 @@ impl Database {
         self.conn.lock().expect("databázový mutex je otrávený")
     }
 
+    /// Cesta k souboru databáze (None = v paměti, testy).
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Přístup ke sdílenému připojení pro správu databáze
+    /// (viz [`crate::db_admin`]); drží stejný mutex jako
+    /// běžný provoz, takže SQL konzole nemůže běžet souběžně
+    /// s herními zápisy na stejném připojení.
+    pub fn with_connection<T>(
+        &self,
+        f: impl FnOnce(&Connection) -> Result<T, crate::db_admin::DbAdminError>,
+    ) -> Result<T, crate::db_admin::DbAdminError> {
+        f(&self.lock())
+    }
+
+    /// Jako [`Self::with_connection`], ale s `&mut` (progress
+    /// handler timeoutu SQL konzole).
+    pub fn with_connection_mut<T>(
+        &self,
+        f: impl FnOnce(&mut Connection) -> Result<T, crate::db_admin::DbAdminError>,
+    ) -> Result<T, crate::db_admin::DbAdminError> {
+        f(&mut self.lock())
+    }
+
     /// Ověří, že databáze odpovídá (pro health endpoint).
     pub fn ping(&self) -> Result<(), DbError> {
         self.lock().query_row("SELECT 1", [], |_| Ok(()))?;

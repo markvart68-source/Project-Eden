@@ -936,3 +936,26 @@ select {
   vertical-align: middle;
   margin-right: 0.5rem;
 }
+
+/* Sekce Databáze: SQL konzole a široké tabulky řádků. */
+.db-sql {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.6rem;
+  font-family: ui-monospace, monospace;
+  background-color: var(--input-bg);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--border-radius);
+}
+.db-table-wrap {
+  overflow-x: auto;
+  margin: 0.5rem 0 1rem;
+}
+.db-table-wrap .dash-table td,
+.db-table-wrap .dash-table th {
+  white-space: nowrap;
+  max-width: 24rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

@@ -260,8 +260,13 @@ async fn server_status(State(state): State<AppState>, request: Request, next: Ne
             .into_response();
     }
     // Obnova zálohy si bere write zámek sama; ostatní požadavky
-    // drží read zámek po celou dobu zpracování.
-    if path.ends_with("/backups/restore") {
+    // drží read zámek po celou dobu zpracování. Stejně tak
+    // zápisy z SQL konzole a údržba databáze (handler si bere
+    // read/write zámek podle druhu příkazu).
+    if path.ends_with("/backups/restore")
+        || path.ends_with("/api/database/query")
+        || path.ends_with("/api/database/action")
+    {
         return next.run(request).await;
     }
     let _guard = state.maintenance.read().await;

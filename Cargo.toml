@@ -34,7 +34,8 @@ reqwest = { version = "0.13", features = ["json", "query"] }
 # používají reqwest/lettre, jen jako přímá závislost serveru.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-pki-types = { version = "1", features = ["std"] }
-rusqlite = { version = "0.44", features = ["bundled"] }
+# hooks = progress handler pro timeout SQL konzole (db_admin).
+rusqlite = { version = "0.44", features = ["bundled", "hooks"] }
 serde = { version = "1.0", features = ["derive"] }
 sha2 = "0.10"
 tar = "0.4"

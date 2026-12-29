@@ -643,6 +643,61 @@ nothing extra needs to be installed.
   original EA Origin URL. The default is enabled; the change
   applies after restart.
 
+### Database management and SQL console
+
+- The **Database** section (`/dashboard/database`) is
+  admin-only (moderators get `403` on the page and the API;
+  `x-admin-key` is a full admin as elsewhere). It shows an
+  overview of `users.db` (file, size, WAL, tables with row
+  counts), the schema of the selected table and row
+  pagination. Sensitive columns (tokens, `UserCred`,
+  password hashes, TOTP secret, recovery hashes, session
+  values…) are masked in the row browser.
+- The **SQL console** runs one SQL statement at a time,
+  including `INSERT`/`UPDATE`/`DELETE`/DDL. Safeguards:
+  before every write a `pre-sql` backup is created
+  automatically (if the backup fails, the write does not
+  run), destructive statements (`DELETE`, `DROP`, `ALTER`,
+  `UPDATE` without `WHERE`, `VACUUM`) require the
+  confirmation checkbox, results are capped at 500 rows and
+  statements at 10 s. Every operation is written to the
+  audit log (who, statement kind, SQL fingerprint without
+  literals, affected rows, backup name). Writes run under
+  the maintenance lock like backup restore, so game
+  requests wait meanwhile. `ATTACH`/`DETACH`,
+  `load_extension`, `VACUUM INTO` and transaction control
+  (`BEGIN`/`COMMIT`/… – each statement is atomic on its
+  own) are rejected. **Warning:** console query results are
+  not masked and may contain sensitive data.
+- Maintenance in the dashboard: integrity check, WAL
+  checkpoint, `ANALYZE` and `VACUUM` (with confirmation
+  and a `pre-vacuum` backup).
+- The same management is available in the terminal (the
+  server does not start; it respects `config.toml`, or
+  `--config <path>`):
+
+  ```text
+  project-eden-server db status
+  project-eden-server db tables
+  project-eden-server db schema Friends
+  project-eden-server db rows Friends --limit 20
+  project-eden-server db query "SELECT * FROM Friends LIMIT 10"
+  project-eden-server db query "DELETE FROM Friends WHERE status='pending'" --yes
+  project-eden-server db integrity
+  project-eden-server db checkpoint
+  project-eden-server db analyze
+  project-eden-server db vacuum --yes
+  project-eden-server db backup
+  project-eden-server db help
+  ```
+
+  Destructive CLI statements require `--yes`, a `pre-sql`
+  backup is created before writes and operations are
+  audited (actor `cli`). The CLI also works while the
+  server is running (WAL + busy_timeout serializes writes),
+  but the backup packs the whole `data/` folder – for
+  destructive changes it is safer to stop the server first.
+
 ## Operations (Phase 5)
 
 - **Backups (module 24):** a ZIP of the `data/` directory

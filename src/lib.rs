@@ -25,6 +25,8 @@ pub mod backup_remote;
 pub mod config;
 pub mod currency_store;
 pub mod db;
+pub mod db_admin;
+pub mod db_cli;
 pub mod discord_presence;
 pub mod email;
 pub mod event_schedule;

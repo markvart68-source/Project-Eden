@@ -391,6 +391,12 @@ struct LoginsPage {
     ui: Ui,
 }
 
+#[derive(Template)]
+#[template(path = "dashboard/database.html")]
+struct DatabasePage {
+    ui: Ui,
+}
+
 /// Stránka statistik: SVG grafy se generují na serveru
 /// (viz [`crate::stats`]), bez JS knihoven.
 #[derive(Template)]
@@ -475,6 +481,12 @@ async fn config_page(State(state): State<AppState>, headers: HeaderMap) -> Respo
 async fn bulk_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let ui = Ui::from_headers(&headers);
     full_admin_page(&state, &headers, BulkPage { ui })
+}
+
+/// Správa databáze včetně SQL konzole – jen plný admin.
+async fn database_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let ui = Ui::from_headers(&headers);
+    full_admin_page(&state, &headers, DatabasePage { ui })
 }
 page_handler!(logins_page, LoginsPage);
 
@@ -1848,6 +1860,274 @@ async fn audit_list(
     .await
 }
 
+// --- Správa databáze (/dashboard/database, jen plný admin) ---
+//
+// API je záměrně tady, ne v dashboard_api: ten se mountuje
+// i pod /userdash/api, SQL konzole patří jen do admin
+// dashboardu. Zápisy drží maintenance write zámek (ostatní
+// požadavky mezitím čekají jako při obnově zálohy; middleware
+// proto tyto cesty pouští bez read zámku, viz app.rs), před
+// zápisem vznikne záloha pre-sql a každá operace se zapíše
+// do audit logu bez SQL literálů (jen otisk).
+
+fn db_error_response(err: &crate::db_admin::DbAdminError) -> Response {
+    error_response(StatusCode::BAD_REQUEST, &err.to_string())
+}
+
+/// Záloha před zápisem z SQL konzole; selhání zápis nepovolí.
+fn backup_before_sql(state: &AppState, reason: &str) -> Result<String, Response> {
+    state.db.checkpoint().map_err(|err| {
+        tracing::error!(%err, "WAL checkpoint před SQL zápisem selhal");
+        error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Záloha před zápisem selhala (checkpoint), zápis neproběhl.",
+        )
+    })?;
+    let backup = state.backups.create_backup(reason).map_err(|err| {
+        tracing::error!(%err, "záloha před SQL zápisem selhala");
+        error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Záloha před zápisem selhala, zápis neproběhl.",
+        )
+    })?;
+    crate::backup_remote::spawn_after_backup_created(state, "system", "system", &backup.name);
+    Ok(backup.name)
+}
+
+async fn database_overview(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_full_admin(&state, &headers) {
+        return response;
+    }
+    blocking(move || match crate::db_admin::overview(&state.db) {
+        Ok(overview) => json_response(StatusCode::OK, json!({ "success": true, "data": overview })),
+        Err(err) => db_error_response(&err),
+    })
+    .await
+}
+
+async fn database_table(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    if let Err(response) = require_full_admin(&state, &headers) {
+        return response;
+    }
+    let Some(name) = query.get("name").filter(|v| !v.is_empty()).cloned() else {
+        return error_response(StatusCode::BAD_REQUEST, "Chybí parametr name.");
+    };
+    let limit: usize = query
+        .get("limit")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(50);
+    let offset: usize = query
+        .get("offset")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    blocking(
+        move || match crate::db_admin::table_detail(&state.db, &name, limit, offset) {
+            Ok(detail) => json_response(StatusCode::OK, json!({ "success": true, "data": detail })),
+            Err(err) => db_error_response(&err),
+        },
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+struct DatabaseQueryBody {
+    sql: String,
+    #[serde(default)]
+    confirm_destructive: bool,
+}
+
+async fn database_query(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let actor = match require_full_admin(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let parsed: DatabaseQueryBody = match serde_json::from_slice(&body) {
+        Ok(parsed) => parsed,
+        Err(_) => {
+            return error_response(StatusCode::BAD_REQUEST, "Neplatné tělo požadavku.");
+        }
+    };
+    let kind = match crate::db_admin::classify_sql(&parsed.sql) {
+        Ok(kind) => kind,
+        Err(err) => return db_error_response(&err),
+    };
+    if kind == crate::db_admin::SqlKind::Destructive && !parsed.confirm_destructive {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({
+                "error": "Destruktivní SQL příkaz vyžaduje potvrzení. Před provedením se vytvoří záloha pre-sql.",
+                "needs_confirmation": true,
+            }),
+        );
+    }
+    // Zápis pod maintenance write zámkem: herní požadavky
+    // mezitím čekají, takže záloha i zápis vidí konzistentní
+    // data. Čtení stačí read zámek.
+    let maintenance = std::sync::Arc::clone(&state.maintenance);
+    let _write_guard;
+    let _read_guard;
+    if kind.is_write() {
+        _write_guard = maintenance.write().await;
+    } else {
+        _read_guard = maintenance.read().await;
+    }
+    let sql = parsed.sql;
+    blocking(move || {
+        let fingerprint = crate::db_admin::sql_fingerprint(&sql);
+        let backup_name = if kind.is_write() {
+            match backup_before_sql(&state, "pre-sql") {
+                Ok(name) => Some(name),
+                Err(response) => return response,
+            }
+        } else {
+            None
+        };
+        match crate::db_admin::execute_sql(&state.db, &sql) {
+            Ok(result) => {
+                if kind.is_write() {
+                    // SQL mohlo změnit cokoli v DB: cache měst
+                    // vyčistit a plány eventů přepočítat.
+                    state.town_cache.clear();
+                    crate::event_schedule::reconcile(&state, now_secs());
+                }
+                audit(
+                    &state,
+                    &actor,
+                    "db_sql",
+                    &format!(
+                        "kind={} sha256={} affected={} backup={} ok",
+                        kind.as_str(),
+                        fingerprint,
+                        result.affected,
+                        backup_name.as_deref().unwrap_or("-")
+                    ),
+                );
+                json_response(
+                    StatusCode::OK,
+                    json!({
+                        "success": true,
+                        "data": {
+                            "kind": result.kind,
+                            "columns": result.columns,
+                            "rows": result.rows,
+                            "truncated": result.truncated,
+                            "affected": result.affected,
+                            "elapsed_ms": result.elapsed_ms,
+                            "backup": backup_name,
+                        }
+                    }),
+                )
+            }
+            Err(err) => {
+                audit(
+                    &state,
+                    &actor,
+                    "db_sql",
+                    &format!(
+                        "kind={} sha256={} backup={} error",
+                        kind.as_str(),
+                        fingerprint,
+                        backup_name.as_deref().unwrap_or("-")
+                    ),
+                );
+                db_error_response(&err)
+            }
+        }
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct DatabaseActionBody {
+    action: String,
+    #[serde(default)]
+    confirm: bool,
+}
+
+async fn database_action(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let actor = match require_full_admin(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let parsed: DatabaseActionBody = match serde_json::from_slice(&body) {
+        Ok(parsed) => parsed,
+        Err(_) => {
+            return error_response(StatusCode::BAD_REQUEST, "Neplatné tělo požadavku.");
+        }
+    };
+    let Some(action) = crate::db_admin::DbAction::parse(&parsed.action) else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "Neznámá akce (integrity, checkpoint, analyze, vacuum).",
+        );
+    };
+    if action.needs_backup() && !parsed.confirm {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({
+                "error": "VACUUM vyžaduje potvrzení. Před provedením se vytvoří záloha.",
+                "needs_confirmation": true,
+            }),
+        );
+    }
+    // Údržba pod write zámkem jako zápisy z konzole.
+    let maintenance = std::sync::Arc::clone(&state.maintenance);
+    let _guard = maintenance.write().await;
+    blocking(move || {
+        let backup_name = if action.needs_backup() {
+            match backup_before_sql(&state, "pre-vacuum") {
+                Ok(name) => Some(name),
+                Err(response) => return response,
+            }
+        } else {
+            None
+        };
+        match crate::db_admin::run_action(&state.db, action) {
+            Ok(message) => {
+                audit(
+                    &state,
+                    &actor,
+                    "db_action",
+                    &format!(
+                        "action={} backup={} ok",
+                        action.as_str(),
+                        backup_name.as_deref().unwrap_or("-")
+                    ),
+                );
+                json_response(
+                    StatusCode::OK,
+                    json!({
+                        "success": true,
+                        "data": { "message": message, "backup": backup_name }
+                    }),
+                )
+            }
+            Err(err) => {
+                audit(
+                    &state,
+                    &actor,
+                    "db_action",
+                    &format!("action={} error", action.as_str()),
+                );
+                db_error_response(&err)
+            }
+        }
+    })
+    .await
+}
+
 fn asset(content_type: &'static str, body: &'static [u8]) -> Response {
     (
         StatusCode::OK,
@@ -1876,6 +2156,7 @@ pub fn router() -> Router<AppState> {
         .route("/bulk", get(bulk_page))
         .route("/logins", get(logins_page))
         .route("/stats", get(stats_page))
+        .route("/database", get(database_page))
         .route("/setup", post(setup))
         .route("/invite", get(invite_page))
         .route("/invite/accept", post(invite_accept))
@@ -1883,6 +2164,10 @@ pub fn router() -> Router<AppState> {
         .route("/login/totp", post(login_totp))
         .route("/logout", post(logout))
         .route("/api/audit", get(audit_list))
+        .route("/api/database/overview", get(database_overview))
+        .route("/api/database/table", get(database_table))
+        .route("/api/database/query", post(database_query))
+        .route("/api/database/action", post(database_action))
         .route("/api/security/status", get(security_status))
         .route("/api/security/accounts", get(security_accounts_list))
         .route(
