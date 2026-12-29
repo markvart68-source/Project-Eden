@@ -4,6 +4,8 @@
 //! v některých routách – herní klient na textu chyby může záviset,
 //! proto se nemění.
 
+use std::io::Read;
+
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use prost::Message;
@@ -96,6 +98,90 @@ pub fn request_token(headers: &HeaderMap) -> Option<String> {
         }
     }
     None
+}
+
+/// Rozbalí tělo požadavku herního klienta.
+///
+/// Klient 4.69.5 posílá protobuf těla gzipovaná
+/// (`Content-Encoding: gzip`); původní Express `raw()` je
+/// automaticky rozbaloval (body-parser `inflate`), Axum `Bytes`
+/// ne, takže gzip bajty končily v protobuf dekodéru
+/// (`invalid wire type value: 7` z prvního bajtu 0x1f).
+/// Podporuje gzip/x-gzip a deflate (zlib i raw), více kódování
+/// v opačném pořadí a pro jistotu i gzip/zlib bez hlavičky
+/// podle magic bajtů. `max_bytes` omezuje rozbalenou velikost
+/// (ochrana proti zip bombě); při překročení nebo poškozeném
+/// těle vrací chybu a volající nic neukládá.
+pub fn decode_request_body(
+    headers: &HeaderMap,
+    body: &[u8],
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    let encodings: Vec<String> = headers
+        .get_all(header::CONTENT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty() && value != "identity")
+        .collect();
+    let mut current = body.to_vec();
+    if encodings.is_empty() {
+        // Bez hlavičky rozhodnou magic bajty: gzip 1f 8b,
+        // zlib 0x78 s platným kontrolním součtem hlavičky.
+        if current.starts_with(&[0x1f, 0x8b]) {
+            return gunzip(&current, max_bytes);
+        }
+        if current.len() >= 2
+            && current[0] == 0x78
+            && (u16::from(current[0]) * 256 + u16::from(current[1])) % 31 == 0
+        {
+            return inflate_zlib(&current, max_bytes);
+        }
+        if current.len() > max_bytes {
+            return Err(format!(
+                "tělo je příliš velké ({} B, limit {max_bytes} B)",
+                current.len()
+            ));
+        }
+        return Ok(current);
+    }
+    for encoding in encodings.iter().rev() {
+        current = match encoding.as_str() {
+            "gzip" | "x-gzip" => gunzip(&current, max_bytes)?,
+            "deflate" => {
+                inflate_zlib(&current, max_bytes).or_else(|_| inflate_raw(&current, max_bytes))?
+            }
+            other => return Err(format!("nepodporované Content-Encoding: {other}")),
+        };
+    }
+    Ok(current)
+}
+
+fn read_limited(reader: impl Read, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    reader
+        .take(max_bytes as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|err| format!("dekomprese těla selhala: {err}"))?;
+    if out.len() > max_bytes {
+        return Err(format!(
+            "rozbalené tělo je příliš velké (limit {max_bytes} B)"
+        ));
+    }
+    Ok(out)
+}
+
+fn gunzip(body: &[u8], max_bytes: usize) -> Result<Vec<u8>, String> {
+    read_limited(flate2::read::MultiGzDecoder::new(body), max_bytes)
+}
+
+fn inflate_zlib(body: &[u8], max_bytes: usize) -> Result<Vec<u8>, String> {
+    read_limited(flate2::read::ZlibDecoder::new(body), max_bytes)
+}
+
+fn inflate_raw(body: &[u8], max_bytes: usize) -> Result<Vec<u8>, String> {
+    read_limited(flate2::read::DeflateDecoder::new(body), max_bytes)
 }
 
 pub fn now_ms() -> i64 {
@@ -192,6 +278,36 @@ pub fn authenticate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decode_request_body_gzip_deflate_and_limits() {
+        use std::io::Write;
+        let plain = b"hello town".repeat(100);
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&plain).unwrap();
+        let gzipped = encoder.finish().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_ENCODING, "gzip".parse().unwrap());
+        assert_eq!(
+            decode_request_body(&headers, &gzipped, 1024 * 1024).unwrap(),
+            plain
+        );
+        // I bez hlavičky podle magic bajtů.
+        assert_eq!(
+            decode_request_body(&HeaderMap::new(), &gzipped, 1024 * 1024).unwrap(),
+            plain
+        );
+        // Limit rozbalené velikosti (zip bomba).
+        assert!(decode_request_body(&headers, &gzipped, 16).is_err());
+        // Poškozený gzip je chyba, ne panika.
+        assert!(decode_request_body(&headers, &[0x1f, 0x8b, 1, 2, 3], 1024).is_err());
+        // Prosté tělo beze změny, nad limitem chyba.
+        assert_eq!(
+            decode_request_body(&HeaderMap::new(), b"raw", 16).unwrap(),
+            b"raw"
+        );
+        assert!(decode_request_body(&HeaderMap::new(), b"raw", 2).is_err());
+    }
 
     #[test]
     fn iso8601_matches_js_to_iso_string() {

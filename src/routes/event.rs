@@ -15,7 +15,8 @@ use axum::routing::get;
 use prost::Message;
 
 use super::common::{
-    LAND_UPDATE_RESPONSE, blocking, missing_token, protobuf_response, request_token, xml_response,
+    LAND_UPDATE_RESPONSE, blocking, decode_request_body, missing_token, protobuf_response,
+    request_token, xml_response,
 };
 use crate::app::AppState;
 use crate::proto::data;
@@ -89,7 +90,9 @@ async fn post_event(
         if request_token(&headers).is_none() {
             return missing_token();
         }
-        let mut event = match data::EventMessage::decode(body.as_ref()) {
+        let body =
+            decode_request_body(&headers, &body, 5 * 1024 * 1024).unwrap_or_else(|_| body.to_vec());
+        let mut event = match data::EventMessage::decode(body.as_slice()) {
             Ok(event) => event,
             Err(err) => {
                 // Originál při nedekódovatelném těle tiše vrací úspěch.

@@ -6,19 +6,23 @@
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use prost::Message;
 use serde_json::json;
 
-use super::common::{OK_RESOURCES_XML, internal_error, xml_response};
+use super::common::{OK_RESOURCES_XML, decode_request_body, xml_response};
 use crate::app::AppState;
 use crate::proto::data;
 
-/// Mount `/mh/clienttelemetry`.
+/// Klient 4.69.5 volá `POST /mh/clienttelemetry/` s lomítkem;
+/// nest route "/" variantu s lomítkem nematchovala (404 v logu),
+/// proto explicitní obě cesty jako u pinEvents/devices.
 pub fn client_telemetry_router() -> Router<AppState> {
-    Router::new().route("/", post(ignore_empty))
+    Router::new()
+        .route("/mh/clienttelemetry", post(ignore_empty))
+        .route("/mh/clienttelemetry/", post(ignore_empty))
 }
 
 /// Mount `/tracking/api`.
@@ -49,15 +53,22 @@ async fn log_event() -> Response {
     axum::Json(json!({"status": "ok"})).into_response()
 }
 
-async fn tracking_log(body: Bytes) -> Response {
-    // Validovat, ale nelogovat celý obsah (jako originál).
-    match data::ClientLogMessage::decode(body.as_ref()) {
-        Ok(_) => xml_response(OK_RESOURCES_XML),
+async fn tracking_log(headers: HeaderMap, body: Bytes) -> Response {
+    // Klient posílá telemetrii gzipovanou jako město; rozbalit
+    // před dekódováním. Telemetrie nikdy nesmí vrátit 500:
+    // i nedekódovatelné tělo se jen zaloguje a přijme, jinak
+    // klient chybu opakuje a log se plní (6x 500 v reálném logu).
+    match decode_request_body(&headers, &body, 5 * 1024 * 1024) {
+        Ok(body) => {
+            if let Err(err) = data::ClientLogMessage::decode(body.as_slice()) {
+                tracing::warn!(%err, "ClientLogMessage nelze dekódovat, přijímám a zahazuji");
+            }
+        }
         Err(err) => {
-            tracing::warn!(%err, "ClientLogMessage nelze dekódovat");
-            internal_error()
+            tracing::warn!(%err, "trackinglog tělo nelze rozbalit, přijímám a zahazuji");
         }
     }
+    xml_response(OK_RESOURCES_XML)
 }
 
 async fn tracking_metrics() -> Response {

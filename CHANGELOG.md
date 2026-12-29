@@ -4,6 +4,21 @@
 
 ### Fixed
 
+- Real client 4.69.5 town saving and telemetry: the client sends
+  protobuf bodies gzip-compressed, which the original Express
+  `raw()` inflated automatically but Axum `Bytes` did not, so
+  `POST protoland/` was rejected with 400 (`invalid wire type
+  value: 7`) and `POST trackinglog/` failed with 500. Request
+  bodies are now decompressed (gzip/deflate, including magic-byte
+  detection without the header) with decompressed-size limits
+  before validation and saving; an invalid or corrupt body still
+  returns 400 and never overwrites the existing town. The same
+  decompression applies to `deleteToken`, friend events and
+  `extraLandUpdate`. Telemetry never returns 500 anymore:
+  undecodable `trackinglog` bodies are logged, accepted and
+  discarded. `POST /mh/clienttelemetry/` with the trailing slash
+  the client actually calls is now accepted instead of 404.
+
 - Real client 4.69.5 device registration after town load:
   `POST /games/48302/devices` (and the trailing-slash variant)
   is now accepted with a JSON `{"status":"ok"}` response

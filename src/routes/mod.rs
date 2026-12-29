@@ -83,7 +83,7 @@ pub fn router(config: &crate::config::Config) -> Router<AppState> {
         .nest("/mh/gameplayconfig", gameplay::router())
         .nest("/mh/users", users::router())
         .nest("/mh/userstats", users::userstats_router())
-        .nest("/mh/clienttelemetry", telemetry::client_telemetry_router())
+        .merge(telemetry::client_telemetry_router())
         .nest("/friends", friends_router())
         .nest("/2/users", friends_router())
         .nest("/director/api", platform::director_router())

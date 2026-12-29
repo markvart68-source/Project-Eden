@@ -14,8 +14,9 @@ use axum::routing::{get, post};
 use prost::Message;
 
 use super::common::{
-    LAND_UPDATE_RESPONSE, authenticate, bad_token, blocking, internal_error, missing_token,
-    not_found_mayhem, now_ms, protobuf_response, request_token, xml_error, xml_response,
+    LAND_UPDATE_RESPONSE, authenticate, bad_token, blocking, decode_request_body, internal_error,
+    missing_token, not_found_mayhem, now_ms, protobuf_response, request_token, xml_error,
+    xml_response,
 };
 use super::event::clear_events_file;
 use crate::app::AppState;
@@ -125,7 +126,14 @@ async fn delete_whole_land_token(
     body: Bytes,
 ) -> Response {
     blocking(move || {
-        let request = match data::DeleteTokenRequest::decode(body.as_ref()) {
+        let body = match decode_request_body(&headers, &body, 64 * 1024) {
+            Ok(body) => body,
+            Err(err) => {
+                tracing::warn!(%err, "DeleteTokenRequest tělo nelze rozbalit");
+                return internal_error();
+            }
+        };
+        let request = match data::DeleteTokenRequest::decode(body.as_slice()) {
             Ok(request) => request,
             Err(err) => {
                 tracing::warn!(%err, "DeleteTokenRequest nelze dekódovat");
@@ -376,6 +384,27 @@ async fn save_land(
             tracing::error!(%err, dir = %parent.display(), "nelze vytvořit adresář landu");
             return internal_error();
         }
+        // Klient 4.69.5 posílá město gzipované; rozbalit před
+        // validací a uložením, limit = limit města. Při chybě
+        // dekomprese původní město zůstává nedotčené.
+        let body = match decode_request_body(&headers, &body, crate::town_store::MAX_TOWN_BYTES) {
+            Ok(body) => body,
+            Err(err) => {
+                tracing::warn!(
+                    %err,
+                    mayhem_id = land_id,
+                    size = body.len(),
+                    "tělo města nelze rozbalit, původní město beze změny"
+                );
+                metrics::counter!("town_save_rejected_total").increment(1);
+                return xml_error(
+                    StatusCode::BAD_REQUEST,
+                    400,
+                    "INVALID_REQUEST",
+                    "INVALID_LAND",
+                );
+            }
+        };
         if let Err(err) = crate::town_store::save_town(&save_path, &body) {
             // Jen velikost a důvod, nikdy obsah města.
             tracing::warn!(

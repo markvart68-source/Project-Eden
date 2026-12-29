@@ -133,6 +133,40 @@ async fn call_admin(
     (status, bytes.to_vec())
 }
 
+fn gzip(bytes: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(bytes).unwrap();
+    encoder.finish().unwrap()
+}
+
+async fn call_gzip(
+    app: &AppService,
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+    body: Vec<u8>,
+) -> (StatusCode, Vec<u8>) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-encoding", "gzip")
+        .header("content-type", "application/x-protobuf");
+    if let Some(token) = token {
+        builder = builder.header("nucleus_token", token);
+    }
+    let response = app
+        .clone()
+        .oneshot(builder.body(Body::from(body)).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, bytes.to_vec())
+}
+
 fn text(bytes: &[u8]) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
 }
@@ -846,5 +880,91 @@ async fn client_469_startup_endpoints_with_trailing_slashes() {
         let (status, body) = call(&fx.app, "POST", uri, None, Body::empty()).await;
         assert_eq!(status, StatusCode::OK, "{uri}");
         assert_eq!(text(&body), "{\"status\":\"ok\"}", "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn gzip_town_save_trackinglog_and_clienttelemetry() {
+    let fx = fixture();
+    let base = "/mh/games/bg_gameserver_plugin";
+    let land_path = fx.state.config.data_directory.join("111").join("111.land");
+    let original = std::fs::read(&land_path).unwrap();
+
+    // Klient 4.69.5 posílá město gzipované (reálný log alpha.18:
+    // 400 invalid wire type 7). Po rozbalení se uloží raw
+    // protobuf a zpětné načtení vrátí stejné město.
+    let new_land = data::LandMessage {
+        id: Some("111".to_owned()),
+        debug_land: Some(true),
+        ..Default::default()
+    }
+    .encode_to_vec();
+    let (status, _) = call_gzip(
+        &fx.app,
+        "POST",
+        &format!("{base}/protoland/111/"),
+        Some("token-a"),
+        gzip(&new_land),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(std::fs::read(&land_path).unwrap(), new_land);
+    let (status, body) = call(
+        &fx.app,
+        "GET",
+        &format!("{base}/protoland/111"),
+        Some("token-a"),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let loaded = data::LandMessage::decode(body.as_slice()).unwrap();
+    assert_eq!(loaded.debug_land, Some(true));
+
+    // Poškozený gzip i neplatný protobuf dál 400 a město beze změny.
+    for bad in [
+        vec![0x1f, 0x8b, 1, 2, 3],
+        gzip(&[0x3a, 0xff, 0xff, 0x03, 0x01]),
+    ] {
+        let (status, _) = call_gzip(
+            &fx.app,
+            "POST",
+            &format!("{base}/protoland/111/"),
+            Some("token-a"),
+            bad,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(std::fs::read(&land_path).unwrap(), new_land);
+    }
+    assert_ne!(original, new_land);
+
+    // trackinglog gzip i prostý, nikdy 500 ani na smetí.
+    let log = data::ClientLogMessage {
+        text: Some("test".to_owned()),
+        ..Default::default()
+    }
+    .encode_to_vec();
+    let (status, body) = call_gzip(
+        &fx.app,
+        "POST",
+        &format!("{base}/trackinglog/"),
+        None,
+        gzip(&log),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(text(&body).contains("<URI>OK</URI>"));
+    for bad in [vec![0xff, 0xfe, 0xfd], gzip(&[0xff, 0xfe])] {
+        let (status, _) =
+            call_gzip(&fx.app, "POST", &format!("{base}/trackinglog/"), None, bad).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    // clienttelemetry obě varianty cesty (lomítko dřív 404).
+    for uri in ["/mh/clienttelemetry", "/mh/clienttelemetry/"] {
+        let (status, body) = call(&fx.app, "POST", uri, None, Body::from("{}")).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert!(body.is_empty(), "{uri}");
     }
 }

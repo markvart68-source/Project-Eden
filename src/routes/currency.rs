@@ -18,7 +18,9 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use prost::Message;
 
-use super::common::{authenticate, blocking, internal_error, now_ms, protobuf_response};
+use super::common::{
+    authenticate, blocking, decode_request_body, internal_error, now_ms, protobuf_response,
+};
 use crate::app::AppState;
 use crate::currency_store;
 use crate::proto::data;
@@ -128,7 +130,14 @@ async fn extra_land_update(
             Ok(path) => path,
             Err(response) => return response,
         };
-        let message = match data::ExtraLandMessage::decode(body.as_ref()) {
+        let body = match decode_request_body(&headers, &body, 1024 * 1024) {
+            Ok(body) => body,
+            Err(err) => {
+                tracing::warn!(%err, land_id, "ExtraLandMessage tělo nelze rozbalit");
+                return internal_error();
+            }
+        };
+        let message = match data::ExtraLandMessage::decode(body.as_slice()) {
             Ok(message) => message,
             Err(err) => {
                 tracing::warn!(%err, land_id, "ExtraLandMessage nelze dekódovat");
