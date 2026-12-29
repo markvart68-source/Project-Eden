@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- APK patcher now rebuilds dex files in pure Rust instead of
+  refusing when the new server address breaks `string_ids`
+  ordering. Strings are re-sorted by content, type/proto/field/
+  method ids are re-sorted by their new indices, and every index
+  reference is rewritten (id tables, class defs, code
+  instructions, debug info, annotations, encoded values, class
+  data and exception handlers), with `map_list`, SHA-1 and
+  Adler-32 recomputed. The dashboard patcher shares the same
+  library, so it can now patch the real 4.69.5 client to an
+  arbitrary server address without apktool or Java. Verified on
+  the real APK: `dexdump` accepts both dex files, string ids are
+  sorted, and the type/proto/field/method/class tables resolve to
+  the same names as before the patch. Unsupported or corrupt dex
+  structures are rejected with an explanation instead of
+  producing a broken file.
+
 ## v0.1.0-alpha.19 — 2026-12-29
 
 ### Fixed

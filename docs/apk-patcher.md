@@ -63,15 +63,18 @@ patch, opravené dex hlavičky a odstraněné podpisové soubory.
   `AndroidManifest.xml` (UTF-16LE) se přepisují na přesný tvar nové
   adresy bez paddingu: řetězce tam mají vlastní délkové prefixy,
   takže kratší adresa se zapíše na stejné místo a zbytek se
-  vynuluje, offsety se nemění. V dex souborech se délka řetězce
-  zachovává doplněním portu nulami (`http://host:00000080`):
-  zkrácený řetězec s nulovým slackem ART verifier odmítne a
-  string_ids musí zůstat seřazené podle obsahu. Když nová adresa
-  pořadí string_ids rozbije (u klienta 4.69.5 director adresa mezi
-  `https://plus.google.com/` a `https://www.example.com` versus
-  nová `http://` adresa), patcher patch odmítne a dex je potřeba
-  přestavět apktool/smali metodou, která řetězce přeřadí a přepíše
-  odkazy. V ostatních
+  vynuluje, offsety se nemění. Dex soubory patcher přestaví celé
+  vlastní Rust implementací, bez apktool a Javy: řetězce se po
+  náhradě adresy znovu seřadí podle obsahu (string_ids musí být
+  seřazené, jinak ART dex odmítne a klient padá při startu),
+  podle nových indexů se přeřadí i type_ids, proto_ids,
+  field_ids a method_ids a všechny odkazy na indexy se přepíšou
+  — v id tabulkách, class_defs, instrukcích code items, debug
+  info, anotacích, encoded values, class data i handlerech
+  výjimek. Sekce se skládají ve stejném pořadí jako v původním
+  souboru a map_list, SHA-1 i Adler-32 se přepočítají.
+  Nepodporovanou nebo poškozenou strukturu dexu patcher odmítne
+  s vysvětlením místo výroby vadného souboru. V ostatních
   binárních souborech musí mít nová adresa stejnou délku jako
   původní, jinak by se rozbily offsety uvnitř souboru; kratší
   adresa se doplní lomítky na konci cesty. Delší adresa než původní
@@ -129,19 +132,21 @@ zůstane na disku. Vlastní debug klíč si vytvoříš například přes
   ze zdrojů přes cargo. V admin dashboardu je patcher součástí
   serveru.
 - Patcher je ověřený na reálném APK klienta 4.69.5
-  (`com.ea.game.simpsons4_row`) včetně instalace na zařízení.
-  Binární patch dexu ale na tomhle klientovi naráží na pořadí
-  string_ids (viz výše), takže funkční APK pro něj vzniká
-  apktool/smali přestavbou dexu; patcher takový případ pozná a
-  odmítne místo výroby padajícího APK. Běh klienta proti serveru
-  end-to-end ověřený zatím není.
+  (`com.ea.game.simpsons4_row`): přestavěný dex prochází
+  `dexdump` ověřením, string_ids jsou seřazené a tabulky typů,
+  prototypů, polí, metod i tříd odkazují na stejná jména jako
+  před patchem. Instalace a běh takto patchnutého klienta proti
+  serveru end-to-end ověřené zatím nejsou.
 
 ## English summary
 
 `project-eden-apk-patcher` (in `tools/apk-patcher/`) points a
 user-supplied Tapped Out APK at a Project Eden server and DLC URL. It
-rewrites the known game/director/DLC addresses, patches the four known
-`libscorpio` builds by SHA-256 fingerprint, fixes dex headers, strips
+rewrites the known game/director/DLC addresses, rebuilds dex files
+in pure Rust (re-sorting string/type/proto/field/method ids and
+rewriting every index reference, so no apktool or Java is needed),
+patches the four known `libscorpio` builds by SHA-256 fingerprint,
+fixes dex headers, strips
 the old signature and reports every change. Signing uses an external
 `apksigner`/`zipalign` from Android SDK build-tools when `--sign` is
 given; nothing is downloaded. Native patch rules are based on the MIT
