@@ -33,7 +33,9 @@ const L = en ? {
   search:'Building name…', find:'Find', reset:'Reset view', labels:'Labels',
   roads:'Roads/rivers', decor:'Decorations', snow:'Snow', loading:'Loading town…',
   objects:'objects', withSprite:'with sprite', level:'level', player:'Player',
-  schematic:'Sprites are not installed, drawing schematically. Put sprite_catalog.json and sprite images into ',
+  schematic:'No sprites found, drawing schematically. Put complete DLC into ', schematic2:' or sprite_catalog.json and sprite images into ',
+  sourceAssets:'sprite source: supplied folder', sourceDlc:'sprite source: DLC', sourceMixed:'sprite source: supplied folder + DLC',
+  indexing:'indexing DLC packages in the background…', dlcEmpty:'no sprites found in DLC',
   catalogError:'Sprite catalog error: ', sprites:'sprites', loaded:'loaded', failed:'failed',
   type:'Type', position:'Position', state:'Build state', skin:'Skin', instance:'Instance',
   notFound:'Building not found.', empty:'Town is empty or missing.', corrupt:'Town file is corrupt.'
@@ -41,7 +43,9 @@ const L = en ? {
   search:'Název budovy…', find:'Najít', reset:'Reset pohledu', labels:'Popisky',
   roads:'Silnice/řeky', decor:'Dekorace', snow:'Sníh', loading:'Načítám město…',
   objects:'objektů', withSprite:'se spritem', level:'úroveň', player:'Hráč',
-  schematic:'Sprity nejsou nainstalované, kreslím schematicky. sprite_catalog.json a obrázky spritů patří do ',
+  schematic:'Sprity se nenašly, kreslím schematicky. Úplné DLC patří do ', schematic2:' nebo sprite_catalog.json a obrázky spritů do ',
+  sourceAssets:'zdroj spritů: dodaná složka', sourceDlc:'zdroj spritů: DLC', sourceMixed:'zdroj spritů: dodaná složka + DLC',
+  indexing:'indexuji DLC balíčky na pozadí…', dlcEmpty:'v DLC se nenašly žádné sprity',
   catalogError:'Chyba sprite katalogu: ', sprites:'sprity', loaded:'načteno', failed:'selhalo',
   type:'Typ', position:'Pozice', state:'Stav stavby', skin:'Skin', instance:'Instance',
   notFound:'Budova nenalezena.', empty:'Město je prázdné nebo chybí.', corrupt:'Soubor města je poškozený.'
@@ -125,6 +129,12 @@ function loadImage(path){
   entry = {img: new Image(), loaded:false, failed:false};
   entry.img.onload = () => { entry.loaded = true; spritesLoaded++; updateInfo(); draw(); };
   entry.img.onerror = () => {
+    // Během indexace DLC server vrací 503; zkusit znovu později.
+    if (data && data.dlcIndexStatus === 'indexing' && (entry.retries || 0) < 12) {
+      entry.retries = (entry.retries || 0) + 1;
+      setTimeout(() => { entry.img.src = cfg.spriteUrl + encodeURIComponent(path) + '&retry=' + entry.retries; }, 5000);
+      return;
+    }
     // Zkusit PNG variantu, když WebP chybí.
     if (path.endsWith('.webp') && !entry.triedPng) {
       entry.triedPng = true;
@@ -264,8 +274,13 @@ function updateInfo(){
     ' · ' + (data.objectsWithSprite || 0) + ' ' + L.withSprite +
     ' · ' + L.sprites + ' ' + spritesLoaded + ' ' + L.loaded +
     (spritesFailed ? ', ' + spritesFailed + ' ' + L.failed : '');
+  if (data.spriteSource === 'assets') text += ' · ' + L.sourceAssets;
+  else if (data.spriteSource === 'dlc') text += ' · ' + L.sourceDlc;
+  else if (data.spriteSource === 'mixed') text += ' · ' + L.sourceMixed;
+  if (data.dlcIndexStatus === 'indexing') text += ' · ' + L.indexing;
+  else if (data.dlcIndexStatus === 'empty') text += ' · ' + L.dlcEmpty;
   if (data.catalogError) text += ' · ' + L.catalogError + data.catalogError;
-  else if (!data.catalogInstalled) text += ' · ' + L.schematic + (data.assetsDir || 'assets/town-viewer');
+  else if (data.spriteSource === 'schematic') text += ' · ' + L.schematic + (data.dlcDir || 'dlc') + L.schematic2 + (data.assetsDir || 'assets/town-viewer');
   $('tv-info').textContent = text;
 }
 async function load(url){
@@ -283,7 +298,14 @@ async function load(url){
     '<option value="' + n.replace(/&/g,'&amp;').replace(/"/g,'&quot;') + '"></option>').join('');
   updateInfo();
   fit();
+  if (data.dlcIndexStatus === 'indexing' && loadRetries < 60) {
+    loadRetries++;
+    setTimeout(() => load(url), 10000);
+  } else {
+    loadRetries = 0;
+  }
 }
+let loadRetries = 0;
 window.tvLoad = load;
 function centerOn(obj){
   const [vw, vh] = viewSize();

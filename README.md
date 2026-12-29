@@ -822,9 +822,26 @@ dekorací a sněhové varianty spritů a reset pohledu.
 Kreslí se jen viditelná oblast a sprity se načítají líně.
 
 Sprite katalog a obrázky nejsou součástí Project Eden.
-Provozovatel je může zkopírovat například ze složky
-`webpanel/data` jiného serveru do `assets/town-viewer/`
-(volba `town_viewer_assets_dir` v config.toml, prostředí
+**Stačí mít úplné DLC v `dlc/`** a viewer si sprity vytáhne
+sám přímo z DLC balíčků (Game/Menu/BuildDecoGame apod.):
+balíčky se při prvním otevření vieweru zaindexují na
+pozadí (dashboard na indexaci nečeká, UI stav ukazuje
+a samo se po doběhnutí znovu načte), sprite se najde podle
+BSv2 názvu z gamescriptů včetně snow/flipped variant,
+`.rgb` (RGBA4444 i RGBA8888) a první rámec `.bcell`
+kompozice se dekódují vlastním dekodérem na PNG a výsledek
+se cachuje do `town_viewer_cache_dir` (výchozí
+`cache/town-viewer`, index s otiskem balíčků; do `dlc/` se
+nikdy nezapisuje). Bez dodaného katalogu se použije
+syntetický katalog z BSv2 názvů a rozměrů obrázků
+(geometrie je přibližná). Vypnout lze volbou
+`town_viewer_dlc_enabled = false`.
+
+Dodaná složka spritů je volitelná rychlejší a přesnější
+cesta a má přednost před DLC. Provozovatel ji může
+zkopírovat například ze složky `webpanel/data` jiného
+serveru do `assets/town-viewer/` (volba
+`town_viewer_assets_dir` v config.toml, prostředí
 `GSR_TOWN_VIEWER_ASSETS_DIR`):
 
 ```text
@@ -834,10 +851,12 @@ assets/town-viewer/lite/            (volitelně)
 ```
 
 Katalog se přenačítá při změně souboru, restart není
-potřeba. Bez katalogu a obrázků viewer funguje
-schematicky (izometrické půdorysy s názvy) a UI řekne,
-kam assety patří. V release balíčcích je jen prázdná
-složka `assets/town-viewer/` s README, žádné herní assety.
+potřeba. UI i API uvádějí zdroj spritů (dodaná složka /
+DLC / schematický režim) a stav indexace DLC. Bez
+dodaných spritů i bez DLC viewer funguje schematicky
+(izometrické půdorysy s názvy) a UI řekne, kam assety
+patří. V release balíčcích je jen prázdná složka
+`assets/town-viewer/` s README, žádné herní assety.
 
 ## Provoz (Fáze 5)
 

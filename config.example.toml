@@ -301,12 +301,35 @@ town_cache_mb = 64
 # Adresář se sprite katalogem a obrázky pro town viewer
 # v dashboardech (sprite_catalog.json + buildings/…, lite/…
 # ve struktuře normal serveru, například kopie webpanel/data).
-# Assety nejsou součástí Project Eden; bez nich viewer
-# kreslí schematicky. Změna platí po restartu.
+# Assety nejsou součástí Project Eden. Dodané sprity mají
+# přednost, jinak si viewer sprity vytáhne přímo z DLC
+# (viz níže); bez obojího kreslí schematicky. Změna platí
+# po restartu.
 # EN: Folder with the sprite catalog and images for the
 # dashboard town viewer (sprite_catalog.json + buildings/…,
 # lite/… in the normal-server layout, e.g. a copy of
-# webpanel/data). Assets are not part of Project Eden;
-# without them the viewer draws schematically. Restart
-# to apply.
+# webpanel/data). Assets are not part of Project Eden.
+# Supplied sprites win, otherwise the viewer pulls sprites
+# directly from the DLC (below); without either it draws
+# schematically. Restart to apply.
 town_viewer_assets_dir = "assets/town-viewer"
+# Přímý zdroj spritů town vieweru z DLC: true (výchozí) =
+# stačí úplné DLC v dlc_directory a viewer si sprity najde
+# v balíčcích sám (indexace na pozadí, převod .rgb/.bcell
+# na PNG). Dodaná složka spritů výše je volitelná rychlejší
+# a přesnější cesta. false = jen dodané sprity.
+# EN: Direct DLC sprite source for the town viewer: true
+# (default) = complete DLC in dlc_directory is enough and
+# the viewer finds sprites in the packages itself
+# (background indexing, .rgb/.bcell converted to PNG). The
+# supplied sprite folder above is an optional faster and
+# more precise path. false = supplied sprites only.
+town_viewer_dlc_enabled = true
+# Cache adresář town vieweru: index DLC balíčků (s otiskem,
+# při nezměněném DLC se neindexuje znovu) a převedené PNG
+# sprity. Do DLC složky se nikdy nezapisuje.
+# EN: Town viewer cache folder: the DLC package index (with
+# a fingerprint, unchanged DLC is not re-indexed) and
+# converted PNG sprites. Nothing is ever written into the
+# DLC folder.
+town_viewer_cache_dir = "cache/town-viewer"

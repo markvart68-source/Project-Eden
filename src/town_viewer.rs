@@ -4,9 +4,11 @@
 //! Katalog (`sprite_catalog.json`) ani sprite obrázky nejsou
 //! součástí Project Eden – provozovatel je může zkopírovat
 //! například z `webpanel/data` jiného serveru do adresáře
-//! `town_viewer_assets_dir`. Bez katalogu viewer funguje
-//! schematicky: API vrátí geometrii ze slovníků názvů jen
-//! jako názvy a UI kreslí izometrické půdorysy.
+//! `town_viewer_assets_dir`. Bez dodaných spritů si viewer
+//! sprity vytáhne přímo z DLC provozovatele (viz
+//! `town_viewer_dlc`), včetně syntetického katalogu z BSv2
+//! názvů; bez obojího funguje schematicky: API vrátí názvy
+//! ze slovníků a UI kreslí izometrické půdorysy.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -239,6 +241,10 @@ pub struct ViewerSprite {
     /// flippedSnow (jen varianty, které katalog uvádí;
     /// neutral vždy).
     pub paths: BTreeMap<&'static str, String>,
+    /// Odkud se sprite vezme: "assets" (dodaná složka),
+    /// "dlc" (přímo z DLC), "dlc-indexing" (indexace běží)
+    /// nebo "schematic" (sprite není k dispozici).
+    pub source: &'static str,
 }
 
 /// Jeden objekt města (budova/dekorace).
@@ -293,6 +299,15 @@ pub struct TownLayout {
     pub catalog_entries: usize,
     pub catalog_error: Option<String>,
     pub objects_with_sprite: usize,
+    /// Celkový zdroj spritů: "assets" | "dlc" | "mixed" |
+    /// "dlc-indexing" | "schematic".
+    pub sprite_source: &'static str,
+    /// Stav indexace DLC: "disabled" | "idle" | "indexing" |
+    /// "ready" | "empty" | "error".
+    pub dlc_index_status: &'static str,
+    pub dlc_packages: usize,
+    pub dlc_entries: usize,
+    pub dlc_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -347,6 +362,7 @@ fn viewer_sprite(entry: &SpriteEntry) -> ViewerSprite {
         flipped_frame_origin_x: entry.flipped_frame_origin_x,
         flipped_frame_origin_y: entry.flipped_frame_origin_y,
         paths,
+        source: "schematic",
     }
 }
 
@@ -370,6 +386,11 @@ pub fn town_layout(bytes: &[u8], catalog_state: &CatalogState) -> TownLayout {
         catalog_entries: catalog.map_or(0, SpriteCatalog::len),
         catalog_error: catalog_state.error.clone(),
         objects_with_sprite: 0,
+        sprite_source: "schematic",
+        dlc_index_status: "idle",
+        dlc_packages: 0,
+        dlc_entries: 0,
+        dlc_error: None,
     };
     if bytes.is_empty() {
         layout.status = "empty";

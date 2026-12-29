@@ -306,9 +306,21 @@ pub struct Config {
     /// Adresář se sprite katalogem a obrázky pro town viewer
     /// v dashboardech (`sprite_catalog.json` + `buildings/…`,
     /// `lite/…` ve struktuře normal serveru). Assety nejsou
-    /// součástí Project Eden; bez nich viewer kreslí
-    /// schematicky. Změna platí po restartu.
+    /// součástí Project Eden; dodané sprity mají přednost před
+    /// DLC, bez obojího viewer kreslí schematicky. Změna platí
+    /// po restartu.
     pub town_viewer_assets_dir: PathBuf,
+    /// Přímý zdroj spritů town vieweru z DLC: true (výchozí) =
+    /// viewer si sprity vytáhne sám z balíčků v `dlc_directory`
+    /// (indexace na pozadí, převod `.rgb`/`.bcell` na PNG),
+    /// stačí úplné DLC. Dodaná složka spritů je volitelná
+    /// rychlejší/přesnější cesta. false = jen dodané sprity,
+    /// jinak schematický režim. Změna platí po restartu.
+    pub town_viewer_dlc_enabled: bool,
+    /// Cache adresář town vieweru pro index DLC balíčků
+    /// a převedené PNG sprity. Nikdy se nezapisuje do DLC
+    /// složky. Změna platí po restartu.
+    pub town_viewer_cache_dir: PathBuf,
 }
 
 /// Debug záměrně nevypisuje tajemství (admin_key, jwt_secret,
@@ -399,6 +411,8 @@ impl Default for Config {
             integrity_check_on_start: true,
             town_cache_mb: 64,
             town_viewer_assets_dir: PathBuf::from("assets/town-viewer"),
+            town_viewer_dlc_enabled: true,
+            town_viewer_cache_dir: PathBuf::from("cache/town-viewer"),
         }
     }
 }
@@ -638,6 +652,12 @@ impl Config {
         if let Ok(v) = std::env::var("GSR_TOWN_VIEWER_ASSETS_DIR") {
             self.town_viewer_assets_dir = PathBuf::from(v);
         }
+        if let Ok(v) = std::env::var("GSR_TOWN_VIEWER_DLC_ENABLED") {
+            self.town_viewer_dlc_enabled = parse_env("GSR_TOWN_VIEWER_DLC_ENABLED", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TOWN_VIEWER_CACHE_DIR") {
+            self.town_viewer_cache_dir = PathBuf::from(v);
+        }
         Ok(())
     }
 }
@@ -692,6 +712,8 @@ mod tests {
             c.town_viewer_assets_dir,
             PathBuf::from("assets/town-viewer")
         );
+        assert!(c.town_viewer_dlc_enabled);
+        assert_eq!(c.town_viewer_cache_dir, PathBuf::from("cache/town-viewer"));
         assert_eq!(c.database_path(), PathBuf::from("data/users.db"));
     }
 

@@ -864,9 +864,27 @@ decorations and snow sprite variants, and view reset.
 Only the visible area is drawn and sprites load lazily.
 
 The sprite catalog and images are not part of Project
-Eden. The operator can copy them for example from another
-server's `webpanel/data` folder into `assets/town-viewer/`
-(config option `town_viewer_assets_dir`, environment
+Eden. **Complete DLC in `dlc/` is enough** and the viewer
+pulls sprites directly from the DLC packages
+(Game/Menu/BuildDecoGame and similar): packages are indexed
+in the background on first use (the dashboard does not wait
+for indexing, the UI shows the state and reloads itself
+when done), sprites are found by their BSv2 name from the
+gamescripts including snow/flipped variants, `.rgb`
+(RGBA4444 and RGBA8888) and the first `.bcell` frame are
+decoded to PNG by a built-in decoder, and results are
+cached in `town_viewer_cache_dir` (default
+`cache/town-viewer`, index with a package fingerprint;
+nothing is ever written into `dlc/`). Without a supplied
+catalog a synthetic one is built from BSv2 names and image
+sizes (approximate geometry). Disable with
+`town_viewer_dlc_enabled = false`.
+
+A supplied sprite folder is an optional faster and more
+precise path and wins over the DLC. The operator can copy
+it for example from another server's `webpanel/data` folder
+into `assets/town-viewer/` (config option
+`town_viewer_assets_dir`, environment
 `GSR_TOWN_VIEWER_ASSETS_DIR`):
 
 ```text
@@ -876,7 +894,9 @@ assets/town-viewer/lite/            (optional)
 ```
 
 The catalog reloads when the file changes, no restart
-needed. Without a catalog and images the viewer draws
+needed. The UI and API report the sprite source (supplied
+folder / DLC / schematic) and the DLC indexing state.
+Without supplied sprites and without DLC the viewer draws
 schematically (isometric footprints with names) and the
 UI says where the assets belong. Release packages contain
 only an empty `assets/town-viewer/` folder with a README,

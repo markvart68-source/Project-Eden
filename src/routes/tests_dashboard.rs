@@ -69,6 +69,7 @@ fn fixture_with_https(https_enabled: bool) -> Fixture {
         backup_directory: backup_dir.clone(),
         dlc_directory: dir.join("dlc"),
         town_viewer_assets_dir: dir.join("town-viewer-assets"),
+        town_viewer_cache_dir: dir.join("town-viewer-cache"),
         https_enabled,
         ..Config::default()
     };
@@ -3179,4 +3180,127 @@ async fn town_viewer_layout_sprite_and_permissions() {
     let response = call(&fx.app, "GET", "/userdash", &user_auth, Body::empty()).await;
     assert_eq!(response.status, StatusCode::OK);
     assert!(response.text().contains("tv-canvas"));
+}
+
+#[tokio::test]
+async fn town_viewer_sprites_directly_from_dlc() {
+    use prost::Message;
+    use std::io::Write as _;
+    let fx = fixture();
+    let land = crate::proto::data::LandMessage {
+        id: Some("111".to_owned()),
+        user_data: Some(crate::proto::data::land_message::UserData {
+            level: Some(12),
+            ..Default::default()
+        }),
+        building_data: vec![crate::proto::data::land_message::BuildingData {
+            header: Some(crate::proto::data::land_message::EntityHeader { id: Some(10) }),
+            building: Some(1),
+            position_x: Some(4.0),
+            position_y: Some(5.0),
+            build_state: Some(5),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let land_path = fx.state.config.data_directory.join("111").join("111.land");
+    std::fs::write(&land_path, land.encode_to_vec()).unwrap();
+    fx.state.town_cache.invalidate("111");
+
+    // Syntetický DLC balíček: vnější zip s položkami 0/1,
+    // uvnitř .rgb sprite Simpsonova domu (vlastní testovací
+    // obrázek, žádný herní asset). Žádný dodaný katalog.
+    let mut rgb = vec![0, 0, 0, 0x20, 4, 0, 2, 0];
+    for _ in 0..8 {
+        rgb.extend_from_slice(&0xfe2fu16.to_le_bytes());
+    }
+    let zip_bytes = |entries: &[(&str, &[u8])]| {
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, data) in entries {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    };
+    let nested = zip_bytes(&[("simpsonshouse.rgb", &rgb)]);
+    let package = zip_bytes(&[("0", b"BGrm index"), ("1", &nested)]);
+    let dlc_dir = fx.state.config.dlc_directory.join("4.69");
+    std::fs::create_dir_all(&dlc_dir).unwrap();
+    std::fs::write(dlc_dir.join("BuildDecoGame-25-r497432-ABC.zip"), package).unwrap();
+
+    let cookie = admin_cookie(&fx.app).await;
+    let auth = [("cookie", cookie.as_str())];
+    // Indexace běží na pozadí; layout se opakuje, dokud není
+    // zdroj spritů DLC (syntetický katalog z BSv2 názvů).
+    let mut json = serde_json::Value::Null;
+    for _ in 0..200 {
+        let response = call(
+            &fx.app,
+            "GET",
+            "/dashboard/api/savefiles/town-layout?mayhemId=111",
+            &auth,
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+        json = response.json();
+        if json["spriteSource"] == "dlc" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(json["spriteSource"], "dlc", "{json}");
+    assert_eq!(json["dlcIndexStatus"], "ready");
+    assert_eq!(json["sprites"]["1"]["source"], "dlc");
+    assert_eq!(json["objectsWithSprite"], 1);
+
+    // Sprite se převede z DLC na PNG a cachuje mimo dlc/.
+    let uri =
+        "/dashboard/api/town-viewer/sprite?path=buildings%2Fsimpsonshouse%2FNeutral%2FNeutral.webp";
+    let response = call(&fx.app, "GET", uri, &auth, Body::empty()).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert!(response.body.starts_with(b"\x89PNG"));
+    assert_eq!(response.headers.get("x-town-viewer-source").unwrap(), "dlc");
+    let response = call(&fx.app, "GET", uri, &auth, Body::empty()).await;
+    assert_eq!(
+        response.headers.get("x-town-viewer-source").unwrap(),
+        "dlc-cache"
+    );
+    assert!(fx.dir.join("town-viewer-cache/dlc-index.json").is_file());
+
+    // Snow i flipped bez vlastní varianty v DLC: neutrální
+    // obrázek (flipped překlopí server).
+    for variant_uri in [
+        "/dashboard/api/town-viewer/sprite?path=buildings%2Fsimpsonshouse%2FSnow%2FSnow.webp",
+        "/dashboard/api/town-viewer/sprite?path=buildings%2Fsimpsonshouse%2FNeutral%2FFlipped.webp",
+    ] {
+        let response = call(&fx.app, "GET", variant_uri, &auth, Body::empty()).await;
+        assert_eq!(response.status, StatusCode::OK, "{variant_uri}");
+        assert!(response.body.starts_with(b"\x89PNG"));
+    }
+
+    // Dodaný sprite má přednost před DLC.
+    let sprite_dir = fx
+        .dir
+        .join("town-viewer-assets/buildings/simpsonshouse/Neutral");
+    std::fs::create_dir_all(&sprite_dir).unwrap();
+    std::fs::write(sprite_dir.join("Neutral.webp"), b"supplied-webp").unwrap();
+    let response = call(&fx.app, "GET", uri, &auth, Body::empty()).await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.body, b"supplied-webp");
+    assert_eq!(
+        response.headers.get("x-town-viewer-source").unwrap(),
+        "assets"
+    );
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/savefiles/town-layout?mayhemId=111",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.json()["spriteSource"], "assets");
 }

@@ -12,3 +12,4 @@ dlc/*
 *.db-shm
 .env
 *.exe
+cache/

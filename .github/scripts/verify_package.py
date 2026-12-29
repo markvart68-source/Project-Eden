@@ -113,6 +113,7 @@ def is_forbidden(path: str) -> bool:
         or base == "sprite_catalog.json"  # herní assety do balíčku nepatří
         or (path.startswith("assets/town-viewer/")
             and base.rsplit(".", 1)[-1].lower() in {"webp", "png", "jpg", "jpeg", "gif"})
+        or path.startswith("cache/")  # index DLC a převedené sprity
         or base == "latest.log"
         or base.lower().endswith(".old")
     )
@@ -274,6 +275,12 @@ def self_test() -> int:
     check(
         "sprite katalog v balíčku",
         [*windows, "assets/town-viewer/sprite_catalog.json"],
+        "windows",
+        False,
+    )
+    check(
+        "town viewer cache v balíčku",
+        [*windows, "cache/town-viewer/dlc-index.json"],
         "windows",
         False,
     )
