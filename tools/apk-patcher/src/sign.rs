@@ -23,8 +23,8 @@ use cipher::block_padding::Pkcs7;
 use hmac::Hmac;
 use hmac::Mac as _;
 use rsa::Pkcs1v15Sign;
-use rsa::RsaPrivateKey;
-use rsa::RsaPublicKey;
+use rsa::PrivateKey;
+use rsa::PublicKey;
 use rsa::pkcs8::DecodePrivateKey as _;
 use rsa::traits::PublicKeyParts as _;
 use sha1::Digest as _;
@@ -35,7 +35,7 @@ use crate::is_signature_file;
 /// Podpisový klíč: RSA soukromý klíč a certifikát v DER.
 #[derive(Clone)]
 pub struct SigningKey {
-    private: RsaPrivateKey,
+    private: PrivateKey,
     certificate_der: Vec<u8>,
 }
 
@@ -331,10 +331,10 @@ fn der_name(common_name: &str) -> Vec<u8> {
     ])
 }
 
-fn spki_der(public: &RsaPublicKey) -> Vec<u8> {
+fn spki_der(public: &PublicKey) -> Vec<u8> {
     let rsa_public = der_seq(&[
-        der_int(&public.n().to_bytes_be()),
-        der_int(&public.e().to_bytes_be()),
+        der_int(&public.n().to_be_bytes()),
+        der_int(&public.e().to_be_bytes()),
     ]);
     let mut bit_string = vec![0u8];
     bit_string.extend_from_slice(&rsa_public);
@@ -344,9 +344,9 @@ fn spki_der(public: &RsaPublicKey) -> Vec<u8> {
     ])
 }
 
-fn rsa_sign(private: &RsaPrivateKey, data: &[u8]) -> Result<Vec<u8>, String> {
+fn rsa_sign(private: &PrivateKey, data: &[u8]) -> Result<Vec<u8>, String> {
     private
-        .sign(Pkcs1v15Sign::new::<sha2::Sha256>(), &sha256(data))
+        .sign(Pkcs1v15Sign::new::<rsa::sha2::Sha256>(), &sha256(data))
         .map_err(|err| format!("RSA podpis selhal: {err}"))
 }
 
@@ -354,10 +354,10 @@ impl SigningKey {
     /// Vygeneruje nový RSA-2048 klíč se samopodepsaným
     /// certifikátem CN=Project Eden na 30 let.
     pub fn generate() -> Result<Self, String> {
-        let mut rng = rsa::rand_core::OsRng;
-        let private = RsaPrivateKey::new(&mut rng, 2048)
+        let mut rng = getrandom::SysRng;
+        let private = PrivateKey::new(&mut rng, 2048)
             .map_err(|err| format!("generování RSA klíče selhalo: {err}"))?;
-        let public = RsaPublicKey::from(&private);
+        let public = PublicKey::from(&private);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -407,7 +407,7 @@ impl SigningKey {
     }
 
     fn public_key_der(&self) -> Vec<u8> {
-        spki_der(&RsaPublicKey::from(&self.private))
+        spki_der(&PublicKey::from(&self.private))
     }
 
     fn private_key_pkcs8_der(&self) -> Result<Vec<u8>, String> {
@@ -826,7 +826,7 @@ impl SigningKey {
         } else {
             key_bag.value.clone()
         };
-        let private = RsaPrivateKey::from_pkcs8_der(&private_der)
+        let private = PrivateKey::from_pkcs8_der(&private_der)
             .map_err(|_| "soukromý klíč v keystore není RSA PKCS8 klíč".to_owned())?;
         let cert_bag = bags
             .iter()
