@@ -11,35 +11,34 @@ Technical and developer documentation lives in [`docs/`](docs/README.md).
 The GitHub Wiki is a landing page for operators, players and developers
 and links into `docs/`, the versioned source of truth.
 
-## Alpha release v0.1.0-alpha.18
+## Alpha release v0.1.0-alpha.19
 
 The current alpha (29 Dec 2026) is compiled and packaged for Windows and
 Ubuntu, with no need to install Rust:
 
-- `Project-Eden-v0.1.0-alpha.18-windows-x64.zip` – unzip and double-click
+- `Project-Eden-v0.1.0-alpha.19-windows-x64.zip` – unzip and double-click
   `Project-Eden.exe`; the dashboard opens in your browser.
-- `Project-Eden-v0.1.0-alpha.18-ubuntu-x64.tar.gz` – unzip and run
+- `Project-Eden-v0.1.0-alpha.19-ubuntu-x64.tar.gz` – unzip and run
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – package checksums.
 - `sbom-server.cdx.json` and `sbom-launcher.cdx.json` – SBOM files;
   packages and SBOMs carry GitHub build-provenance attestation.
 
 Packages are in Releases:
-[v0.1.0-alpha.18](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.18).
+[v0.1.0-alpha.19](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.19).
 Changes and known limitations are in [CHANGELOG.md](CHANGELOG.md).
 
-New in alpha.18: completed English dashboard translation and a
-dark-mode audit, APK patcher fixes found on a real device
-(native library offsets, exact addresses without padding, and a
-dex string-order guard), and startup endpoints for the real
-4.69.5 client including trailing-slash variants
-(`protoWholeLandToken`, `protoland`, `pinEvents` and more) with
-faster DLC streaming. The standalone patcher CLI binary is not in
-the packages; build it with cargo (see `docs/apk-patcher.md`).
+New in alpha.19: town saving for the real 4.69.5 client —
+the server decompresses gzip/deflate protobuf bodies before
+validation, telemetry (`trackinglog`, `clienttelemetry`) no
+longer returns 404/500, and device registration
+`POST /games/48302/devices` is accepted. The standalone
+patcher CLI binary is not in the packages; build it with
+cargo (see `docs/apk-patcher.md`).
 
-> The real 4.69.5 client connects to the server and downloads DLC;
-> full end-to-end gameplay and sending verification codes via
-> SMTP/TSTO have not been verified live yet.
+> The real 4.69.5 client connects to the server, downloads DLC
+> and loads its town; full end-to-end gameplay and sending
+> verification codes via SMTP/TSTO have not been verified live yet.
 
 ## Screenshots
 

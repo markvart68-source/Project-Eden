@@ -16,7 +16,7 @@ Automatické kontroly, balíčky, SBOM, atestace a postup vydání.
   image používá Rust z `rust:1-slim-trixie`). Clippy
   `pedantic` + `nursery` běží v CI jen jako warn.
 - **Release** (`.github/workflows/release.yml`): stačí vytvořit
-  a pushnout tag verze, např. `v0.1.0-alpha.18` (nebo tag vytvořit
+  a pushnout tag verze, např. `v0.1.0-alpha.19` (nebo tag vytvořit
   v GitHub UI v sekci Releases → Draft a new release), a Actions
   sám zkompiluje Windows i Ubuntu balíčky, oba ověří skriptem
   `.github/scripts/verify_package.py` (očekávané soubory vč.
