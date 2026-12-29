@@ -3498,6 +3498,76 @@ async fn dlc_check(State(state): State<AppState>, headers: HeaderMap) -> Respons
     .await
 }
 
+/// POST /dashboard/api/import – import z jiného serveru
+/// (viz [`crate::importer`]). Jen plný admin; tělo:
+/// `{"source": "<cesta>", "dryRun": true, "overwrite": false}`.
+/// Bez `dryRun: false` + `confirm: true` jen náhled. Těžký
+/// endpoint má vlastní rate limit na aktéra.
+async fn import_run(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    let actor = match require_full_admin(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    // Rate limit: max 10 běhů (náhled i import) za 10 minut
+    // na aktéra – náhled čte a validuje všechna města zdroje.
+    {
+        use std::sync::{Mutex, OnceLock};
+        static LIMITER: OnceLock<Mutex<crate::rate_limit::SlidingWindowLimiter>> = OnceLock::new();
+        let limiter = LIMITER.get_or_init(|| Mutex::new(Default::default()));
+        if let Ok(mut guard) = limiter.lock()
+            && let Some(retry_after) =
+                guard.check(&actor.actor, 10, std::time::Duration::from_secs(600))
+        {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, retry_after.as_secs().to_string())],
+                axum::Json(json!({"success": false,
+                    "error": "Příliš mnoho importů/náhledů, zkus to později."})),
+            )
+                .into_response();
+        }
+    }
+    let body = json_body(&body);
+    let Some(source) = str_field(&body, "source") else {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"success": false, "error": "Missing source"})),
+        )
+            .into_response();
+    };
+    let overwrite = body
+        .get("overwrite")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    // Skutečný import jen s výslovným potvrzením; jinak náhled.
+    let dry_run = !(body.get("dryRun").and_then(Value::as_bool) == Some(false)
+        && body.get("confirm").and_then(Value::as_bool) == Some(true));
+    blocking(move || {
+        match crate::importer::run_import(
+            &state.db,
+            &state.config.data_directory,
+            Some(&state.backups),
+            Path::new(&source),
+            crate::importer::ImportOptions { overwrite },
+            dry_run,
+            &actor.actor,
+            actor.role_str(),
+        ) {
+            Ok(report) => axum::Json(json!({
+                "success": report.errors.is_empty(),
+                "report": report,
+            }))
+            .into_response(),
+            Err(err) => (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"success": false, "error": err.to_string()})),
+            )
+                .into_response(),
+        }
+    })
+    .await
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/players/current", get(players_current))
@@ -3564,5 +3634,6 @@ pub fn router() -> Router<AppState> {
         .route("/backups/create", post(backups_create))
         .route("/backups/delete", post(backups_delete))
         .route("/backups/restore", post(backups_restore))
+        .route("/import", post(import_run))
         .layer(axum::extract::DefaultBodyLimit::max(52_428_800))
 }

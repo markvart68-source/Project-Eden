@@ -64,7 +64,7 @@ sloupce té tabulky. Bez externího CDN, v rámci CSP dashboardu.
 
 ## Bezpečnost příkazů
 
-- Destruktivní příkazy (`user ban/unban`, `town import`,
+- Destruktivní příkazy (`user ban/unban`, `town import`, `import`,
   `db query` zápisy, `db vacuum`) vyžadují `--yes` a předem
   vytvoří zálohu; když záloha selže, příkaz neproběhne.
 - Výpisy nikdy neobsahují tokeny, hesla ani klíče;

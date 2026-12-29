@@ -247,7 +247,7 @@ details are in
 The server has terminal commands that also work without a
 running server: `project-eden-server --help`, `status`,
 `doctor`, `config validate|show`, `backup create|list|verify`,
-`user list|search|ban|unban`, `town export|import|analyze`,
+`user list|search|ban|unban`, `town export|import|analyze`, `import`,
 `dlc check|index|build`, `update check`, `logs tail`,
 `crash list|show|dump`, `event list|schedule` and `db …`.
 Install bash, zsh, fish or PowerShell completions with
@@ -264,6 +264,15 @@ the admin dashboard. The optional diagnostic memory dump is
 off by default and stays local. Details:
 [docs/commands.md](docs/commands.md) and
 [docs/operations.md](docs/operations.md).
+
+Moving from another server: `project-eden-server import <path>`
+imports accounts, towns, friends and avatars from a copy of
+another server folder (`data/users.db`) or a JSON export.
+Without `--yes` it only previews conflicts and invalid items;
+a backup is created before importing, existing data is not
+overwritten without `--overwrite`, and tokens/passwords are
+never imported. The admin dashboard Backups section offers
+the same. Details: [docs/import.md](docs/import.md).
 
 ## Troubleshooting
 

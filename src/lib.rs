@@ -45,6 +45,7 @@ pub mod friend_visits;
 pub mod game_browser;
 pub mod game_data;
 pub mod game_names;
+pub mod importer;
 pub mod integrity;
 pub mod logging;
 pub mod metrics;

@@ -486,6 +486,35 @@ impl Database {
         Ok(self.lock().execute(sql, params![new_value, mayhem_id])?)
     }
 
+    /// Přepsání účtu importem z jiného serveru (jen stejné
+    /// MayhemId, viz [`crate::importer`]): jméno, e-mail, cred
+    /// a poslední hraní. Tokeny/session se nemění ani
+    /// neimportují; `None` hodnoty přepíší na NULL jen tam,
+    /// kde to dává smysl (jméno/e-mail), cred/čas se při
+    /// `None` ponechají.
+    pub fn update_imported_user(
+        &self,
+        mayhem_id: &str,
+        user_name: Option<&str>,
+        user_email: Option<&str>,
+        user_cred: Option<i64>,
+        last_played_time: Option<i64>,
+    ) -> Result<usize, DbError> {
+        Ok(self.lock().execute(
+            "UPDATE UserData SET UserName = ?1, UserEmail = ?2,
+                UserCred = COALESCE(?3, UserCred),
+                LastPlayedTime = COALESCE(?4, LastPlayedTime)
+             WHERE MayhemId = ?5",
+            params![
+                user_name,
+                user_email,
+                user_cred,
+                last_played_time,
+                mayhem_id
+            ],
+        )?)
+    }
+
     pub fn delete_user_by_mayhem_id(&self, mayhem_id: &str) -> Result<usize, DbError> {
         let conn = self.lock();
         conn.execute(

@@ -247,6 +247,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "project-eden-server town export --player 123 --output homer.land"
     ),
     cmd!(destructive "Města", "Towns", ["town", "import"], "town import --player <mayhemId> --input <soubor.land> [--yes] [--config <config.toml>]", "Bez --yes jen náhled analýzy; s --yes zálohuje původní město a atomicky importuje validované město.", "Without --yes only an analysis preview; with --yes backs up the old town and atomically imports a validated town.", "project-eden-server town import --player 123 --input homer.land --yes"),
+    cmd!(destructive "Hráči", "Players", ["import"], "import <cesta> [--yes] [--overwrite] [--json] [--config <config.toml>]", "Import účtů, měst, přátel a avatarů z kopie složky jiného serveru (data/users.db) nebo JSON exportu. Bez --yes jen náhled s konflikty a neplatnými položkami; s --yes nejdřív záloha, existující data se nepřepíšou bez --overwrite a tokeny/hesla se nikdy neimportují.", "Import accounts, towns, friends and avatars from a copy of another server folder (data/users.db) or a JSON export. Without --yes only a preview with conflicts and invalid items; with --yes a backup is made first, existing data is not overwritten without --overwrite, and tokens/passwords are never imported.", "project-eden-server import ../normal-copy --yes"),
     cmd!(
         "DLC",
         "DLC",
@@ -726,6 +727,7 @@ mod tests {
             &["backup", "verify"][..],
             &["user", "ban"][..],
             &["town", "import"][..],
+            &["import"][..],
             &["dlc", "index"][..],
             &["dlc", "build"][..],
             &["update", "check"][..],

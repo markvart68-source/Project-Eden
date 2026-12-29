@@ -8,6 +8,7 @@ Technická a vývojová dokumentace je v této složce a verzuje se spolu s kód
 - [Příkazy](commands.md) — CLI nápověda, autocomplete, SQL konzole a nové příkazy.
 - [Provoz a odolnost](operations.md) — autorestart, crash logy a diagnostický memory dump.
 - [APK patcher](apk-patcher.md) — vlastní Rust patcher klienta, podpis a omezení.
+- [Import z jiného serveru](import.md) — náhled, konflikty, záloha a pravidla importu účtů/měst/přátel/avatarů.
 
 ## Technická dokumentace
 

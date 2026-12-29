@@ -8,6 +8,18 @@
   <span class="dash-msg" id="msg"></span>
 </div>
 <pre class="dash-pre" id="list">{{ ui.t.loading }}</pre>
+<h2>{{ ui.t.import_title }}</h2>
+<p>{{ ui.t.import_intro }}</p>
+<div class="dash-row">
+  <input type="text" id="import-source" size="52" placeholder="{{ ui.t.import_source }}">
+  <label><input type="checkbox" id="import-overwrite"> {{ ui.t.import_overwrite }}</label>
+</div>
+<div class="dash-row">
+  <button onclick="runImport(true)">{{ ui.t.import_preview }}</button>
+  <button onclick="runImport(false)">{{ ui.t.import_apply }}</button>
+  <span class="dash-msg" id="import-msg"></span>
+</div>
+<pre class="dash-pre" id="import-report"></pre>
 {% endblock %}
 {% block scripts %}
 <script>
@@ -21,6 +33,20 @@ async function createBackup(){
   document.getElementById('msg').textContent =
     (r.data && (r.data.message || r.data.error)) || r.text;
   loadBackups();
+}
+async function runImport(dryRun){
+  const source = document.getElementById('import-source').value.trim();
+  const overwrite = document.getElementById('import-overwrite').checked;
+  if (!source) return;
+  if (!dryRun && !confirm('{{ ui.t.import_apply }}: ' + source)) return;
+  document.getElementById('import-msg').textContent = '{{ ui.t.loading }}';
+  const r = await api('/dashboard/api/import', {method:'POST', body: JSON.stringify({
+    source: source, dryRun: dryRun, confirm: !dryRun, overwrite: overwrite})});
+  document.getElementById('import-msg').textContent =
+    (r.data && r.data.error) || '';
+  document.getElementById('import-report').textContent =
+    r.data ? JSON.stringify(r.data.report || r.data, null, 2) : r.text;
+  if (!dryRun) loadBackups();
 }
 loadBackups();
 </script>

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Added
+
+- Importer from another server: `project-eden-server import
+  <path>` (and the admin dashboard Backups section /
+  `POST /dashboard/api/import`, full admin only, rate
+  limited) imports accounts, towns, friends and avatars
+  from a read-only copy of another server folder
+  (`data/users.db` + `<mayhemId>/…`, schema-compatible with
+  the original GameServer-Reborn) or a generic JSON export
+  with base64 towns/avatars. Without `--yes` / confirmation
+  it only previews: counts of accounts, towns, friends and
+  avatars, conflicts with existing data and invalid items.
+  A backup is created before importing, existing accounts,
+  towns and avatars are never overwritten without explicit
+  `--overwrite` (same MayhemId only; name/e-mail/UserId
+  collisions with another account are always skipped),
+  towns are validated and stored atomically via town_store,
+  and tokens, sessions, access codes and passwords are
+  never imported or logged. Every run is audit-logged.
+  See `docs/import.md` for the export format and limits.
+
 ### Fixed
 
 - DLC download completeness and resume: packages and the index

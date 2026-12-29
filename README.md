@@ -239,7 +239,7 @@ nesmí přepsat. Technické detaily jsou v
 Server má příkazy pro terminál i bez běžícího serveru:
 `project-eden-server --help`, `status`, `doctor`,
 `config validate|show`, `backup create|list|verify`,
-`user list|search|ban|unban`, `town export|import|analyze`,
+`user list|search|ban|unban`, `town export|import|analyze`, `import`,
 `dlc check|index|build`, `update check`, `logs tail`,
 `crash list|show|dump`, `event list|schedule` a `db …`.
 Autocomplete pro bash, zsh, fish a PowerShell nainstaluje
@@ -256,6 +256,15 @@ dashboardu. Volitelný diagnostický memory dump je výchozí
 vypnutý a zůstává jen lokálně. Detail:
 [docs/commands.md](docs/commands.md) a
 [docs/operations.md](docs/operations.md).
+
+Přesun z jiného serveru: `project-eden-server import <cesta>`
+naimportuje účty, města, přátele a avatary z kopie složky
+jiného serveru (`data/users.db`) nebo JSON exportu. Bez
+`--yes` jen náhled s konflikty a neplatnými položkami; před
+importem se vytvoří záloha, existující data se nepřepíšou bez
+`--overwrite` a tokeny/hesla se nikdy neimportují. Totéž umí
+admin dashboard v sekci Zálohy. Detail:
+[docs/import.md](docs/import.md).
 
 ## Řešení častých problémů
 

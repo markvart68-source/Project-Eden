@@ -25,6 +25,7 @@ const TOP_LEVEL: &[&str] = &[
     "backup",
     "user",
     "town",
+    "import",
     "dlc",
     "update",
     "logs",
@@ -145,6 +146,7 @@ fn positional(args: &[String]) -> Vec<&str> {
                         | "--lobby-time"
                         | "--from"
                         | "--to"
+                        | "--source"
                 )
             {
                 skip_next = true;
@@ -300,6 +302,10 @@ fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             delegated.extend(args.iter().cloned());
             crate::dlc_cli::handle_cli_args(&delegated).unwrap_or(2)
         }
+        "import" if args.iter().any(|a| matches!(a.as_str(), "--help" | "-h")) => {
+            let _ = write!(out, "{}", commands::render_help(&["import"], english));
+            0
+        }
         _ => {
             if args.iter().any(|a| matches!(a.as_str(), "--help" | "-h")) {
                 let path: Vec<&str> = args
@@ -423,6 +429,7 @@ fn run_command(parsed: &Parsed, out: &mut dyn Write, err: &mut dyn Write) -> i32
         Err(code) => return code,
     };
     match (command, sub) {
+        ("import", _) => cmd_import(&config, &args[1..], out, err, english),
         ("status", _) => cmd_status(&config, out),
         ("doctor", _) => cmd_doctor(parsed, &config, out),
         ("config", "validate") => {
@@ -1132,6 +1139,63 @@ fn cmd_town_import(
             0
         }
         Err(e) => fail(err, &format!("import selhal, původní město zůstává: {e}")),
+    }
+}
+
+/// Import z jiného serveru (viz [`crate::importer`]): bez
+/// `--yes` jen náhled (dry-run), `--overwrite` dovolí přepsat
+/// existující účet/město/avatar se stejným MayhemId. Před
+/// skutečným importem se vytvoří záloha dat.
+fn cmd_import(
+    config: &Config,
+    rest: &[String],
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    english: bool,
+) -> i32 {
+    let source = option(rest, "--source")
+        .map(str::to_owned)
+        .or_else(|| positional(rest).first().map(|v| (*v).to_owned()));
+    let Some(source) = source else {
+        return usage(err, &["import"], english);
+    };
+    let dry_run = !flag(rest, "--yes");
+    let db = match open_db(config, err) {
+        Ok(db) => db,
+        Err(code) => return code,
+    };
+    let manager = backups(config);
+    match crate::importer::run_import(
+        &db,
+        &config.data_directory,
+        Some(&manager),
+        Path::new(&source),
+        crate::importer::ImportOptions {
+            overwrite: flag(rest, "--overwrite"),
+        },
+        dry_run,
+        "cli",
+        "system",
+    ) {
+        Ok(report) => {
+            if flag(rest, "--json") {
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    serde_json::to_string_pretty(&report).unwrap_or_default()
+                );
+            } else {
+                let _ = write!(out, "{}", crate::importer::render_report(&report));
+                if dry_run {
+                    let _ = writeln!(
+                        out,
+                        "Jen náhled. Pro import přidej --yes (předem se vytvoří záloha; existující data přepíše jen --overwrite)."
+                    );
+                }
+            }
+            if report.errors.is_empty() { 0 } else { 1 }
+        }
+        Err(e) => fail(err, &e.to_string()),
     }
 }
 

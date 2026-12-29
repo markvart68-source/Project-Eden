@@ -4148,3 +4148,75 @@ async fn apk_patcher_dashboard_flow_and_permissions() {
     assert_eq!(response.status, StatusCode::BAD_REQUEST);
     assert!(response.text().contains("neznámá verze"));
 }
+
+#[tokio::test]
+async fn import_endpoint_admin_only_preview_and_apply() {
+    let fx = fixture();
+    // Zdrojový JSON export mimo datový adresář.
+    let src = fx.dir.join("import-src");
+    std::fs::create_dir_all(&src).unwrap();
+    let export = json!({"accounts": [
+        {"mayhem_id": "444", "user_id": 1004, "user_name": "Lisa",
+         "user_email": "lisa@example.test", "friends": ["111"]}
+    ]});
+    std::fs::write(src.join("export.json"), export.to_string()).unwrap();
+    let source = src.to_string_lossy().into_owned();
+
+    // Bez přihlášení 401.
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/import",
+        &[],
+        json!({"source": source}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+
+    // Náhled (výchozí) nic nemění.
+    let admin = [("x-admin-key", ADMIN_KEY)];
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/import",
+        &admin,
+        json!({"source": source}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let data = response.json();
+    assert_eq!(data["report"]["dry_run"], true);
+    assert_eq!(data["report"]["accounts_new"], 1);
+    assert_eq!(data["report"]["friends_new"], 1);
+    assert!(fx.state.db.user_by_mayhem_id("444").unwrap().is_none());
+
+    // Bez confirm se i dryRun:false chová jako náhled.
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/import",
+        &admin,
+        json!({"source": source, "dryRun": false}),
+    )
+    .await;
+    assert_eq!(response.json()["report"]["dry_run"], true);
+    assert!(fx.state.db.user_by_mayhem_id("444").unwrap().is_none());
+
+    // Potvrzený import provede změny a vytvoří zálohu.
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/import",
+        &admin,
+        json!({"source": source, "dryRun": false, "confirm": true}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let data = response.json();
+    assert_eq!(data["report"]["imported_accounts"], 1);
+    assert_eq!(data["report"]["imported_friends"], 1);
+    assert!(data["report"]["backup_name"].is_string());
+    assert!(fx.state.db.user_by_mayhem_id("444").unwrap().is_some());
+    let audit = fx.state.db.list_audit_log(10).unwrap();
+    assert!(audit.iter().any(|e| e.action == "import_apply"));
+}
