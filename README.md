@@ -98,17 +98,29 @@ a složky pro data a DLC. Ukázka konfigurace je v `config.example.toml`.
 
 ## Patchování klienta a připojení hráče
 
-Project Eden sám neobsahuje herní klient ani APK patcher. Klient musí být
-upravený tak, aby jeho director, herní API a DLC adresy mířily na tvůj
-server, typicky:
+Project Eden neobsahuje herní klient, ale má vlastní APK patcher
+v Rustu (`tools/apk-patcher/`, binárka `project-eden-apk-patcher`).
+Klient musí být upravený tak, aby jeho director, herní API a DLC
+adresy mířily na tvůj server, typicky:
 
 ```text
 Server: http://<adresa-serveru>:4242
 DLC:    http://<adresa-serveru>:4242/dlc/
 ```
 
-Přesný postup patchování závisí na verzi a buildu klienta. Po spuštění
-serveru ověř:
+Patch vlastním nástrojem (podrobnosti a podpis v
+[docs/apk-patcher.md](docs/apk-patcher.md)):
+
+```sh
+cd tools/apk-patcher && cargo build --release
+./target/release/project-eden-apk-patcher tappedout.apk \
+  --server http://<adresa-serveru>:4242
+```
+
+Výstup je nepodepsaný; před instalací ho podepiš `apksignerem`
+z Android SDK build-tools, nebo použij volbu `--sign` s vlastním
+keystore. Podporované jsou čtyři známé verze nativní knihovny
+klienta; neznámou verzi patcher odmítne. Po spuštění serveru ověř:
 
 - `GET /health` vrací JSON se stavem serveru,
 - admin dashboard se otevře na `/dashboard`,

@@ -1,0 +1,21 @@
+[package]
+name = "project-eden-apk-patcher"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-only"
+description = "Project Eden APK patcher – přesměruje Tapped Out klienta na vlastní server a DLC"
+
+[[bin]]
+name = "project-eden-apk-patcher"
+path = "src/main.rs"
+
+[dependencies]
+sha1 = "0.11"
+sha2 = "0.10"
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -4,6 +4,22 @@
 
 ### Added
 
+- Own Rust APK patcher in `tools/apk-patcher/`
+  (`project-eden-apk-patcher`): points a user-supplied Tapped Out APK
+  at a Project Eden server and DLC URL (`--server`, `--dlc`,
+  `--output`, `--dry-run`/`--check`, Czech and English help). It
+  rewrites the known game/director/DLC addresses (same-length padded
+  replacement in binary files, direct replacement in text files),
+  fixes dex header checksums, patches the four known `libscorpio`
+  builds by SHA-256 fingerprint (rules based on the MIT licensed
+  d-fens/tstoapkpatcher, original implementation), rejects unknown
+  native builds instead of patching blindly, strips the old signature
+  and reports every change. Signing is optional via an external
+  `apksigner`/`zipalign` from Android SDK build-tools (`--sign`,
+  keystore password only via environment); nothing is downloaded and
+  the input APK is never overwritten. Not yet in release packages and
+  not yet verified end-to-end with a real client.
+
 - Command and resilience bundle: one command registry
   (`src/commands.rs`) drives CLI `--help`/`help` (Czech and
   English), shell completions for bash/zsh/fish/PowerShell

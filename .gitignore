@@ -13,3 +13,4 @@ dlc/*
 .env
 *.exe
 cache/
+/tools/apk-patcher/target

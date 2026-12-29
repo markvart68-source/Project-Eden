@@ -99,17 +99,29 @@ example configuration.
 
 ## Client patching and player connection
 
-Project Eden does not include a game client or an APK patcher. The
-client must be patched so its director, game API and DLC addresses point
-at your server, typically:
+Project Eden does not include a game client, but it ships its own
+Rust APK patcher (`tools/apk-patcher/`, binary
+`project-eden-apk-patcher`). The client must be patched so its
+director, game API and DLC addresses point at your server, typically:
 
 ```text
 Server: http://<server-address>:4242
 DLC:    http://<server-address>:4242/dlc/
 ```
 
-Exact patching depends on the client version and build. After starting
-the server, verify:
+Patch with the bundled tool (details and signing in
+[docs/apk-patcher.md](docs/apk-patcher.md)):
+
+```sh
+cd tools/apk-patcher && cargo build --release
+./target/release/project-eden-apk-patcher tappedout.apk \
+  --server http://<server-address>:4242
+```
+
+The output is unsigned; sign it with `apksigner` from Android SDK
+build-tools before installing, or use `--sign` with your own keystore.
+Four known native library builds are supported; unknown builds are
+rejected. After starting the server, verify:
 
 - `GET /health` returns server status JSON,
 - the admin dashboard opens at `/dashboard`,

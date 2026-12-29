@@ -1,0 +1,101 @@
+# APK patcher
+
+Project Eden má vlastní APK patcher v Rustu:
+`tools/apk-patcher/`, binárka `project-eden-apk-patcher`. Přesměruje
+Tapped Out klienta (APK, které dodá uživatel) na vlastní Project Eden
+server a DLC. Patcher neobsahuje ani nestahuje herní klient ani DLC,
+nic nikam neposílá a vstupní APK nikdy nepřepisuje.
+
+## Použití
+
+Sestavení:
+
+```sh
+cd tools/apk-patcher
+cargo build --release
+```
+
+Patch:
+
+```sh
+project-eden-apk-patcher tappedout.apk --server http://192.168.1.42:4242
+```
+
+DLC adresa se odvodí jako `<server>/dlc/`; jinou lze zadat přes
+`--dlc <URL>`. Výstup je `<vstup>-patched.apk`, nebo soubor z
+`--output`. `--dry-run` (alias `--check`) jen vypíše report, co by se
+změnilo, a nic nezapíše. Nápověda je česky i anglicky (`--help`,
+`--help-cs`, `--help-en`).
+
+Report vypíše změněné soubory, počet náhrad adres, zda proběhl nativní
+patch, opravené dex hlavičky a odstraněné podpisové soubory.
+
+## Co patcher mění
+
+- Známé adresy herního serveru (`https://prod.simpsons-ea.com`),
+  director API (`https://syn-dir.sn.eamobile.com`) a DLC serveru se
+  přepíšou na zadané adresy.
+- V textových souborech (JSON, XML, properties a podobné) se adresa
+  nahradí přímo. V binárních souborech (dex, binární XML, ostatní)
+  musí mít nová adresa stejnou délku jako původní, jinak by se
+  rozbily offsety uvnitř souboru; kratší adresa se doplní lomítky na
+  konci cesty. Delší adresa než původní se v binárních souborech
+  odmítne s vysvětlením — použij kratší hostitele nebo IP adresu.
+- Po úpravě `.dex` se přepočítá SHA-1 podpis a Adler-32 kontrolní
+  součet v hlavičce.
+- Nativní knihovny `libscorpio.so` a `libscorpio-neon.so` se patchují
+  podle přesných SHA-256 otisků čtyř známých verzí (arm64-v8a a
+  armeabi-v7a, běžná i neon): přepíše se DLC URL na známém offsetu a
+  instrukce nastavující délku řetězce. Nová DLC URL smí mít nejvýš
+  89 bajtů.
+- Neznámý otisk knihovny patcher odmítne, nikdy nepatchuje naslepo.
+  S `--allow-unknown-native` pokračuje, ale DLC adresa v nativním kódu
+  zůstane původní a klient DLC z tvého serveru stahovat nebude.
+- Původní podpisové soubory (`META-INF/*.SF`, `*.RSA`, `MANIFEST.MF`
+  a podobné) se odstraní, protože po úpravě neplatí.
+
+Pravidla pro nativní knihovny (otisky a offsety) vycházejí z veřejného
+projektu [d-fens/tstoapkpatcher](https://github.com/d-fens/tstoapkpatcher)
+pod licencí MIT; implementace v tomhle repozitáři je vlastní.
+
+## Podpis
+
+Bez podpisu Android APK nenainstaluje. Plný APK Signature Scheme
+(v1/v2/v3) podpis čistě v Rustu bez externích nástrojů patcher zatím
+neumí; místo toho umí po zabalení zavolat `zipalign` a `apksigner`
+z Android SDK build-tools, pokud jsou nainstalované:
+
+```sh
+PROJECT_EDEN_KS_PASS='heslo' project-eden-apk-patcher tappedout.apk \
+  --server http://192.168.1.42:4242 \
+  --sign --keystore muj-klic.jks --key-alias muj-alias
+```
+
+Heslo keystore se předává jen proměnnou prostředí
+`PROJECT_EDEN_KS_PASS`, nikdy jako argument. Cesty k nástrojům lze
+přepsat přes `--apksigner` a `--zipalign`. Nic se samo nestahuje;
+když nástroje chybí, patcher skončí s návodem a nepodepsané APK
+zůstane na disku. Vlastní debug klíč si vytvoříš například přes
+`keytool -genkeypair` z JDK.
+
+## Omezení
+
+- Podporované jsou jen čtyři známé verze `libscorpio` knihoven; jiná
+  verze klienta potřebuje nová pravidla.
+- Adresy delší než původní v binárních souborech nejdou; typická
+  LAN adresa `http://192.168.1.42:4242` je kratší a funguje.
+- Patcher zatím není součástí release balíčků serveru; staví se
+  ze zdrojů přes cargo.
+- Reálný klient a instalace patchnutého APK zatím nejsou ověřené
+  end-to-end; patcher je testovaný na syntetických APK.
+
+## English summary
+
+`project-eden-apk-patcher` (in `tools/apk-patcher/`) points a
+user-supplied Tapped Out APK at a Project Eden server and DLC URL. It
+rewrites the known game/director/DLC addresses, patches the four known
+`libscorpio` builds by SHA-256 fingerprint, fixes dex headers, strips
+the old signature and reports every change. Signing uses an external
+`apksigner`/`zipalign` from Android SDK build-tools when `--sign` is
+given; nothing is downloaded. Native patch rules are based on the MIT
+licensed d-fens/tstoapkpatcher; the implementation here is original.
