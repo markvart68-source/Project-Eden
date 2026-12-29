@@ -121,12 +121,15 @@ async fn run_server() -> anyhow::Result<()> {
     }
 
     let sessions = Arc::new(SessionManager::default());
-    spawn_session_cleanup(Arc::clone(&sessions));
 
     let addr: SocketAddr = format!("{}:{}", config.ip, config.listen_port)
         .parse()
         .with_context(|| format!("neplatná adresa {}:{}", config.ip, config.listen_port))?;
     let state = AppState::new(config, db, sessions).with_config_path(config_path);
+    spawn_session_cleanup(
+        Arc::clone(&state.sessions),
+        Arc::clone(&state.client_disconnects),
+    );
     spawn_backup_scheduler(state.clone());
     project_eden::event_schedule::spawn_scheduler(state.clone());
     project_eden::updater::spawn_startup_check(state.clone());
@@ -258,7 +261,10 @@ async fn run_server() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn spawn_session_cleanup(sessions: Arc<SessionManager>) {
+fn spawn_session_cleanup(
+    sessions: Arc<SessionManager>,
+    client_disconnects: Arc<project_eden::client_disconnect::ClientDisconnectTracker>,
+) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(CLEANUP_INTERVAL);
         loop {
@@ -266,6 +272,16 @@ fn spawn_session_cleanup(sessions: Arc<SessionManager>) {
             let removed = sessions.cleanup_expired();
             if removed > 0 {
                 tracing::debug!(removed, "odstraněny prošlé sessions");
+            }
+            // Zmlklé herní sessions se stanou záznamy
+            // odpojení klienta pro dashboard.
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let disconnects = client_disconnects.expire_idle(now);
+            if disconnects > 0 {
+                tracing::debug!(disconnects, "zaznamenána odpojení klienta");
             }
         }
     });

@@ -164,6 +164,7 @@ Hlavní nastavení je v `config.toml`, ukázka s komentáři v
 | `town_backup_keep`, `town_backup_max_age_days` | strop `.bak` kopií měst na hráče |
 | `town_history_enabled`, `town_history_keep`, `town_history_max_age_days`, `town_history_min_interval_secs` | historie verzí měst a obnova dřívější verze |
 | `public_mode_enabled` | volitelný veřejný režim `/public` (výchozí vypnutý) |
+| `client_disconnect_tracking_enabled`, `client_disconnect_max_requests`, `client_disconnect_max_records`, `client_disconnect_max_age_days`, `client_disconnect_idle_secs` | sledování odpojení/pádů klienta v dashboardu (jen v paměti, bez tokenů a e-mailů) |
 
 Mnoho voleb jde upravit i v admin dashboardu v sekci **Konfigurace**.
 Některé změny platí až po restartu. `admin_key` drž v tajnosti; slouží
@@ -187,6 +188,9 @@ Adresa: `/dashboard`. Hlavní sekce:
   s náhledy spritů budov, dekorací a postav (dodané sprity,
   jinak přímo z DLC; chybějící sprite/DLC ukáže zástupný text).
 - **DLC** – kontrola úplnosti DLC proti manifestu.
+- **Pády klienta** – poslední požadavky před odpojením herní
+  session a podezřelé vzorce (opakované chyby, po načtení
+  města/DLC/uložení, časté odpojení verze klienta).
 - **Zálohy, Konfigurace, Logy, Konzole, Zabezpečení, Audit log,
   Hromadné akce, Statistiky**.
 

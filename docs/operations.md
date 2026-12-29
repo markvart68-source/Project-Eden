@@ -77,3 +77,31 @@ má `#![forbid(unsafe_code)]` a záměrně ho neporušuje.
 Kdo potřebuje plný dump, může na Linuxu zapnout core dumpy
 systému (`ulimit -c`) a na Windows WER LocalDumps; server
 jim nebrání, jen je sám nevytváří.
+
+## Odpojení a pády herního klienta
+
+Admin dashboard → **Pády klienta** (admin i moderátor)
+ukazuje poslední požadavky herní session před odpojením:
+endpoint (šablona routy, ID z cesty jsou redigovaná), stav,
+čas, délku session a verzi klienta z hlaviček, pokud je
+známá. Session se pozná podle otisku přístupového tokenu
+(DLC požadavky bez tokenu se připojí k nejnovější session
+ze stejné IP); tokeny, IP adresy, e-maily, query řetězce
+ani obsah města se neukládají ani nezobrazují.
+
+Session se bere jako odpojená po
+`client_disconnect_idle_secs` sekundách ticha (výchozích
+300). Záznam zvýrazní vzorce: opakované 400/404/500,
+odpojení po načtení města, po DLC nebo po uložení města,
+chybu jako poslední požadavek a verze klienta s častým
+odpojením (souhrn podle verze). Běžné ukončení hry vypadá
+stejně jako pád, takže vzorce jsou vodítko pro hledání
+problému, ne důkaz pádu.
+
+Záznamy žijí jen v paměti (restart serveru je smaže)
+s limity `client_disconnect_max_requests` (výchozích 20
+na session), `client_disconnect_max_records` (200)
+a `client_disconnect_max_age_days` (7). Vypnutí:
+`client_disconnect_tracking_enabled = false`. Smazání
+záznamů z dashboardu smí jen plný admin a zapisuje se do
+audit logu (`client_disconnects_clear`).

@@ -172,7 +172,9 @@ fn classify_api(method: &str, rest: &str, admin_mount: bool) -> Option<HeavyCate
         | "/stats"
         | "/logins"
         | "/logs"
-        | "/audit" => Some(HeavyCategory::Statistics),
+        | "/audit"
+        | "/client-disconnects"
+        | "/client-disconnects/clear" => Some(HeavyCategory::Statistics),
         _ => None,
     }
 }
@@ -338,6 +340,14 @@ mod tests {
         assert_eq!(
             classify("POST", "/userdash/api/town-history/restore"),
             Some(HeavyCategory::TownFile)
+        );
+        assert_eq!(
+            classify("GET", "/dashboard/api/client-disconnects"),
+            Some(HeavyCategory::Statistics)
+        );
+        assert_eq!(
+            classify("POST", "/dashboard/api/client-disconnects/clear"),
+            Some(HeavyCategory::Statistics)
         );
         assert_eq!(
             classify("GET", "/dashboard/api/gamedata/sprite"),

@@ -166,6 +166,7 @@ Main settings live in `config.toml`; see the commented
 | `town_viewer_assets_dir`, `town_viewer_dlc_enabled` | town viewer sprites |
 | `town_backup_keep`, `town_backup_max_age_days` | cap on `.bak` town copies per player |
 | `town_history_enabled`, `town_history_keep`, `town_history_max_age_days`, `town_history_min_interval_secs` | town version history and restoring an earlier version |
+| `client_disconnect_tracking_enabled`, `client_disconnect_max_requests`, `client_disconnect_max_records`, `client_disconnect_max_age_days`, `client_disconnect_idle_secs` | client disconnect/crash tracking in the dashboard (in memory only, no tokens or e-mails) |
 
 Many options can also be edited in the admin dashboard under
 **Configuration**. Some changes apply after restart. Keep `admin_key`
@@ -190,6 +191,9 @@ Address: `/dashboard`. Main sections:
   characters (supplied sprites, otherwise directly from the DLC;
   a missing sprite/DLC shows a placeholder).
 - **DLC** – completeness check against the manifest.
+- **Client crashes** – last requests before a game session
+  disconnects and suspicious patterns (repeated errors, after
+  town load/DLC/save, frequent disconnects per client version).
 - **Backups, Configuration, Logs, Console, Security, Audit log, Bulk
   actions, Statistics**.
 

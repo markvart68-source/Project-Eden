@@ -457,3 +457,31 @@ memory_dump_enabled = false
 memory_dump_directory = "logs/dumps"
 memory_dump_max_mb = 16
 memory_dump_keep = 5
+
+# Sledování odpojení (možných pádů) herního klienta:
+# server si pro herní session pamatuje poslední požadavky
+# (endpoint, stav, čas, verze klienta) a po zmlknutí
+# session je ukáže v dashboardu (Pády klienta) s vzorci
+# (opakované 400/404/500, po načtení města/DLC/uložení).
+# Bez tokenů, e-mailů a obsahu města, jen v paměti
+# (restart záznamy smaže). false = nic se nezaznamenává.
+# EN: Client disconnect/crash tracking: last requests per
+# EN: game session (endpoint, status, time, client
+# EN: version), shown in the dashboard (Client crashes)
+# EN: with patterns once a session goes silent. No tokens,
+# EN: e-mails or town content, in memory only (a restart
+# EN: clears records). false disables recording.
+client_disconnect_tracking_enabled = true
+# Kolik posledních požadavků na session / kolik záznamů
+# odpojení / stáří záznamů ve dnech / ticho v sekundách,
+# po kterém se session bere jako odpojená. 0 u počtu
+# záznamů a stáří daný strop vypne (tvrdé stropy paměti
+# platí vždy).
+# EN: Requests kept per session / disconnect records kept
+# EN: / record age in days / silence in seconds before a
+# EN: session counts as disconnected. 0 disables the
+# EN: record-count and age caps (hard memory caps apply).
+client_disconnect_max_requests = 20
+client_disconnect_max_records = 200
+client_disconnect_max_age_days = 7
+client_disconnect_idle_secs = 300

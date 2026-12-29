@@ -441,6 +441,12 @@ struct CrashesPage {
     ui: Ui,
 }
 
+#[derive(Template)]
+#[template(path = "dashboard/clientcrashes.html")]
+struct ClientCrashesPage {
+    ui: Ui,
+}
+
 /// Stránka statistik: SVG grafy se generují na serveru
 /// (viz [`crate::stats`]), bez JS knihoven.
 #[derive(Template)]
@@ -577,6 +583,46 @@ async fn commands_page(State(state): State<AppState>, headers: HeaderMap) -> Res
 async fn crashes_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let ui = Ui::from_headers(&headers);
     full_admin_page(&state, &headers, CrashesPage { ui })
+}
+
+/// Odpojení/pády klienta – admin i moderátor (jen čtení,
+/// bez tokenů, e-mailů a obsahu města).
+async fn client_crashes_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let ui = Ui::from_headers(&headers);
+    admin_page(&state, &headers, ClientCrashesPage { ui })
+}
+
+/// GET /dashboard/api/client-disconnects – záznamy odpojení
+/// klienta s podezřelými vzorci (admin i moderátor).
+async fn client_disconnects_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_staff(&state, &headers) {
+        return response;
+    }
+    json_response(
+        StatusCode::OK,
+        json!({ "success": true, "data": state.client_disconnects.snapshot(now_secs()) }),
+    )
+}
+
+/// POST /dashboard/api/client-disconnects/clear – smazání
+/// záznamů odpojení; destruktivní, proto jen plný admin
+/// a do audit logu.
+async fn client_disconnects_clear(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let actor = match require_full_admin(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let cleared = state.client_disconnects.clear();
+    audit(
+        &state,
+        &actor,
+        "client_disconnects_clear",
+        &format!("cleared={cleared}"),
+    );
+    json_response(
+        StatusCode::OK,
+        json!({ "success": true, "data": { "cleared": cleared } }),
+    )
 }
 
 async fn crashes_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -2795,6 +2841,7 @@ pub fn router() -> Router<AppState> {
         .route("/townviewer", get(townviewer_page))
         .route("/commands", get(commands_page))
         .route("/crashes", get(crashes_page))
+        .route("/client-crashes", get(client_crashes_page))
         .route("/apkpatcher", get(apkpatcher_page))
         .route("/setup", post(setup))
         .route("/invite", get(invite_page))
@@ -2806,6 +2853,11 @@ pub fn router() -> Router<AppState> {
         .route("/api/database/overview", get(database_overview))
         .route("/api/database/completions", get(database_completions))
         .route("/api/crashes", get(crashes_list))
+        .route("/api/client-disconnects", get(client_disconnects_list))
+        .route(
+            "/api/client-disconnects/clear",
+            post(client_disconnects_clear),
+        )
         .route(
             "/api/apk-patcher/inspect",
             post(apk_patcher_inspect).layer(axum::extract::DefaultBodyLimit::max(

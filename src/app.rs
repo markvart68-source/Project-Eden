@@ -112,6 +112,9 @@ pub struct AppState {
     /// analyzátor, editor měn, kontrola DLC, zálohy…),
     /// viz `dashboard_guard`.
     pub dashboard_guard: Arc<crate::dashboard_guard::DashboardGuard>,
+    /// Sledování odpojení herního klienta (viz
+    /// [`crate::client_disconnect`]); jen v paměti.
+    pub client_disconnects: Arc<crate::client_disconnect::ClientDisconnectTracker>,
 }
 
 impl AppState {
@@ -125,6 +128,8 @@ impl AppState {
         ));
         let updater = Arc::new(crate::updater::UpdaterState::new(&config));
         let town_cache_mb = config.town_cache_mb;
+        let client_disconnects =
+            Arc::new(crate::client_disconnect::ClientDisconnectTracker::from_config(&config));
         let state = Self {
             updater,
             config: Arc::new(config),
@@ -163,6 +168,7 @@ impl AppState {
             town_viewer_dlc: Arc::new(crate::town_viewer_dlc::DlcIndexManager::default()),
             town_viewer_guard: Arc::new(crate::town_viewer_guard::TownViewerGuard::default()),
             dashboard_guard: Arc::new(crate::dashboard_guard::DashboardGuard::default()),
+            client_disconnects,
         };
         // Diagnostický snímek pro crash dump: jen počty a
         // stavy, nikdy tokeny, hesla ani e-maily hráčů.
@@ -174,6 +180,7 @@ impl AppState {
                 "running": diagnostic_state.running.load(Ordering::Relaxed),
                 "lobby_time": diagnostic_state.lobby_time.load(Ordering::Relaxed),
                 "active_schedule_id": diagnostic_state.active_schedule_id.load(Ordering::Relaxed),
+                "client_disconnect_records": diagnostic_state.client_disconnects.snapshot(crate::routes::common::now_secs()).summary.total_records,
                 "town_cache_entries": diagnostic_state.town_cache.len(),
                 "town_cache_bytes": diagnostic_state.town_cache.bytes(),
                 "backups": diagnostic_state.backups.list_backups().len(),
@@ -427,17 +434,46 @@ async fn server_status(State(state): State<AppState>, request: Request, next: Ne
 
 /// Prometheus metriky jako middleware originálu (modul 27).
 /// Route label je šablona routy, ne konkrétní URL (kardinalita).
+/// Zároveň zaznamenává herní/DLC požadavky pro sledování
+/// odpojení klienta (viz [`crate::client_disconnect`]): jen
+/// metoda, šablona endpointu, stav a verze klienta; token
+/// a IP jdou dál jen jako otisk, tělo ani query se nečtou.
 async fn metrics_middleware(
     State(state): State<AppState>,
     request: Request,
     next: Next,
 ) -> Response {
     let method = request.method().to_string();
-    let route = request
+    let matched = request
         .extensions()
         .get::<MatchedPath>()
-        .map(|matched| matched.as_str().to_owned())
-        .unwrap_or_else(|| "unmatched".to_owned());
+        .map(|matched| matched.as_str().to_owned());
+    let route = matched.clone().unwrap_or_else(|| "unmatched".to_owned());
+    let path = request.uri().path().to_owned();
+    let dlc_prefix = state.config.local_dlc_folder.clone();
+    let track = state.client_disconnects.enabled()
+        && (crate::rate_limit::is_game_api_path(&path)
+            || crate::client_disconnect::classify(&method, &path, &dlc_prefix) == "dlc");
+    let tracked = track.then(|| {
+        let headers = request.headers();
+        let session_key = crate::routes::common::request_token(headers)
+            .map(|token| crate::client_disconnect::hash_key(&token));
+        let connect_info = request
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .copied();
+        let ip_hash = crate::client_disconnect::hash_key(&crate::rate_limit::client_ip(
+            headers,
+            connect_info.as_ref(),
+        ));
+        (
+            session_key,
+            ip_hash,
+            crate::client_disconnect::client_version(headers),
+            crate::client_disconnect::sanitize_endpoint(matched.as_deref(), &path),
+            crate::client_disconnect::classify(&method, &path, &dlc_prefix),
+        )
+    });
     let started = Instant::now();
     let response = next.run(request).await;
     crate::metrics::record_http(
@@ -447,6 +483,18 @@ async fn metrics_middleware(
         started.elapsed().as_secs_f64() * 1000.0,
         state.sessions.active_player_count(),
     );
+    if let Some((session_key, ip_hash, version, endpoint, category)) = tracked {
+        state.client_disconnects.record(
+            session_key.as_deref(),
+            Some(&ip_hash),
+            version,
+            &method,
+            endpoint,
+            category,
+            response.status().as_u16(),
+            crate::routes::common::now_secs(),
+        );
+    }
     response
 }
 

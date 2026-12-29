@@ -765,3 +765,119 @@ async fn moderator_can_use_currency_editor_like_set_donuts() {
     assert_eq!(entry.role, "moderator");
     assert_eq!(entry.actor, MOD_EMAIL);
 }
+
+#[tokio::test]
+async fn client_disconnects_permissions_recording_and_redaction() {
+    let fx = fixture();
+    let admin = setup_admin(&fx.app).await;
+    let token = invite(&fx.app, &admin, MOD_EMAIL, "moderator").await;
+    accept_invite(&fx.app, &token, MOD_PASSWORD).await;
+    let moderator = login(&fx.app, MOD_EMAIL, MOD_PASSWORD).await.cookie_pair();
+
+    // Herní požadavek se zaznamená (jen otisk tokenu,
+    // verze z User-Agentu), dashboard požadavek ne.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/mh/games/lobby/time",
+        &[
+            ("nucleus_token", "secret-player-token"),
+            ("user-agent", "TSTO/4.69.5 (Android)"),
+        ],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+
+    // Ukončená session s opakovanými 404 (starý čas, aby
+    // ji snapshot finalizoval jako odpojení).
+    let now = crate::routes::common::now_secs();
+    for i in 0..3 {
+        fx.state.client_disconnects.record(
+            Some(&crate::client_disconnect::hash_key("another-secret-token")),
+            Some(&crate::client_disconnect::hash_key("192.0.2.1")),
+            Some("4.69.5".to_owned()),
+            "GET",
+            "/mh/neexistuje".to_owned(),
+            "other",
+            404,
+            now - 1_000 + i,
+        );
+    }
+
+    // Bez přihlášení 401, moderátor čte (API i stránku).
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/client-disconnects",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/client-disconnects",
+        &[("cookie", moderator.as_str())],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let body = response.json();
+    assert_eq!(body["data"]["activeSessions"], 1, "{body}");
+    assert_eq!(body["data"]["summary"]["totalRecords"], 1, "{body}");
+    assert_eq!(
+        body["data"]["records"][0]["patterns"][0], "repeated_404",
+        "{body}"
+    );
+    assert_eq!(body["data"]["records"][0]["clientVersion"], "4.69.5");
+    // Žádný token, IP ani e-mail v odpovědi.
+    let text = response.text();
+    assert!(!text.contains("secret-player-token"), "{text}");
+    assert!(!text.contains("another-secret-token"), "{text}");
+    assert!(!text.contains("192.0.2.1"), "{text}");
+    assert!(!text.contains('@'), "{text}");
+
+    let moderator_en = format!("{}; dash_lang=en", moderator);
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/client-crashes",
+        &[("cookie", moderator_en.as_str())],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert!(
+        response.text().contains("Client disconnects"),
+        "{}",
+        response.text()
+    );
+
+    // Mazání záznamů smí jen plný admin a jde do auditu.
+    let response = call(
+        &fx.app,
+        "POST",
+        "/dashboard/api/client-disconnects/clear",
+        &[("cookie", moderator.as_str())],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::FORBIDDEN);
+    let response = call(
+        &fx.app,
+        "POST",
+        "/dashboard/api/client-disconnects/clear",
+        &[("cookie", admin.as_str())],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["data"]["cleared"], 1);
+    let audit = fx.state.db.list_audit_log(50).unwrap();
+    assert!(
+        audit.iter().any(|e| e.action == "client_disconnects_clear"),
+        "{audit:?}"
+    );
+}

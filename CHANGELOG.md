@@ -4,6 +4,36 @@
 
 ### Added
 
+- Client disconnect/crash tracking in the admin dashboard
+  (**Client crashes**, admin and moderator): the server
+  remembers the last requests of each game session
+  (endpoint template, status, time, session length and
+  client version from headers when known) and, once a
+  session goes silent for `client_disconnect_idle_secs`
+  (default 300), lists it as a disconnect with suspicious
+  patterns – repeated 400/404/500, disconnect after a town
+  load, after DLC, after a town save, a failed last
+  request, and client versions with frequent disconnects
+  (summary counts included). Sessions are keyed by a hash
+  of the access token (tokenless DLC requests join the
+  latest session from the same IP hash); tokens, IPs,
+  e-mails, query strings and town content are never
+  stored or shown, and path IDs are redacted. Records live
+  only in memory (a restart clears them) with
+  `client_disconnect_max_requests` (default 20),
+  `client_disconnect_max_records` (default 200) and
+  `client_disconnect_max_age_days` (default 7) caps;
+  `client_disconnect_tracking_enabled = false` turns it
+  off. `GET /dashboard/api/client-disconnects` is
+  rate limited like other statistics endpoints; clearing
+  records (`POST …/client-disconnects/clear`) is full
+  admin only and audit-logged
+  (`client_disconnects_clear`). A normal quit looks the
+  same as a crash, so patterns are a hint, not proof.
+  Czech/English in light and dark themes.
+
+### Added
+
 - Town version history and restore in both dashboards:
   after a town save (game client, import, currency and
   inventory/quest editors) a snapshot of the new state is

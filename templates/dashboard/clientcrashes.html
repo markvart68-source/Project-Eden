@@ -1,0 +1,92 @@
+{% extends "dashboard/base.html" %}
+{% block title %}{{ ui.t.cc_title }}{% endblock %}
+{% block content %}
+<h1>{{ ui.t.cc_title }}</h1>
+<p>{{ ui.t.cc_intro }}</p>
+<div class="dash-row">
+  <button onclick="loadDisconnects()">{{ ui.t.refresh }}</button>
+  <label><input type="checkbox" id="suspicious-only" onchange="renderDisconnects()"> {{ ui.t.cc_suspicious_only }}</label>
+  <button onclick="clearDisconnects()">{{ ui.t.cc_clear }}</button>
+  <span class="dash-msg" id="msg"></span>
+</div>
+<p id="summary"></p>
+<p id="versions"></p>
+<div class="db-table-wrap">
+<table class="dash-table">
+  <thead><tr>
+    <th>{{ ui.t.cc_last_seen }}</th><th>{{ ui.t.cc_duration }}</th>
+    <th>{{ ui.t.cc_version }}</th><th></th><th></th>
+  </tr></thead>
+  <tbody id="records"></tbody>
+</table>
+</div>
+<style>
+  .cc-badge{display:inline-block;border:1px solid currentColor;border-radius:1em;padding:0 .5em;margin:.1em;font-size:.85em}
+  .cc-err{font-weight:bold}
+  .cc-reqs{font-family:monospace;font-size:.9em;white-space:pre-wrap;word-break:break-all}
+</style>
+{% endblock %}
+{% block scripts %}
+<script>
+const PATTERNS = {
+  repeated_400: "{{ ui.t.cc_pat_repeated_400 }}",
+  repeated_404: "{{ ui.t.cc_pat_repeated_404 }}",
+  repeated_500: "{{ ui.t.cc_pat_repeated_500 }}",
+  repeated_errors: "{{ ui.t.cc_pat_repeated_errors }}",
+  after_town_load: "{{ ui.t.cc_pat_after_town_load }}",
+  after_dlc: "{{ ui.t.cc_pat_after_dlc }}",
+  after_town_save: "{{ ui.t.cc_pat_after_town_save }}",
+  last_request_error: "{{ ui.t.cc_pat_last_request_error }}",
+  frequent_version: "{{ ui.t.cc_pat_frequent_version }}"
+};
+let disconnectData = null;
+function fmtTime(unix){ return new Date(unix * 1000).toLocaleString(); }
+function fmtDuration(secs){
+  if (secs >= 3600) return Math.floor(secs/3600) + ' h ' + Math.floor(secs%3600/60) + ' min';
+  if (secs >= 60) return Math.floor(secs/60) + ' min ' + (secs%60) + ' s';
+  return secs + ' s';
+}
+async function loadDisconnects(){
+  const r = await api('/dashboard/api/client-disconnects');
+  if (!r.ok) { document.getElementById('msg').textContent = r.text; return; }
+  disconnectData = r.data.data;
+  renderDisconnects();
+}
+function renderDisconnects(){
+  if (!disconnectData) return;
+  const d = disconnectData;
+  const msg = document.getElementById('msg');
+  msg.textContent = !d.enabled ? '{{ ui.t.cc_disabled }}'
+    : (d.records.length ? '' : '{{ ui.t.cc_empty }}');
+  document.getElementById('summary').textContent =
+    d.activeSessions + ' {{ ui.t.cc_active }} · ' +
+    d.summary.totalRecords + ' {{ ui.t.cc_records }} · ' +
+    d.summary.suspiciousRecords + ' {{ ui.t.cc_suspicious }}';
+  document.getElementById('versions').textContent = d.summary.versionCounts.length
+    ? '{{ ui.t.cc_versions }}: ' + d.summary.versionCounts
+        .map(v => v.version + ' × ' + v.disconnects).join(', ')
+    : '';
+  const suspiciousOnly = document.getElementById('suspicious-only').checked;
+  const records = d.records.filter(r => !suspiciousOnly || r.patterns.length);
+  document.getElementById('records').innerHTML = records.map(r => {
+    const badges = r.patterns.map(p =>
+      '<span class="cc-badge">' + esc(PATTERNS[p] || p) + '</span>').join(' ');
+    const reqs = r.requests.map(q =>
+      fmtTime(q.atUnix) + '  ' + q.method + ' ' + q.endpoint + '  → ' + q.status
+    ).join('\n');
+    return '<tr><td>' + esc(fmtTime(r.lastSeenUnix)) + '</td>' +
+      '<td>' + esc(fmtDuration(r.durationSecs)) + '</td>' +
+      '<td>' + esc(r.clientVersion || '{{ ui.t.cc_unknown_version }}') + '</td>' +
+      '<td>' + badges + '</td>' +
+      '<td><details><summary>' + r.totalRequests + ' {{ ui.t.cc_requests }}</summary>' +
+      '<div class="cc-reqs">' + esc(reqs) + '</div></details></td></tr>';
+  }).join('');
+}
+async function clearDisconnects(){
+  const r = await api('/dashboard/api/client-disconnects/clear', {method: 'POST'});
+  if (!r.ok) { document.getElementById('msg').textContent = r.text; return; }
+  loadDisconnects();
+}
+loadDisconnects();
+</script>
+{% endblock %}

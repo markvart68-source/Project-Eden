@@ -432,6 +432,26 @@ pub struct Config {
     /// Rate limit uploadu města: max. uploadů za hodinu
     /// na hráče i IP (0 = vypnuto).
     pub rate_limit_public_upload_per_hour: u32,
+    /// Sledování odpojení (možných pádů) herního klienta
+    /// (viz `client_disconnect`): true (výchozí) = server si
+    /// pro herní session pamatuje poslední požadavky
+    /// (endpoint, stav, čas, verze klienta) a po zmlknutí
+    /// session je ukáže v dashboardu s podezřelými vzorci.
+    /// Bez tokenů, e-mailů a obsahu města, jen v paměti.
+    /// false = nic se nezaznamenává.
+    pub client_disconnect_tracking_enabled: bool,
+    /// Kolik posledních požadavků se drží na session
+    /// (ring buffer, tvrdý strop 100).
+    pub client_disconnect_max_requests: u32,
+    /// Kolik záznamů odpojení se drží (nejnovější;
+    /// 0 = jen tvrdý strop 5000).
+    pub client_disconnect_max_records: u32,
+    /// Stáří záznamů odpojení ve dnech (0 = podle stáří
+    /// nemazat, platí jen strop počtu).
+    pub client_disconnect_max_age_days: u32,
+    /// Po kolika sekundách ticha se session bere jako
+    /// odpojená (výchozích 300 jako timeout herní session).
+    pub client_disconnect_idle_secs: u64,
 }
 
 /// Debug záměrně nevypisuje tajemství (admin_key, jwt_secret,
@@ -550,6 +570,11 @@ impl Default for Config {
             rate_limit_public_per_minute: 120,
             rate_limit_public_registration_per_hour: 5,
             rate_limit_public_upload_per_hour: 10,
+            client_disconnect_tracking_enabled: true,
+            client_disconnect_max_requests: 20,
+            client_disconnect_max_records: 200,
+            client_disconnect_max_age_days: 7,
+            client_disconnect_idle_secs: 300,
         }
     }
 }
@@ -958,6 +983,25 @@ impl Config {
             self.rate_limit_public_upload_per_hour =
                 parse_env("GSR_RATE_LIMIT_PUBLIC_UPLOAD_PER_HOUR", &v)?;
         }
+        if let Ok(v) = std::env::var("GSR_CLIENT_DISCONNECT_TRACKING_ENABLED") {
+            self.client_disconnect_tracking_enabled =
+                parse_env("GSR_CLIENT_DISCONNECT_TRACKING_ENABLED", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_CLIENT_DISCONNECT_MAX_REQUESTS") {
+            self.client_disconnect_max_requests =
+                parse_env("GSR_CLIENT_DISCONNECT_MAX_REQUESTS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_CLIENT_DISCONNECT_MAX_RECORDS") {
+            self.client_disconnect_max_records =
+                parse_env("GSR_CLIENT_DISCONNECT_MAX_RECORDS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_CLIENT_DISCONNECT_MAX_AGE_DAYS") {
+            self.client_disconnect_max_age_days =
+                parse_env("GSR_CLIENT_DISCONNECT_MAX_AGE_DAYS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_CLIENT_DISCONNECT_IDLE_SECS") {
+            self.client_disconnect_idle_secs = parse_env("GSR_CLIENT_DISCONNECT_IDLE_SECS", &v)?;
+        }
         Ok(())
     }
 }
@@ -1023,6 +1067,11 @@ mod tests {
         assert_eq!(c.rate_limit_public_per_minute, 120);
         assert_eq!(c.rate_limit_public_registration_per_hour, 5);
         assert_eq!(c.rate_limit_public_upload_per_hour, 10);
+        assert!(c.client_disconnect_tracking_enabled);
+        assert_eq!(c.client_disconnect_max_requests, 20);
+        assert_eq!(c.client_disconnect_max_records, 200);
+        assert_eq!(c.client_disconnect_max_age_days, 7);
+        assert_eq!(c.client_disconnect_idle_secs, 300);
     }
 
     #[test]

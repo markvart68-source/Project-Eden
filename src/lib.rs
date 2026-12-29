@@ -23,6 +23,7 @@ pub mod avatar;
 pub mod backup;
 pub mod backup_remote;
 pub mod cli;
+pub mod client_disconnect;
 pub mod commands;
 pub mod config;
 pub mod crash;
