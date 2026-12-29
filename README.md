@@ -217,6 +217,11 @@ přijatých přátel, vidí žebříček, přátele a prohlížeč herních dat.
 Úplné DLC nahraj do složky `dlc/`. Server ho servíruje klientovi pod
 `/dlc/...` a town viewer si z něj umí vytáhnout sprity. Chybějící
 soubory se při nastavené `dlc_upstream_url` stáhnou jen z ní do cache.
+Balíčky i index nesou cache hlavičky (`ETag`, `Last-Modified`,
+`Cache-Control`) a podmíněné požadavky vrací `304`. Když klient žádá
+index pro svou verzi (`DLCIndex-v4-69-5-….zip`), který na serveru
+chybí, obslouží se místo `404` hlavní index (`DLCIndex-Main.xml` /
+`.zip`) ve formátu, který klient žádá, aby DLC dál stáhl.
 
 Kontrola v admin dashboardu v sekci **DLC** porovná složku proti
 `DLCIndex-Main.xml`. Technické detaily jsou v

@@ -87,6 +87,37 @@ async fn call(
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// Jako `call`, ale vrací i hlavičky a surové tělo (DLC testy).
+async fn call_full(
+    app: &AppService,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let mut builder = Request::builder().method("GET").uri(path);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    let response = app
+        .clone()
+        .oneshot(builder.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, headers, bytes.to_vec())
+}
+
+fn header_str<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> &'a str {
+    headers
+        .get(name)
+        .unwrap_or_else(|| panic!("chybí hlavička {name}: {headers:?}"))
+        .to_str()
+        .unwrap()
+}
+
 async fn call_json(app: &AppService, path: &str, body: Value) -> (StatusCode, Value) {
     let (status, text) = call(
         app,
@@ -239,4 +270,174 @@ async fn dlc_downloads_missing_file_from_upstream_into_cache() {
         std::fs::read(fx.dlc_dir.join("remote.txt")).unwrap(),
         b"downloaded-dlc"
     );
+}
+
+#[tokio::test]
+async fn dlc_cache_headers_and_conditional_requests() {
+    let fx = fixture(String::new());
+    std::fs::write(fx.dlc_dir.join("Package-1.zip"), b"package-bytes").unwrap();
+    std::fs::write(fx.dlc_dir.join("DLCIndex-Main.xml"), b"<DlcIndex />").unwrap();
+
+    // Balíček: ETag, Last-Modified a denní cache.
+    let (status, headers, body) = call_full(&fx.app, "/dlc/Package-1.zip", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"package-bytes");
+    let etag = header_str(&headers, "etag").to_owned();
+    assert!(etag.starts_with("W/\""), "{etag}");
+    let last_modified = header_str(&headers, "last-modified").to_owned();
+    assert!(last_modified.ends_with(" GMT"), "{last_modified}");
+    assert_eq!(
+        header_str(&headers, "cache-control"),
+        "public, max-age=86400, must-revalidate"
+    );
+    assert_eq!(header_str(&headers, "content-length"), "13");
+
+    // If-None-Match (i slabý/seznam/hvězdička) -> 304 bez těla.
+    for value in [
+        etag.clone(),
+        etag.trim_start_matches("W/").to_owned(),
+        format!("\"other\", {etag}"),
+        "*".to_owned(),
+    ] {
+        let (status, headers, body) =
+            call_full(&fx.app, "/dlc/Package-1.zip", &[("if-none-match", &value)]).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED, "{value}");
+        assert!(body.is_empty());
+        assert_eq!(header_str(&headers, "etag"), etag);
+        assert_eq!(header_str(&headers, "last-modified"), last_modified);
+    }
+
+    // If-Modified-Since na čas změny -> 304, staré datum -> 200.
+    let (status, _, body) = call_full(
+        &fx.app,
+        "/dlc/Package-1.zip",
+        &[("if-modified-since", &last_modified)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert!(body.is_empty());
+    let (status, _, body) = call_full(
+        &fx.app,
+        "/dlc/Package-1.zip",
+        &[("if-modified-since", "Sun, 06 Nov 1994 08:49:37 GMT")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"package-bytes");
+
+    // If-None-Match má přednost: neshoda + čerstvé datum -> 200.
+    let (status, _, _) = call_full(
+        &fx.app,
+        "/dlc/Package-1.zip",
+        &[
+            ("if-none-match", "\"other\""),
+            ("if-modified-since", &last_modified),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Index má jen pětiminutovou cache.
+    let (status, headers, _) = call_full(&fx.app, "/dlc/DLCIndex-Main.xml", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        header_str(&headers, "cache-control"),
+        "public, max-age=300, must-revalidate"
+    );
+}
+
+#[tokio::test]
+async fn dlc_index_fallback_generates_zip_from_main_xml() {
+    let fx = fixture(String::new());
+    let xml = b"<DlcIndex><Package /></DlcIndex>";
+    std::fs::write(fx.dlc_dir.join("DLCIndex-Main.xml"), xml).unwrap();
+    std::fs::write(fx.dlc_dir.join("Package-1.zip"), b"package-bytes").unwrap();
+
+    // Chybějící index verze klienta -> ZIP z hlavního XML, ne 404.
+    let (status, headers, body) = call_full(&fx.app, "/dlc/DLCIndex-v4-69-5-abc123.zip", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(header_str(&headers, "content-type"), "application/zip");
+    assert_eq!(
+        header_str(&headers, "x-project-eden-dlc-index-fallback"),
+        "main-index"
+    );
+    assert_eq!(
+        header_str(&headers, "cache-control"),
+        "public, max-age=300, must-revalidate"
+    );
+    let etag = header_str(&headers, "etag").to_owned();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&body)).unwrap();
+    let mut names = Vec::new();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        names.push(entry.name().unwrap().into_owned());
+        let mut content = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut content).unwrap();
+        assert_eq!(content, xml);
+    }
+    assert_eq!(
+        names,
+        vec![
+            "DLCIndex-Main.xml".to_owned(),
+            "DLCIndex-v4-69-5-abc123.xml".to_owned()
+        ]
+    );
+
+    // Podmíněný požadavek na vygenerovaný ZIP -> 304.
+    let (status, _, body) = call_full(
+        &fx.app,
+        "/dlc/DLCIndex-v4-69-5-abc123.zip",
+        &[("if-none-match", &etag)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert!(body.is_empty());
+
+    // Index v podadresáři verze se obslouží z hlavního v kořeni
+    // a balíček z indexu se dál stáhne normálně.
+    let (status, _, _) = call_full(&fx.app, "/dlc/4.69/DLCIndex-v4-69-5-abc123.zip", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, body) = call_full(&fx.app, "/dlc/Package-1.zip", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"package-bytes");
+
+    // Chybějící ne-index soubor zůstává 404.
+    let (status, _, _) = call_full(&fx.app, "/dlc/Missing-1.zip", &[]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn dlc_index_fallback_serves_main_zip_and_extracts_xml() {
+    let fx = fixture(String::new());
+    let xml = b"<DlcIndex><Package /></DlcIndex>";
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    writer
+        .start_file(
+            "DLCIndex-Main.xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+    std::io::Write::write_all(&mut writer, xml).unwrap();
+    let main_zip = writer.finish().unwrap().into_inner();
+    std::fs::write(fx.dlc_dir.join("DLCIndex-Main.zip"), &main_zip).unwrap();
+
+    // ZIP -> přesně hlavní ZIP index.
+    let (status, headers, body) = call_full(&fx.app, "/dlc/DLCIndex-v4-69-5-abc123.zip", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, main_zip);
+    assert_eq!(
+        header_str(&headers, "x-project-eden-dlc-index-fallback"),
+        "main-index"
+    );
+
+    // XML -> XML vytažené z hlavního ZIP indexu.
+    let (status, headers, body) = call_full(&fx.app, "/dlc/DLCIndex-v4-69-5-abc123.xml", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, xml);
+    assert_eq!(header_str(&headers, "content-type"), "application/xml");
+
+    // Bez hlavního indexu zůstává 404.
+    let fx = fixture(String::new());
+    let (status, _, _) = call_full(&fx.app, "/dlc/DLCIndex-v4-69-5-abc123.zip", &[]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

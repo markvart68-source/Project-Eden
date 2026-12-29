@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Added
+
+- DLC cache headers and index fallback: DLC packages and index
+  files are now served with `ETag`, `Last-Modified` and
+  `Cache-Control` (packages one day, index files five minutes,
+  both `must-revalidate`), and conditional requests
+  (`If-None-Match` / `If-Modified-Since`) return `304` instead
+  of resending the file. When the client asks for a versioned
+  index that is missing on the server (for example
+  `DLCIndex-v4-69-5-….zip`) but a main index
+  (`DLCIndex-Main.xml` / `.zip`) exists, the main index is
+  served in the format the client asked for — a ZIP is
+  generated from the XML index in memory and vice versa —
+  instead of `404`, so the client can still download DLC.
+  An exact local file always wins, and with
+  `dlc_upstream_url` configured the upstream is tried first;
+  the fallback only steps in after it fails.
+
 ## v0.1.0-alpha.20 — 2026-12-29
 
 ### Added

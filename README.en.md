@@ -221,7 +221,13 @@ game-data browser.
 
 Put the complete DLC in `dlc/`. The server serves it to the client under
 `/dlc/...` and the town viewer extracts sprites from it. Missing files
-are downloaded only from `dlc_upstream_url` when configured.
+are downloaded only from `dlc_upstream_url` when configured. Packages
+and the index carry cache headers (`ETag`, `Last-Modified`,
+`Cache-Control`) and conditional requests return `304`. When the client
+asks for a versioned index (`DLCIndex-v4-69-5-….zip`) that is missing
+on the server, the main index (`DLCIndex-Main.xml` / `.zip`) is served
+in the format the client asked for instead of `404`, so DLC still
+downloads.
 
 The admin dashboard **DLC** section compares the folder against
 `DLCIndex-Main.xml`. Technical details are in
