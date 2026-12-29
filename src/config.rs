@@ -303,6 +303,12 @@ pub struct Config {
     /// 0 = cache vypnutá (čte se vždy z disku jako dřív).
     /// Změna platí po restartu.
     pub town_cache_mb: u64,
+    /// Adresář se sprite katalogem a obrázky pro town viewer
+    /// v dashboardech (`sprite_catalog.json` + `buildings/…`,
+    /// `lite/…` ve struktuře normal serveru). Assety nejsou
+    /// součástí Project Eden; bez nich viewer kreslí
+    /// schematicky. Změna platí po restartu.
+    pub town_viewer_assets_dir: PathBuf,
 }
 
 /// Debug záměrně nevypisuje tajemství (admin_key, jwt_secret,
@@ -392,6 +398,7 @@ impl Default for Config {
             discord_presence_enabled: false,
             integrity_check_on_start: true,
             town_cache_mb: 64,
+            town_viewer_assets_dir: PathBuf::from("assets/town-viewer"),
         }
     }
 }
@@ -628,6 +635,9 @@ impl Config {
         if let Ok(v) = std::env::var("GSR_TOWN_CACHE_MB") {
             self.town_cache_mb = parse_env("GSR_TOWN_CACHE_MB", &v)?;
         }
+        if let Ok(v) = std::env::var("GSR_TOWN_VIEWER_ASSETS_DIR") {
+            self.town_viewer_assets_dir = PathBuf::from(v);
+        }
         Ok(())
     }
 }
@@ -678,6 +688,10 @@ mod tests {
         assert!(!c.discord_presence_enabled);
         assert!(c.integrity_check_on_start);
         assert_eq!(c.town_cache_mb, 64);
+        assert_eq!(
+            c.town_viewer_assets_dir,
+            PathBuf::from("assets/town-viewer")
+        );
         assert_eq!(c.database_path(), PathBuf::from("data/users.db"));
     }
 

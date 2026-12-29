@@ -298,3 +298,15 @@ integrity_check_on_start = true
 # EN: is cleared after a backup restore. 0 = cache disabled
 # EN: (always read from disk, as before).
 town_cache_mb = 64
+# Adresář se sprite katalogem a obrázky pro town viewer
+# v dashboardech (sprite_catalog.json + buildings/…, lite/…
+# ve struktuře normal serveru, například kopie webpanel/data).
+# Assety nejsou součástí Project Eden; bez nich viewer
+# kreslí schematicky. Změna platí po restartu.
+# EN: Folder with the sprite catalog and images for the
+# dashboard town viewer (sprite_catalog.json + buildings/…,
+# lite/… in the normal-server layout, e.g. a copy of
+# webpanel/data). Assets are not part of Project Eden;
+# without them the viewer draws schematically. Restart
+# to apply.
+town_viewer_assets_dir = "assets/town-viewer"

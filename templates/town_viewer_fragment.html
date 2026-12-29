@@ -1,0 +1,396 @@
+<style>
+  .tv-wrap{border:1px solid var(--border,#ccc);border-radius:8px;overflow:hidden;background:var(--surface,#fff)}
+  .tv-bar{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;padding:.5rem;border-bottom:1px solid var(--border,#ccc)}
+  .tv-bar label{display:inline-flex;gap:.25rem;align-items:center}
+  .tv-canvas{display:block;width:100%;height:min(70vh,720px);min-height:340px;touch-action:none;cursor:grab;background:#7fae56}
+  .tv-canvas:active{cursor:grabbing}
+  .tv-info{padding:.5rem;min-height:1.4em}
+  .tv-detail{padding:0 .5rem .5rem;white-space:pre-wrap}
+</style>
+<div class="tv-wrap" id="tv-wrap">
+  <div class="tv-bar">
+    <input id="tv-search" type="search" list="tv-names">
+    <datalist id="tv-names"></datalist>
+    <button type="button" id="tv-find"></button>
+    <button type="button" id="tv-zoom-in">+</button>
+    <button type="button" id="tv-zoom-out">−</button>
+    <button type="button" id="tv-reset"></button>
+    <label><input type="checkbox" id="tv-labels"> <span id="tv-labels-t"></span></label>
+    <label><input type="checkbox" id="tv-roads" checked> <span id="tv-roads-t"></span></label>
+    <label><input type="checkbox" id="tv-decor" checked> <span id="tv-decor-t"></span></label>
+    <label><input type="checkbox" id="tv-snow"> <span id="tv-snow-t"></span></label>
+  </div>
+  <canvas class="tv-canvas" id="tv-canvas"></canvas>
+  <div class="tv-info" id="tv-info"></div>
+  <div class="tv-detail" id="tv-detail"></div>
+</div>
+<script>
+(function(){
+'use strict';
+const cfg = window.TV_CONFIG || {};
+const en = document.documentElement.lang === 'en';
+const L = en ? {
+  search:'Building name…', find:'Find', reset:'Reset view', labels:'Labels',
+  roads:'Roads/rivers', decor:'Decorations', snow:'Snow', loading:'Loading town…',
+  objects:'objects', withSprite:'with sprite', level:'level', player:'Player',
+  schematic:'Sprites are not installed, drawing schematically. Put sprite_catalog.json and sprite images into ',
+  catalogError:'Sprite catalog error: ', sprites:'sprites', loaded:'loaded', failed:'failed',
+  type:'Type', position:'Position', state:'Build state', skin:'Skin', instance:'Instance',
+  notFound:'Building not found.', empty:'Town is empty or missing.', corrupt:'Town file is corrupt.'
+} : {
+  search:'Název budovy…', find:'Najít', reset:'Reset pohledu', labels:'Popisky',
+  roads:'Silnice/řeky', decor:'Dekorace', snow:'Sníh', loading:'Načítám město…',
+  objects:'objektů', withSprite:'se spritem', level:'úroveň', player:'Hráč',
+  schematic:'Sprity nejsou nainstalované, kreslím schematicky. sprite_catalog.json a obrázky spritů patří do ',
+  catalogError:'Chyba sprite katalogu: ', sprites:'sprity', loaded:'načteno', failed:'selhalo',
+  type:'Typ', position:'Pozice', state:'Stav stavby', skin:'Skin', instance:'Instance',
+  notFound:'Budova nenalezena.', empty:'Město je prázdné nebo chybí.', corrupt:'Soubor města je poškozený.'
+};
+const $ = id => document.getElementById(id);
+$('tv-search').placeholder = L.search;
+$('tv-find').textContent = L.find;
+$('tv-reset').textContent = L.reset;
+$('tv-labels-t').textContent = L.labels;
+$('tv-roads-t').textContent = L.roads;
+$('tv-decor-t').textContent = L.decor;
+$('tv-snow-t').textContent = L.snow;
+$('tv-info').textContent = L.loading;
+
+const canvas = $('tv-canvas');
+const ctx = canvas.getContext('2d');
+let data = null, objects = [], cam = {x:0, y:0, zoom:1}, selected = null;
+let searchIndex = -1;
+const images = new Map();
+let spritesLoaded = 0, spritesFailed = 0;
+
+function project(x, y){
+  return [(x - y) * 16 * cam.zoom + cam.x, (x + y) * 8 * cam.zoom + cam.y];
+}
+function unproject(px, py){
+  const a = (px - cam.x) / (16 * cam.zoom), b = (py - cam.y) / (8 * cam.zoom);
+  return [(a + b) / 2, (b - a) / 2];
+}
+function resize(){
+  const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.max(1, Math.round(r.width * dpr));
+  canvas.height = Math.max(1, Math.round(r.height * dpr));
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  draw();
+}
+function viewSize(){
+  const r = canvas.getBoundingClientRect();
+  return [r.width, r.height];
+}
+function fit(){
+  if (!data || !data.bounds) { cam = {x: viewSize()[0]/2, y: 80, zoom: 1}; draw(); return; }
+  const b = data.bounds;
+  const corners = [[b.minX,b.minY],[b.maxX,b.minY],[b.minX,b.maxY],[b.maxX,b.maxY]];
+  cam = {x:0, y:0, zoom:1};
+  const pts = corners.map(c => project(c[0], c[1]));
+  const xs = pts.map(p=>p[0]), ys = pts.map(p=>p[1]);
+  const w = Math.max(...xs)-Math.min(...xs), h = Math.max(...ys)-Math.min(...ys);
+  const [vw, vh] = viewSize();
+  cam.zoom = Math.max(0.02, Math.min(2, Math.min(vw/Math.max(w,1), vh/Math.max(h,1)) * 0.95));
+  const center = project((b.minX+b.maxX)/2, (b.minY+b.maxY)/2);
+  cam.x = vw/2 - (center[0]-cam.x);
+  cam.y = vh/2 - (center[1]-cam.y);
+  draw();
+}
+function diamond(x, y, w, h){
+  const p = [project(x,y), project(x+w,y), project(x+w,y+h), project(x,y+h)];
+  ctx.beginPath();
+  ctx.moveTo(p[0][0], p[0][1]);
+  for (let i=1;i<4;i++) ctx.lineTo(p[i][0], p[i][1]);
+  ctx.closePath();
+  return p;
+}
+function colorFor(type){
+  let hash = 0;
+  const s = String(type);
+  for (let i=0;i<s.length;i++) hash = (hash*31 + s.charCodeAt(i)) >>> 0;
+  return 'hsl(' + (hash % 360) + ' 45% 55%)';
+}
+function spritePath(obj){
+  const sprite = data.sprites && data.sprites[obj.type];
+  if (!sprite || !sprite.paths) return null;
+  const snow = $('tv-snow').checked;
+  if (obj.flipped && snow && sprite.paths.flippedSnow) return sprite.paths.flippedSnow;
+  if (obj.flipped && sprite.paths.flipped) return sprite.paths.flipped;
+  if (snow && sprite.paths.snow) return sprite.paths.snow;
+  return sprite.paths.neutral || null;
+}
+function loadImage(path){
+  let entry = images.get(path);
+  if (entry) return entry;
+  entry = {img: new Image(), loaded:false, failed:false};
+  entry.img.onload = () => { entry.loaded = true; spritesLoaded++; updateInfo(); draw(); };
+  entry.img.onerror = () => {
+    // Zkusit PNG variantu, když WebP chybí.
+    if (path.endsWith('.webp') && !entry.triedPng) {
+      entry.triedPng = true;
+      entry.img.src = cfg.spriteUrl + encodeURIComponent(path.replace(/\.webp$/, '.png'));
+      return;
+    }
+    entry.failed = true; spritesFailed++; updateInfo(); draw();
+  };
+  entry.img.src = cfg.spriteUrl + encodeURIComponent(path);
+  images.set(path, entry);
+  return entry;
+}
+function drawTerrain(){
+  const [vw, vh] = viewSize();
+  ctx.fillStyle = $('tv-snow').checked ? '#dfe9ee' : '#7fae56';
+  ctx.fillRect(0, 0, vw, vh);
+  if (!data) return;
+  const b = data.bounds || {minX:0,minY:0,maxX:64,maxY:64};
+  // Odemčené land bloky.
+  const bw = data.landBlockWidth || 0, bh = data.landBlockHeight || 0;
+  if (bw > 0 && bh > 0 && data.landBlocks && data.landBlocks.length >= bw*bh) {
+    const unitX = Math.max(1, (b.maxX-b.minX)/bw), unitY = Math.max(1, (b.maxY-b.minY)/bh);
+    const ox = (data.landBlockPositionX || 0) * unitX, oy = (data.landBlockPositionY || 0) * unitY;
+    for (let y=0;y<bh;y++) for (let x=0;x<bw;x++) {
+      const unlocked = data.landBlocks[y*bw+x] === '1';
+      diamond(ox+x*unitX, oy+y*unitY, unitX, unitY);
+      ctx.fillStyle = unlocked ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.28)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,0.12)';
+      ctx.stroke();
+    }
+  }
+  if (!$('tv-roads').checked || !data.terrain) return;
+  // Terénní vrstvy: mapData je řetězec buněk; rozměry
+  // odhadneme z délky a poměru stran města.
+  for (const layer of data.terrain) {
+    const s = layer.mapData || '';
+    if (!s.length) continue;
+    let best = null;
+    for (let w=8; w<=512; w++) {
+      if (s.length % w) continue;
+      const h = s.length / w;
+      const score = Math.abs(Math.log((w/h) / Math.max(0.2,(b.maxX-b.minX)/Math.max(1,b.maxY-b.minY))));
+      if (!best || score < best.score) best = {w, h, score};
+    }
+    if (!best) continue;
+    const cellX = (b.maxX-b.minX)/best.w, cellY = (b.maxY-b.minY)/best.h;
+    const river = layer.terrainType === 3 || layer.terrainType === 5 || layer.terrainType === 9;
+    ctx.fillStyle = river ? 'rgba(60,130,220,0.75)' : 'rgba(90,90,90,0.75)';
+    for (let i=0;i<s.length;i++) {
+      if (s[i] === 'G' || s[i] === '0') continue;
+      const x = b.minX + (i % best.w) * cellX, y = b.minY + Math.floor(i/best.w) * cellY;
+      const p = project(x, y);
+      if (p[0] < -40 || p[1] < -40 || p[0] > vw+40 || p[1] > vh+40) continue;
+      diamond(x, y, cellX, cellY);
+      ctx.fill();
+    }
+  }
+}
+function drawObject(obj){
+  const [vw, vh] = viewSize();
+  const w = obj.flipped ? obj.gridH : obj.gridW;
+  const h = obj.flipped ? obj.gridW : obj.gridH;
+  const center = project(obj.x + w/2, obj.y + h/2);
+  const margin = 420 * cam.zoom + 40;
+  if (center[0] < -margin || center[1] < -margin || center[0] > vw+margin || center[1] > vh+margin) return;
+  const path = spritePath(obj);
+  let drawn = false;
+  if (path && cam.zoom > 0.08) {
+    const entry = loadImage(path);
+    const sprite = data.sprites[obj.type];
+    if (entry.loaded && sprite.frameWidth && sprite.frameHeight) {
+      const scale = cam.zoom * 0.25;
+      const fw = (obj.flipped && sprite.flippedFrameWidth) || sprite.frameWidth;
+      const fh = (obj.flipped && sprite.flippedFrameHeight) || sprite.frameHeight;
+      const ox = (obj.flipped && sprite.flippedFrameOriginX) || sprite.frameOriginX || fw/2;
+      const oy = (obj.flipped && sprite.flippedFrameOriginY) || sprite.frameOriginY || fh;
+      ctx.drawImage(entry.img, center[0]-ox*scale, center[1]-oy*scale, fw*scale, fh*scale);
+      drawn = true;
+    }
+  }
+  if (!drawn) {
+    diamond(obj.x, obj.y, w, h);
+    ctx.fillStyle = colorFor(obj.type);
+    ctx.globalAlpha = obj.buildState != null && obj.buildState < 5 ? 0.55 : 0.9;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+    ctx.stroke();
+    // Jednoduchá střecha, ať schematický režim vypadá jako město.
+    const lift = Math.min(26, 6 + Math.max(w,h)) * cam.zoom;
+    const top = [project(obj.x,y0(obj)), project(obj.x+w,y0(obj)), project(obj.x+w,obj.y+h), project(obj.x,obj.y+h)];
+    function y0(o){ return o.y; }
+    ctx.beginPath();
+    ctx.moveTo(top[0][0], top[0][1]-lift);
+    ctx.lineTo(top[1][0], top[1][1]-lift);
+    ctx.lineTo(top[2][0], top[2][1]-lift);
+    ctx.lineTo(top[3][0], top[3][1]-lift);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(255,255,255,0.28)';
+    ctx.fill();
+    ctx.stroke();
+  }
+  if (selected === obj) {
+    diamond(obj.x, obj.y, w, h);
+    ctx.strokeStyle = '#ffdf3d';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.lineWidth = 1;
+  }
+  if ($('tv-labels').checked && cam.zoom > 0.35 && obj.name) {
+    ctx.font = '11px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(0,0,0,0.65)';
+    const label = obj.name;
+    const width = ctx.measureText(label).width + 6;
+    ctx.fillRect(center[0]-width/2, center[1]-24, width, 14);
+    ctx.fillStyle = '#fff';
+    ctx.fillText(label, center[0], center[1]-13);
+  }
+}
+function draw(){
+  if (!ctx) return;
+  drawTerrain();
+  if (!data) return;
+  const showDecor = $('tv-decor').checked;
+  for (const obj of objects) {
+    if (obj.decoration && !showDecor) continue;
+    drawObject(obj);
+  }
+}
+function updateInfo(){
+  if (!data) return;
+  let text = L.player + ': ' + (data.playerName || data.mayhemId || '') +
+    ' · ' + L.level + ' ' + (data.level ?? '–') +
+    ' · ' + objects.length + ' ' + L.objects +
+    ' · ' + (data.objectsWithSprite || 0) + ' ' + L.withSprite +
+    ' · ' + L.sprites + ' ' + spritesLoaded + ' ' + L.loaded +
+    (spritesFailed ? ', ' + spritesFailed + ' ' + L.failed : '');
+  if (data.catalogError) text += ' · ' + L.catalogError + data.catalogError;
+  else if (!data.catalogInstalled) text += ' · ' + L.schematic + (data.assetsDir || 'assets/town-viewer');
+  $('tv-info').textContent = text;
+}
+async function load(url){
+  $('tv-info').textContent = L.loading;
+  const res = await fetch(url);
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json) { $('tv-info').textContent = (json && json.error) || res.status; return; }
+  data = json;
+  objects = (data.objects || []).slice().sort((a,b) => (a.x+a.y) - (b.x+b.y));
+  selected = null;
+  $('tv-detail').textContent = data.status === 'empty' ? L.empty :
+    data.status === 'corrupt' ? L.corrupt : '';
+  const names = [...new Set(objects.map(o => o.name).filter(Boolean))].sort();
+  $('tv-names').innerHTML = names.map(n =>
+    '<option value="' + n.replace(/&/g,'&amp;').replace(/"/g,'&quot;') + '"></option>').join('');
+  updateInfo();
+  fit();
+}
+window.tvLoad = load;
+function centerOn(obj){
+  const [vw, vh] = viewSize();
+  if (cam.zoom < 0.6) cam.zoom = 0.6;
+  const p = project(obj.x + obj.gridW/2, obj.y + obj.gridH/2);
+  cam.x += vw/2 - p[0];
+  cam.y += vh/2 - p[1];
+  selected = obj;
+  showDetail(obj);
+  draw();
+}
+function showDetail(obj){
+  $('tv-detail').textContent =
+    (obj.name || L.type + ' ' + obj.type) + ' (' + obj.type + ')' +
+    (obj.internalName ? ' · ' + obj.internalName : '') +
+    '\n' + L.position + ': ' + obj.x + ', ' + obj.y +
+    ' · ' + L.state + ': ' + (obj.buildState ?? '–') +
+    ' · ' + L.skin + ': ' + (obj.skin ?? '–') +
+    ' · ' + L.instance + ': ' + (obj.instanceId ?? '–');
+}
+function findBuilding(){
+  const q = $('tv-search').value.trim().toLowerCase();
+  if (!q) return;
+  const matches = objects.filter(o =>
+    (o.name && o.name.toLowerCase().includes(q)) ||
+    (o.internalName && o.internalName.toLowerCase().includes(q)) ||
+    String(o.type) === q);
+  if (!matches.length) { $('tv-detail').textContent = L.notFound; return; }
+  searchIndex = (searchIndex + 1) % matches.length;
+  centerOn(matches[searchIndex]);
+}
+$('tv-find').addEventListener('click', findBuilding);
+$('tv-search').addEventListener('keydown', e => { if (e.key === 'Enter') findBuilding(); });
+$('tv-reset').addEventListener('click', fit);
+$('tv-zoom-in').addEventListener('click', () => zoomAt(viewSize()[0]/2, viewSize()[1]/2, 1.3));
+$('tv-zoom-out').addEventListener('click', () => zoomAt(viewSize()[0]/2, viewSize()[1]/2, 1/1.3));
+for (const id of ['tv-labels','tv-roads','tv-decor','tv-snow']) {
+  $(id).addEventListener('change', draw);
+}
+function zoomAt(px, py, factor){
+  const before = unproject(px, py);
+  cam.zoom = Math.max(0.02, Math.min(6, cam.zoom * factor));
+  const after = project(before[0], before[1]);
+  cam.x += px - after[0];
+  cam.y += py - after[1];
+  draw();
+}
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  const r = canvas.getBoundingClientRect();
+  zoomAt(e.clientX-r.left, e.clientY-r.top, e.deltaY < 0 ? 1.15 : 1/1.15);
+}, {passive:false});
+const pointers = new Map();
+let drag = null, pinch = null, moved = false;
+canvas.addEventListener('pointerdown', e => {
+  canvas.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, [e.clientX, e.clientY]);
+  drag = [e.clientX, e.clientY];
+  moved = false;
+  if (pointers.size === 2) {
+    const pts = [...pointers.values()];
+    pinch = Math.hypot(pts[0][0]-pts[1][0], pts[0][1]-pts[1][1]);
+  }
+});
+canvas.addEventListener('pointermove', e => {
+  if (!pointers.has(e.pointerId)) return;
+  pointers.set(e.pointerId, [e.clientX, e.clientY]);
+  if (pointers.size === 2 && pinch) {
+    const pts = [...pointers.values()];
+    const dist = Math.hypot(pts[0][0]-pts[1][0], pts[0][1]-pts[1][1]);
+    const r = canvas.getBoundingClientRect();
+    zoomAt((pts[0][0]+pts[1][0])/2-r.left, (pts[0][1]+pts[1][1])/2-r.top, dist/pinch);
+    pinch = dist;
+    moved = true;
+    return;
+  }
+  if (!drag) return;
+  const dx = e.clientX-drag[0], dy = e.clientY-drag[1];
+  if (Math.abs(dx)+Math.abs(dy) > 3) moved = true;
+  cam.x += dx; cam.y += dy;
+  drag = [e.clientX, e.clientY];
+  draw();
+});
+canvas.addEventListener('pointerup', e => {
+  pointers.delete(e.pointerId);
+  if (pointers.size < 2) pinch = null;
+  if (!moved && data) {
+    const r = canvas.getBoundingClientRect();
+    const world = unproject(e.clientX-r.left, e.clientY-r.top);
+    const showDecor = $('tv-decor').checked;
+    for (let i=objects.length-1;i>=0;i--) {
+      const o = objects[i];
+      if (o.decoration && !showDecor) continue;
+      const w = o.flipped ? o.gridH : o.gridW, h = o.flipped ? o.gridW : o.gridH;
+      if (world[0] >= o.x && world[0] <= o.x+w && world[1] >= o.y && world[1] <= o.y+h) {
+        selected = o;
+        showDetail(o);
+        draw();
+        break;
+      }
+    }
+  }
+  drag = null;
+});
+canvas.addEventListener('pointercancel', e => { pointers.delete(e.pointerId); drag = null; pinch = null; });
+window.addEventListener('resize', resize);
+resize();
+if (cfg.layoutUrl) load(cfg.layoutUrl);
+})();
+</script>

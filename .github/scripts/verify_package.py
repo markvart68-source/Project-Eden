@@ -7,7 +7,8 @@ Použití:
 Kontroluje:
   * archiv obsahuje všechny očekávané soubory (server, na Windows i
     launcher Project-Eden.exe, start skripty, configs/, directions/,
-    dlc/README.txt, data/README.txt, config.example.toml, README.md,
+    dlc/README.txt, data/README.txt,
+    assets/town-viewer/README.txt, config.example.toml, README.md,
     CHANGELOG.md, LICENSE; na Ubuntu i deploy/project-eden.service),
   * žádné dvě položky se neliší jen velikostí písmen (na Windows by se
     při rozbalení přepsaly – přesně bug z alpha.9, kdy launcher
@@ -46,6 +47,7 @@ EXPECTED_COMMON = [
     "directions/com.ea.game.simpsons4_row.json",
     "dlc/README.txt",
     "data/README.txt",
+    "assets/town-viewer/README.txt",
     "config.example.toml",
     "README.md",
     "CHANGELOG.md",
@@ -108,6 +110,9 @@ def is_forbidden(path: str) -> bool:
     return (
         base == "config.toml"  # obsahuje admin klíč, do balíčku nepatří
         or path == "data/users.db"
+        or base == "sprite_catalog.json"  # herní assety do balíčku nepatří
+        or (path.startswith("assets/town-viewer/")
+            and base.rsplit(".", 1)[-1].lower() in {"webp", "png", "jpg", "jpeg", "gif"})
         or base == "latest.log"
         or base.lower().endswith(".old")
     )
@@ -266,6 +271,12 @@ def self_test() -> int:
     check("config.toml v balíčku", [*windows, "config.toml"], "windows", False)
     check("data/users.db v balíčku", [*windows, "data/users.db"], "windows", False)
     check("*.old v balíčku", [*windows, "project-eden-server.exe.old"], "windows", False)
+    check(
+        "sprite katalog v balíčku",
+        [*windows, "assets/town-viewer/sprite_catalog.json"],
+        "windows",
+        False,
+    )
     check("kompletní Ubuntu balíček", EXPECTED["ubuntu"], "ubuntu", True)
     check(
         "chybějící data/README.txt",

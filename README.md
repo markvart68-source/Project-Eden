@@ -811,6 +811,34 @@ python3 tools/generate_game_data.py <cesta>/Main/gamescripts
   ohlásí. Exit kód CLI 0 = DLC úplné, 1 = nálezy/chybí
   manifest, 2 = chyba použití.
 
+### Town viewer
+
+Admin dashboard má stránku *Town viewer* (výběr hráče),
+user dashboard sekci *Moje město* (jen vlastní město).
+Izometrický canvas pohled umí posun myší i dotykem, zoom
+kolečkem, pinch i tlačítky, vyhledávání budovy podle názvu,
+klik na budovu s detailem, přepínače popisků, silnic/řek,
+dekorací a sněhové varianty spritů a reset pohledu.
+Kreslí se jen viditelná oblast a sprity se načítají líně.
+
+Sprite katalog a obrázky nejsou součástí Project Eden.
+Provozovatel je může zkopírovat například ze složky
+`webpanel/data` jiného serveru do `assets/town-viewer/`
+(volba `town_viewer_assets_dir` v config.toml, prostředí
+`GSR_TOWN_VIEWER_ASSETS_DIR`):
+
+```text
+assets/town-viewer/sprite_catalog.json
+assets/town-viewer/buildings/<sprite>/<Neutral|Snow>/<Neutral|Snow|Flipped>.webp
+assets/town-viewer/lite/            (volitelně)
+```
+
+Katalog se přenačítá při změně souboru, restart není
+potřeba. Bez katalogu a obrázků viewer funguje
+schematicky (izometrické půdorysy s názvy) a UI řekne,
+kam assety patří. V release balíčcích je jen prázdná
+složka `assets/town-viewer/` s README, žádné herní assety.
+
 ## Provoz (Fáze 5)
 
 - **Zálohy (modul 24):** ZIP adresáře `data/` včetně

@@ -94,6 +94,18 @@
     </div>
   </section>
 
+  <section class="ud-card ud-card-wide">
+    <h2>{{ ui.t.ud_my_town }}</h2>
+    <p class="ud-muted">{{ ui.t.townviewer_intro }}</p>
+    <script>
+      window.TV_CONFIG = {
+        layoutUrl: '/userdash/api/town-layout',
+        spriteUrl: '/userdash/api/town-viewer/sprite?path='
+      };
+    </script>
+    {% include "town_viewer_fragment.html" %}
+  </section>
+
   <section class="ud-card" id="leaderboard-section" hidden>
     <h2>{{ ui.t.ud_leaderboard }}</h2>
     <div class="ud-table-wrap">

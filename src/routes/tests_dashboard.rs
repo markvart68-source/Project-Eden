@@ -68,6 +68,7 @@ fn fixture_with_https(https_enabled: bool) -> Fixture {
         smtp_pass: "test-smtp-pass".to_owned(),
         backup_directory: backup_dir.clone(),
         dlc_directory: dir.join("dlc"),
+        town_viewer_assets_dir: dir.join("town-viewer-assets"),
         https_enabled,
         ..Config::default()
     };
@@ -3005,4 +3006,177 @@ async fn gamedata_browser_and_dlc_check_api() {
         let response = call(&fx.app, "GET", uri, &auth, Body::empty()).await;
         assert_eq!(response.status, StatusCode::OK, "{uri}");
     }
+}
+
+#[tokio::test]
+async fn town_viewer_layout_sprite_and_permissions() {
+    use prost::Message;
+    let fx = fixture();
+    // Bez přihlášení 401 všude.
+    for uri in [
+        "/dashboard/api/savefiles/town-layout?mayhemId=111",
+        "/userdash/api/savefiles/town-layout?mayhemId=111",
+        "/userdash/api/town-layout",
+        "/dashboard/api/town-viewer/sprite?path=buildings/x/Neutral/Neutral.webp",
+        "/userdash/api/town-viewer/sprite?path=buildings/x/Neutral/Neutral.webp",
+    ] {
+        let response = call(&fx.app, "GET", uri, &[], Body::empty()).await;
+        assert_eq!(response.status, StatusCode::UNAUTHORIZED, "{uri}");
+    }
+
+    let land = crate::proto::data::LandMessage {
+        id: Some("111".to_owned()),
+        user_data: Some(crate::proto::data::land_message::UserData {
+            level: Some(12),
+            ..Default::default()
+        }),
+        inner_land_data: Some(crate::proto::data::land_message::InnerLandData {
+            land_blocks: Some("1100".to_owned()),
+            land_block_width: Some(2),
+            land_block_height: Some(2),
+            ..Default::default()
+        }),
+        building_data: vec![crate::proto::data::land_message::BuildingData {
+            header: Some(crate::proto::data::land_message::EntityHeader { id: Some(10) }),
+            building: Some(1),
+            position_x: Some(4.0),
+            position_y: Some(5.0),
+            build_state: Some(5),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let land_path = fx.state.config.data_directory.join("111").join("111.land");
+    std::fs::write(&land_path, land.encode_to_vec()).unwrap();
+    fx.state.town_cache.invalidate("111");
+
+    let cookie = admin_cookie(&fx.app).await;
+    let auth = [("cookie", cookie.as_str())];
+    // Schematický režim bez katalogu.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/savefiles/town-layout?mayhemId=111",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let json = response.json();
+    assert_eq!(json["status"], "ok");
+    assert_eq!(json["catalogInstalled"], false);
+    assert_eq!(json["objects"][0]["name"], "Simpson House");
+    assert_eq!(json["objectsWithSprite"], 0);
+
+    // Falešný katalog + vlastní testovací sprite obrázek.
+    let assets = fx.dir.join("town-viewer-assets");
+    let sprite_dir = assets.join("buildings/simpsonshouse/Neutral");
+    std::fs::create_dir_all(&sprite_dir).unwrap();
+    std::fs::write(
+        assets.join("sprite_catalog.json"),
+        r#"{"buildings":{"1":{"name":"SimpsonHome","type":"Building",
+        "sprite":"simpsonshouse","variants":["snow","flipped_normal"],
+        "gridW":8,"gridH":6,"frameWidth":884,"frameHeight":626,
+        "frameOriginX":379.3,"frameOriginY":624.2}}}"#,
+    )
+    .unwrap();
+    std::fs::write(sprite_dir.join("Neutral.webp"), b"fake-webp").unwrap();
+
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/savefiles/town-layout?mayhemId=111",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    let json = response.json();
+    assert_eq!(json["catalogInstalled"], true);
+    assert_eq!(json["objectsWithSprite"], 1);
+    assert_eq!(
+        json["sprites"]["1"]["paths"]["neutral"],
+        "buildings/simpsonshouse/Neutral/Neutral.webp"
+    );
+
+    // Sprite servírování s ETagem a traversal odmítnut.
+    let uri =
+        "/dashboard/api/town-viewer/sprite?path=buildings%2Fsimpsonshouse%2FNeutral%2FNeutral.webp";
+    let response = call(&fx.app, "GET", uri, &auth, Body::empty()).await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.body, b"fake-webp");
+    let etag = response
+        .headers
+        .get(header::ETAG)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let response = call(
+        &fx.app,
+        "GET",
+        uri,
+        &[
+            ("cookie", cookie.as_str()),
+            ("if-none-match", etag.as_str()),
+        ],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::NOT_MODIFIED);
+    for bad in [
+        "/dashboard/api/town-viewer/sprite?path=..%2Fsecret.webp",
+        "/dashboard/api/town-viewer/sprite?path=buildings%2F..%2F..%2Fconfig.toml",
+        "/dashboard/api/town-viewer/sprite?path=%2Fetc%2Fpasswd.webp",
+    ] {
+        let response = call(&fx.app, "GET", bad, &auth, Body::empty()).await;
+        assert_eq!(response.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    // Hráč vidí jen vlastní město; podvržené mayhemId se ignoruje.
+    let user_auth = [("cookie", "userToken=token-a")];
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/town-layout?mayhemId=222",
+        &user_auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["mayhemId"], "111");
+    // Admin endpoint hráči nepovolí cizí město.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/savefiles/town-layout?mayhemId=222",
+        &user_auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+    // Sprite smí i přihlášený hráč.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/town-viewer/sprite?path=buildings%2Fsimpsonshouse%2FNeutral%2FNeutral.webp",
+        &user_auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+
+    // Stránky vieweru se renderují.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/townviewer",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert!(response.text().contains("tv-canvas"));
+    let response = call(&fx.app, "GET", "/userdash", &user_auth, Body::empty()).await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert!(response.text().contains("tv-canvas"));
 }

@@ -31,7 +31,8 @@ use serde_json::{Value, json};
 use super::common::{blocking, now_secs};
 use super::dashboard::{cookie_secure_suffix, cookie_value};
 use super::dashboard_api::{
-    apply_currency_update, currency_balances, export_town_file, read_town_upload, write_town_file,
+    apply_currency_update, currency_balances, export_town_file, read_town_upload, town_layout_json,
+    write_town_file,
 };
 use super::dashboard_ui::Ui;
 use crate::app::AppState;
@@ -747,6 +748,21 @@ async fn currencies_update(
     .await
 }
 
+/// GET /userdash/api/town-layout – rozložení vlastního města
+/// pro town viewer. Hráč se bere jen z cookie session,
+/// případné mayhemId v dotazu se ignoruje.
+async fn town_layout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    blocking(move || match user_from_cookie(&state, &headers) {
+        Some(user) => axum::Json(town_layout_json(&state, &user)).into_response(),
+        None => (
+            StatusCode::UNAUTHORIZED,
+            axum::Json(json!({"success": false, "error": "Not logged in"})),
+        )
+            .into_response(),
+    })
+    .await
+}
+
 pub fn router() -> Router<AppState> {
     let account_api = Router::new()
         .route("/signup", post(signup))
@@ -755,6 +771,7 @@ pub fn router() -> Router<AppState> {
         .route("/sendCode", post(send_code))
         .route("/getAccountInfo", get(get_account_info))
         .route("/currencies", get(currencies))
+        .route("/town-layout", get(town_layout))
         .route("/currencies/update", post(currencies_update))
         .route("/leaderboard", get(leaderboard))
         .route("/changeUsername", post(change_username))

@@ -409,6 +409,12 @@ struct DlcPage {
     ui: Ui,
 }
 
+#[derive(Template)]
+#[template(path = "dashboard/townviewer.html")]
+struct TownViewerPage {
+    ui: Ui,
+}
+
 /// Stránka statistik: SVG grafy se generují na serveru
 /// (viz [`crate::stats`]), bez JS knihoven.
 #[derive(Template)]
@@ -503,6 +509,7 @@ async fn database_page(State(state): State<AppState>, headers: HeaderMap) -> Res
 page_handler!(logins_page, LoginsPage);
 page_handler!(gamedata_page, GameDataPage);
 page_handler!(dlc_page, DlcPage);
+page_handler!(townviewer_page, TownViewerPage);
 
 // --- Průvodce prvním spuštěním (checklist na General) ---
 
@@ -2173,6 +2180,7 @@ pub fn router() -> Router<AppState> {
         .route("/database", get(database_page))
         .route("/gamedata", get(gamedata_page))
         .route("/dlc", get(dlc_page))
+        .route("/townviewer", get(townviewer_page))
         .route("/setup", post(setup))
         .route("/invite", get(invite_page))
         .route("/invite/accept", post(invite_accept))

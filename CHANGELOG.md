@@ -4,6 +4,19 @@
 
 ### Added
 
+- Town viewer in both dashboards (admin *Town viewer* page
+  with player picker, user dashboard *My town*): own
+  isometric canvas renderer with pan/zoom/pinch, building
+  search and click detail, label/road/decoration/snow
+  toggles and view reset. Sprites come from the operator's
+  `town_viewer_assets_dir` (default `assets/town-viewer`,
+  `sprite_catalog.json` + `buildings/…` images in the
+  normal-server layout, catalog reloads on change, sprite
+  serving with path-traversal protection, ETag and cache
+  headers); without assets it draws schematically.
+  Packages contain only an empty `assets/town-viewer/`
+  folder with a README.
+
 - DLC data quick wins: real display names from the English
   textpool for currencies/buildings/characters/jobs/quests
   (451/548 currencies, 3,153/3,449 buildings, 896/1,025

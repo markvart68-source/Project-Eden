@@ -2975,6 +2975,116 @@ async fn gamedata_detail(
     }
 }
 
+// --- Town viewer ---
+
+/// Rozložení města hráče pro town viewer (admin i user
+/// dashboard; oprávnění řeší volající handler).
+pub(super) fn town_layout_json(state: &AppState, user: &UserRecord) -> Value {
+    let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
+    let catalog_state = state
+        .town_viewer_assets
+        .catalog(&state.config.town_viewer_assets_dir);
+    let bytes = land_path(state, user)
+        .and_then(|path| state.town_cache.read(&mayhem_id, &path).ok())
+        .unwrap_or_default();
+    let layout = crate::town_viewer::town_layout(&bytes, &catalog_state);
+    let mut value = serde_json::to_value(&layout).unwrap_or_default();
+    value["success"] = json!(true);
+    value["mayhemId"] = json!(mayhem_id);
+    value["playerName"] = json!(user.user_name);
+    value["assetsDir"] = json!(state.config.town_viewer_assets_dir.display().to_string());
+    value
+}
+
+/// GET /dashboard/api/savefiles/town-layout?mayhemId=… –
+/// rozložení města pro town viewer (admin i moderátor).
+async fn savefiles_town_layout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<MayhemQuery>,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let Some(mayhem_id) = query.mayhem_id else {
+        return currency_error(StatusCode::BAD_REQUEST, "No mayhemId given");
+    };
+    blocking(move || {
+        let user = match state.db.user_by_mayhem_id(&mayhem_id) {
+            Ok(Some(user)) => user,
+            _ => return currency_error(StatusCode::NOT_FOUND, "No such player"),
+        };
+        axum::Json(town_layout_json(&state, &user)).into_response()
+    })
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+struct SpriteQuery {
+    path: Option<String>,
+}
+
+/// GET …/api/town-viewer/sprite?path=buildings/…/Neutral.webp
+/// Sprite obrázek z `town_viewer_assets_dir` (admin/moderátor
+/// i přihlášený hráč). Cesta se validuje proti traversal,
+/// odpověď nese ETag a cache hlavičky.
+async fn town_viewer_sprite(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<SpriteQuery>,
+) -> Response {
+    if !can_read_game_data(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let Some(relative) = query.path else {
+        return currency_error(StatusCode::BAD_REQUEST, "Missing path");
+    };
+    let Some(path) =
+        crate::town_viewer::safe_sprite_path(&state.config.town_viewer_assets_dir, &relative)
+    else {
+        return currency_error(StatusCode::BAD_REQUEST, "Invalid sprite path");
+    };
+    let if_none_match = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    blocking(move || {
+        let metadata = match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() => metadata,
+            _ => return currency_error(StatusCode::NOT_FOUND, "Sprite not found"),
+        };
+        if metadata.len() > crate::town_viewer::MAX_SPRITE_BYTES {
+            return currency_error(StatusCode::PAYLOAD_TOO_LARGE, "Sprite too large");
+        }
+        let modified = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |duration| duration.as_secs());
+        let etag = format!("\"{}-{}\"", metadata.len(), modified);
+        if if_none_match.as_deref() == Some(etag.as_str()) {
+            return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+        }
+        match std::fs::read(&path) {
+            Ok(bytes) => (
+                StatusCode::OK,
+                [
+                    (
+                        header::CONTENT_TYPE,
+                        crate::town_viewer::sprite_content_type(&path).to_owned(),
+                    ),
+                    (header::ETAG, etag),
+                    (header::CACHE_CONTROL, "private, max-age=86400".to_owned()),
+                ],
+                bytes,
+            )
+                .into_response(),
+            Err(_) => currency_error(StatusCode::NOT_FOUND, "Sprite not found"),
+        }
+    })
+    .await
+}
+
 /// GET /dashboard/api/dlc/check – úplnost DLC složky proti
 /// manifestu (jen admin/moderátor, jen čtení, běží v blocking).
 async fn dlc_check(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -3028,6 +3138,8 @@ pub fn router() -> Router<AppState> {
         .route("/savefiles/export", get(savefiles_export))
         .route("/savefiles/delete", post(savefiles_delete))
         .route("/savefiles/town-analysis", get(savefiles_town_analysis))
+        .route("/savefiles/town-layout", get(savefiles_town_layout))
+        .route("/town-viewer/sprite", get(town_viewer_sprite))
         .route("/logs", get(logs_get))
         .route("/logs/stream", get(logs_stream))
         .route("/console/stream", get(console_stream))

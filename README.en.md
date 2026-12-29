@@ -853,6 +853,35 @@ python3 tools/generate_game_data.py <path>/Main/gamescripts
   exit code 0 = DLC complete, 1 = findings/missing
   manifest, 2 = usage error.
 
+### Town viewer
+
+The admin dashboard has a *Town viewer* page (player
+picker) and the user dashboard a *My town* section (own
+town only). The isometric canvas view supports mouse and
+touch pan, wheel/pinch/button zoom, building search by
+name, click-for-detail, toggles for labels, roads/rivers,
+decorations and snow sprite variants, and view reset.
+Only the visible area is drawn and sprites load lazily.
+
+The sprite catalog and images are not part of Project
+Eden. The operator can copy them for example from another
+server's `webpanel/data` folder into `assets/town-viewer/`
+(config option `town_viewer_assets_dir`, environment
+`GSR_TOWN_VIEWER_ASSETS_DIR`):
+
+```text
+assets/town-viewer/sprite_catalog.json
+assets/town-viewer/buildings/<sprite>/<Neutral|Snow>/<Neutral|Snow|Flipped>.webp
+assets/town-viewer/lite/            (optional)
+```
+
+The catalog reloads when the file changes, no restart
+needed. Without a catalog and images the viewer draws
+schematically (isometric footprints with names) and the
+UI says where the assets belong. Release packages contain
+only an empty `assets/town-viewer/` folder with a README,
+no game assets.
+
 ## Operations (Phase 5)
 
 - **Backups (module 24):** a ZIP of the `data/` directory

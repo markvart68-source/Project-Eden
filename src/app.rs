@@ -81,6 +81,8 @@ pub struct AppState {
     /// Živá konzole dashboardu: ring buffer log řádků +
     /// broadcast pro SSE stream (viz [`crate::logging`]).
     pub console: Arc<crate::logging::ConsoleHub>,
+    /// Cache sprite katalogu town vieweru (viz `town_viewer`).
+    pub town_viewer_assets: Arc<crate::town_viewer::TownViewerAssets>,
 }
 
 impl AppState {
@@ -125,6 +127,7 @@ impl AppState {
             town_cache: Arc::new(crate::town_cache::TownCache::new(town_cache_mb)),
             maintenance: Arc::new(tokio::sync::RwLock::new(())),
             console: crate::logging::console_hub(),
+            town_viewer_assets: Arc::new(crate::town_viewer::TownViewerAssets::default()),
         };
         // Naplánovaný event v okně se zapne hned při startu
         // (plány jsou v databázi, přežijí restart).
