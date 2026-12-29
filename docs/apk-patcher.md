@@ -60,10 +60,18 @@ patch, opravené dex hlavičky a odstraněné podpisové soubory.
   přepíšou na zadané adresy.
 - V textových souborech (JSON, XML, properties a podobné) se adresa
   nahradí přímo. Adresy ve string poolu binárního
-  `AndroidManifest.xml` (UTF-16LE) a ve string datech dex souborů
-  se přepisují na přesný tvar nové adresy bez paddingu: řetězce tam
-  mají vlastní délkové prefixy, takže kratší adresa se zapíše na
-  stejné místo a zbytek se vynuluje, offsety se nemění. V ostatních
+  `AndroidManifest.xml` (UTF-16LE) se přepisují na přesný tvar nové
+  adresy bez paddingu: řetězce tam mají vlastní délkové prefixy,
+  takže kratší adresa se zapíše na stejné místo a zbytek se
+  vynuluje, offsety se nemění. V dex souborech se délka řetězce
+  zachovává doplněním portu nulami (`http://host:00000080`):
+  zkrácený řetězec s nulovým slackem ART verifier odmítne a
+  string_ids musí zůstat seřazené podle obsahu. Když nová adresa
+  pořadí string_ids rozbije (u klienta 4.69.5 director adresa mezi
+  `https://plus.google.com/` a `https://www.example.com` versus
+  nová `http://` adresa), patcher patch odmítne a dex je potřeba
+  přestavět apktool/smali metodou, která řetězce přeřadí a přepíše
+  odkazy. V ostatních
   binárních souborech musí mít nová adresa stejnou délku jako
   původní, jinak by se rozbily offsety uvnitř souboru; kratší
   adresa se doplní lomítky na konci cesty. Delší adresa než původní
@@ -121,11 +129,12 @@ zůstane na disku. Vlastní debug klíč si vytvoříš například přes
   ze zdrojů přes cargo. V admin dashboardu je patcher součástí
   serveru.
 - Patcher je ověřený na reálném APK klienta 4.69.5
-  (`com.ea.game.simpsons4_row`): dry-run i ostrý patch prošly, všechny
-  čtyři nativní knihovny se patchnuly, adresy v `classes.dex` a
-  v UTF-16LE manifestu se přepsaly a stará adresa nikde nezůstala.
-  Instalace podepsaného APK a běh klienta end-to-end ověřené zatím
-  nejsou.
+  (`com.ea.game.simpsons4_row`) včetně instalace na zařízení.
+  Binární patch dexu ale na tomhle klientovi naráží na pořadí
+  string_ids (viz výše), takže funkční APK pro něj vzniká
+  apktool/smali přestavbou dexu; patcher takový případ pozná a
+  odmítne místo výroby padajícího APK. Běh klienta proti serveru
+  end-to-end ověřený zatím není.
 
 ## English summary
 

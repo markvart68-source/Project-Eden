@@ -11,10 +11,17 @@
   the patcher now verifies the original length instructions at
   every offset and refuses to patch foreign code. Game, director
   and DLC addresses in the binary `AndroidManifest.xml` string
-  pool and in dex string data are now rewritten in exact form
-  without slash padding (`http://host//////`), using their length
-  prefixes and zeroed slack, so client URL parsing sees the same
-  address shape as the original.
+  pool are now rewritten in exact form without slash padding
+  (`http://host//////`), using their length prefixes and zeroed
+  slack, so client URL parsing sees the same address shape as
+  the original. Dex string data must keep its exact length
+  (zeroed slack fails ART verification) and string_ids must stay
+  sorted by content, so dex addresses are padded with leading
+  port zeros (`http://host:00000080`) and a replacement that
+  would break string order is refused with an explanation
+  instead of producing an APK that crashes on launch; such a
+  dex needs an apktool/smali rebuild that reorders strings and
+  rewrites references.
 - Dashboard English translation completed and dark mode audited:
   80 previously hardcoded Czech/English UI messages (bulk actions,
   events, updates, users, security, login/setup/invite, players,

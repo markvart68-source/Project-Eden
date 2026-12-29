@@ -534,12 +534,124 @@ fn patch_binary_xml_strings(
     None
 }
 
-/// Přepíše známé adresy v string datech dex souboru na přesný
-/// tvar nové adresy, bez paddingu lomítky. Každý řetězec má
-/// uleb128 délkový prefix a vlastní offset v string_ids, takže
-/// kratší adresa se zapíše na stejné místo a zbytek se vynuluje;
-/// offsety ostatních řetězců se nemění. Vrací None, když soubor
-/// není platný dex; volající pak použije obecnou náhradu.
+/// Doplní URL na přesnou délku původního dex řetězce nulami
+/// před portem (`http://host:00000080`), což URL parsery čtou
+/// jako stejný port. Dex string_data nesmí mít nulový slack:
+/// ART verifier prochází položky souvisle a zkrácený řetězec
+/// s vynulovaným zbytkem odmítne („String longer than indicated
+/// size 0“). Když port doplnit nejde, doplní lomítka na konec.
+fn pad_dex_url(new_url: &str, target_len: usize) -> String {
+    if new_url.len() >= target_len {
+        return new_url.to_owned();
+    }
+    let filler = target_len - new_url.len();
+    if let Some(scheme_end) = new_url.find("://") {
+        let authority_start = scheme_end + 3;
+        let authority_end = new_url[authority_start..]
+            .find('/')
+            .map(|pos| authority_start + pos)
+            .unwrap_or(new_url.len());
+        let authority = &new_url[authority_start..authority_end];
+        // Port je za posledním dvojtečkou mimo IPv6 závorky.
+        let port_colon = if authority.starts_with('[') {
+            authority.find("]:").map(|pos| authority_start + pos + 1)
+        } else {
+            authority.rfind(':').map(|pos| authority_start + pos)
+        };
+        if let Some(colon) = port_colon {
+            let mut out = String::with_capacity(target_len);
+            out.push_str(&new_url[..=colon]);
+            out.extend(std::iter::repeat_n('0', filler));
+            out.push_str(&new_url[colon + 1..]);
+            return out;
+        }
+        let default_port = if new_url.starts_with("https://") {
+            "443"
+        } else {
+            "80"
+        };
+        if filler > default_port.len() {
+            let mut out = String::with_capacity(target_len);
+            out.push_str(&new_url[..authority_end]);
+            out.push(':');
+            out.extend(std::iter::repeat_n('0', filler - 1 - default_port.len()));
+            out.push_str(default_port);
+            out.push_str(&new_url[authority_end..]);
+            return out;
+        }
+    }
+    let mut out = new_url.to_owned();
+    out.extend(std::iter::repeat_n('/', filler));
+    out
+}
+
+/// Dekóduje MUTF-8 string_data na UTF-16 jednotky pro porovnání
+/// pořadí string_ids. Neplatné sekvence vrací None.
+fn mutf8_units(data: &[u8]) -> Option<Vec<u16>> {
+    let mut units = Vec::new();
+    let mut i = 0;
+    while i < data.len() {
+        let byte = data[i];
+        if byte < 0x80 {
+            units.push(u16::from(byte));
+            i += 1;
+        } else if byte & 0xe0 == 0xc0 {
+            let second = *data.get(i + 1)?;
+            if second & 0xc0 != 0x80 {
+                return None;
+            }
+            units.push((u16::from(byte & 0x1f) << 6) | u16::from(second & 0x3f));
+            i += 2;
+        } else if byte & 0xf0 == 0xe0 {
+            let second = *data.get(i + 1)?;
+            let third = *data.get(i + 2)?;
+            if second & 0xc0 != 0x80 || third & 0xc0 != 0x80 {
+                return None;
+            }
+            units.push(
+                (u16::from(byte & 0x0f) << 12)
+                    | (u16::from(second & 0x3f) << 6)
+                    | u16::from(third & 0x3f),
+            );
+            i += 3;
+        } else {
+            return None;
+        }
+    }
+    Some(units)
+}
+
+/// Přečte jeden dex řetězec podle indexu: (offset dat, UTF-16
+/// délka z prefixu, bajty textu bez terminátoru).
+fn dex_string(data: &[u8], string_ids_off: usize, index: usize) -> Option<(usize, usize, &[u8])> {
+    let offset = read_u32(data, string_ids_off + index * 4)? as usize;
+    let mut pos = offset;
+    let mut utf16_len = 0usize;
+    let mut shift = 0;
+    loop {
+        let byte = *data.get(pos)?;
+        pos += 1;
+        utf16_len |= ((byte & 0x7f) as usize) << shift;
+        if byte & 0x80 == 0 {
+            break;
+        }
+        shift += 7;
+        if shift > 28 {
+            return None;
+        }
+    }
+    let end = data[pos..].iter().position(|byte| *byte == 0)?;
+    Some((pos, utf16_len, &data[pos..pos + end]))
+}
+
+/// Přepíše známé adresy v string datech dex souboru při zachování
+/// přesné délky řetězce (viz pad_dex_url). String_ids musí zůstat
+/// seřazené podle obsahu, jinak ART dex odmítne („Out-of-order
+/// string_ids“) a klient padá před kontaktem se serverem; když
+/// nová adresa pořadí rozbije, patch se odmítne a je potřeba
+/// dex přestavět apktool/smali metodou, která řetězce přeřadí
+/// a přepíše odkazy. Vrací None, když soubor není platný dex;
+/// volající pak použije obecnou náhradu.
 fn patch_dex_strings(
     data: &mut [u8],
     replacements: &[(&str, &str)],
@@ -554,60 +666,47 @@ fn patch_dex_strings(
     }
     let mut changed = 0usize;
     for index in 0..string_ids_size {
-        let offset = read_u32(data, string_ids_off + index * 4)? as usize;
-        // uleb128 délka v UTF-16 jednotkách, pak MUTF-8 bajty a nula.
-        let mut pos = offset;
-        let mut utf16_len = 0usize;
-        let mut shift = 0;
-        loop {
-            let byte = *data.get(pos)?;
-            pos += 1;
-            utf16_len |= ((byte & 0x7f) as usize) << shift;
-            if byte & 0x80 == 0 {
-                break;
-            }
-            shift += 7;
-            if shift > 28 {
-                return None;
-            }
-        }
-        let text_start = pos;
-        let end = data[text_start..].iter().position(|byte| *byte == 0)?;
-        let text_end = text_start + end;
-        let Ok(text) = std::str::from_utf8(&data[text_start..text_end]) else {
+        let (text_start, utf16_len, raw) = dex_string(data, string_ids_off, index)?;
+        let text_end = text_start + raw.len();
+        let Ok(text) = std::str::from_utf8(raw) else {
             continue;
         };
         let Some((_, new_url)) = replacements.iter().find(|(original, _)| *original == text) else {
             continue;
         };
-        if new_url.len() > end || new_url.chars().count() > utf16_len {
+        if new_url.len() > raw.len() || new_url.chars().count() > utf16_len {
             return Some(Err(format!(
                 "nová adresa {new_url} je delší než původní {text}; \
                  v dex souboru ji nelze bezpečně přepsat, použij kratší adresu"
             )));
         }
-        // Délkový prefix: jedna bajtová uleb128 stačí pro adresy
-        // do 127 znaků; delší původní řetězce mají prefix delší
-        // a nový kratší prefix nechá zbytek jako nulový slack.
-        let mut prefix = Vec::new();
-        let mut value = new_url.chars().count();
-        loop {
-            let mut byte = (value & 0x7f) as u8;
-            value >>= 7;
-            if value > 0 {
-                byte |= 0x80;
-            }
-            prefix.push(byte);
-            if value == 0 {
-                break;
+        let padded = pad_dex_url(new_url, raw.len());
+        let padded_units: Vec<u16> = padded.encode_utf16().collect();
+        // Pořadí string_ids podle obsahu musí zůstat zachované.
+        for neighbor in [
+            index.checked_sub(1),
+            Some(index + 1).filter(|n| *n < string_ids_size),
+        ] {
+            let Some(neighbor) = neighbor else { continue };
+            let (_, _, neighbor_raw) = dex_string(data, string_ids_off, neighbor)?;
+            let Some(neighbor_units) = mutf8_units(neighbor_raw) else {
+                continue;
+            };
+            let out_of_order = if neighbor < index {
+                neighbor_units > padded_units
+            } else {
+                padded_units > neighbor_units
+            };
+            if out_of_order {
+                return Some(Err(format!(
+                    "nová adresa {new_url} by v dex souboru rozbila pořadí \
+                     string_ids (původní {text}); ART takový dex odmítne a \
+                     klient padá při startu. Dex je potřeba přestavět \
+                     apktool/smali metodou, která řetězce přeřadí"
+                )));
             }
         }
-        data[offset..offset + prefix.len()].copy_from_slice(&prefix);
-        let new_start = offset + prefix.len();
-        data[new_start..new_start + new_url.len()].copy_from_slice(new_url.as_bytes());
-        for byte in &mut data[new_start + new_url.len()..=text_end] {
-            *byte = 0;
-        }
+        data[text_start..text_end].copy_from_slice(padded.as_bytes());
         changed += 1;
     }
     Some(Ok(changed))
@@ -1325,7 +1424,7 @@ mod tests {
     }
 
     #[test]
-    fn dex_strings_are_exact_without_slash_padding() {
+    fn dex_strings_keep_length_with_port_zero_padding() {
         // Minimální dex: hlavička, jeden string_id a string data
         // s director adresou.
         let mut data = vec![0u8; 200];
@@ -1343,13 +1442,43 @@ mod tests {
         assert_eq!(report.replacements, 1);
         assert_eq!(report.dex_fixed, 1);
         let dex = &entries[0].data;
-        assert_eq!(dex[string_at], 24);
+        // Délka řetězce i prefix zůstávají původní (31), port je
+        // doplněný nulami; žádný nulový slack ani lomítkový padding.
+        assert_eq!(dex[string_at], 31);
         assert_eq!(
-            &dex[string_at + 1..string_at + 25],
-            b"http://192.168.1.42:4242"
+            &dex[string_at + 1..string_at + 32],
+            b"http://192.168.1.42:00000004242"
         );
-        assert_eq!(dex[string_at + 25], 0);
-        assert_eq!(count_occurrences(dex, b"192.168.1.42:4242/"), 0);
+        assert_eq!(dex[string_at + 32], 0);
+    }
+
+    #[test]
+    fn dex_string_order_violation_is_rejected() {
+        // Reálný klient 4.69.5: director adresa sedí mezi
+        // https://plus.google.com/ a https://www.example.com,
+        // nová http adresa by pořadí string_ids rozbila a ART
+        // dex odmítne. Patcher musí odmítnout, ne vyrobit
+        // padající APK.
+        let strings = [
+            "https://plus.google.com/",
+            DIRECTOR_URL,
+            "https://www.example.com",
+        ];
+        let mut data = vec![0u8; 400];
+        data[..4].copy_from_slice(b"dex\n");
+        data[4..8].copy_from_slice(b"035\0");
+        data[56..60].copy_from_slice(&(strings.len() as u32).to_le_bytes());
+        data[60..64].copy_from_slice(&112u32.to_le_bytes());
+        let mut at = 140usize;
+        for (index, text) in strings.iter().enumerate() {
+            data[112 + index * 4..116 + index * 4].copy_from_slice(&(at as u32).to_le_bytes());
+            data[at] = text.len() as u8;
+            data[at + 1..at + 1 + text.len()].copy_from_slice(text.as_bytes());
+            at += 1 + text.len() + 1;
+        }
+        let mut entries = vec![entry("classes.dex", data)];
+        let err = patch_entries(&options(), &mut entries).unwrap_err();
+        assert!(err.contains("string_ids"), "{err}");
     }
 
     #[test]
