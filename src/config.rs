@@ -377,6 +377,26 @@ pub struct Config {
     /// (nejnovější kopie zůstává vždy). Výchozích 30,
     /// 0 = podle stáří nemazat.
     pub town_backup_max_age_days: u32,
+    /// Historie verzí města: true (výchozí) = po uložení
+    /// města (hra, import, editory) se uloží snímek verze
+    /// do `<město>.history/` a z dashboardu jde vrátit se
+    /// k dřívější verzi. false = nové verze se netvoří;
+    /// existující verze i `.bak` kopie jdou dál prohlížet
+    /// a obnovit.
+    pub town_history_enabled: bool,
+    /// Strop počtu verzí města v historii na hráče.
+    /// Výchozích 20; nejnovější verze se nemaže nikdy,
+    /// 0 = strop počtu vypnutý.
+    pub town_history_keep: u32,
+    /// Stáří verzí města ve dnech, po kterém se mažou
+    /// (nejnovější verze zůstává vždy). Výchozích 30,
+    /// 0 = podle stáří nemazat.
+    pub town_history_max_age_days: u32,
+    /// Minimální rozestup snímků z herního uložení
+    /// v sekundách (klient ukládá často). Výchozích 600,
+    /// 0 = snímkuj každé herní uložení. Import a editory
+    /// se snímkuje vždy.
+    pub town_history_min_interval_secs: u64,
     /// Veřejný režim: false (výchozí) = chování serveru se
     /// nemění a `/public` vrací 404. true = veřejný dashboard
     /// na `/public` (jen bezpečné údaje: název, online stav,
@@ -519,6 +539,10 @@ impl Default for Config {
             memory_dump_keep: 5,
             town_backup_keep: 5,
             town_backup_max_age_days: 30,
+            town_history_enabled: true,
+            town_history_keep: 20,
+            town_history_max_age_days: 30,
+            town_history_min_interval_secs: 600,
             public_mode_enabled: false,
             public_registration_enabled: true,
             public_require_approval: false,
@@ -555,6 +579,17 @@ pub enum ConfigError {
 }
 
 impl Config {
+    /// Stropy historie verzí města, nebo `None`, když je
+    /// historie vypnutá (nové verze se pak netvoří).
+    pub fn town_history_limits(&self) -> Option<crate::town_history::TownHistoryLimits> {
+        self.town_history_enabled
+            .then_some(crate::town_history::TownHistoryLimits {
+                keep: self.town_history_keep,
+                max_age_days: self.town_history_max_age_days,
+                min_interval_secs: self.town_history_min_interval_secs,
+            })
+    }
+
     /// Načte konfiguraci ze souboru (pokud existuje) a přepíše ji
     /// proměnnými prostředí. Soubor nevytváří ani nemění.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
@@ -852,6 +887,19 @@ impl Config {
         }
         if let Ok(v) = std::env::var("GSR_TOWN_BACKUP_MAX_AGE_DAYS") {
             self.town_backup_max_age_days = parse_env("GSR_TOWN_BACKUP_MAX_AGE_DAYS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TOWN_HISTORY_ENABLED") {
+            self.town_history_enabled = parse_env("GSR_TOWN_HISTORY_ENABLED", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TOWN_HISTORY_KEEP") {
+            self.town_history_keep = parse_env("GSR_TOWN_HISTORY_KEEP", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TOWN_HISTORY_MAX_AGE_DAYS") {
+            self.town_history_max_age_days = parse_env("GSR_TOWN_HISTORY_MAX_AGE_DAYS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TOWN_HISTORY_MIN_INTERVAL_SECS") {
+            self.town_history_min_interval_secs =
+                parse_env("GSR_TOWN_HISTORY_MIN_INTERVAL_SECS", &v)?;
         }
         if let Ok(v) = std::env::var("GSR_AUTO_RESTART_ENABLED") {
             self.auto_restart_enabled = parse_env("GSR_AUTO_RESTART_ENABLED", &v)?;

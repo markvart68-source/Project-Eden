@@ -10,7 +10,7 @@ Vlevo je hlavní menu. **Přehled** ukazuje stav serveru, průvodce prvním spu�
 
 ![Uložená města](images/admin-savefiles.png)
 
-**Uložená města** slouží k vyhledání hráče a otevření analyzátoru, editoru měn, editoru inventáře a questů, resetu timerů nebo smazání města.
+**Uložená města** slouží k vyhledání hráče a otevření analyzátoru, editoru měn, editoru inventáře a questů, historie verzí města, resetu timerů nebo smazání města.
 
 ![Analyzátor města](images/admin-town-analyzer.png)
 
@@ -21,6 +21,8 @@ Vlevo je hlavní menu. **Přehled** ukazuje stav serveru, průvodce prvním spu�
 **Editor měn** nastavuje, přidává a odebírá donuty, peníze a speciální měny. Před úpravou peněz a speciálních měn vzniká záloha města.
 
 **Editor inventáře a questů** (tlačítko u hráče v Uložených městech) přidává a odebírá budovy a postavy v inventáři, upravuje questy (stav, scriptState, počet dokončení) a kolekce. Názvy pocházejí z DLC slovníků, neznámé ID vyžaduje potvrzení navíc a deprecated ID je označené. Před každou úpravou vzniká záloha města, zápis je atomický a změna jde do audit logu. Když je hráč online, editor varuje, že klient může úpravu při dalším uložení města přepsat. Moderátor má stejná práva jako u editoru měn.
+
+**Historie verzí města** (tlačítko u hráče v Uložených městech) ukazuje dřívější verze města s časem, velikostí a zdrojem uložení (herní uložení, import, editor měn, editor inventáře a questů, obnova, záloha `.bak`). Snímky vznikají po uložení města; herní uložení se snímkuje nejvýš jednou za `town_history_min_interval_secs` (výchozích 600 s), drží se `town_history_keep` verzí (výchozích 20) a nejvýš `town_history_max_age_days` dní (výchozích 30), nejnovější verze ani současné město se nemaže. Obnova přepíše celé město jako import, proto ji smí jen plný admin (moderátor přehled jen čte); současné město se před obnovou zálohuje jako `.bak` i jako verze „před obnovou“, takže obnovu jde vrátit zpět, a akce jde do audit logu. Když je hráč online, dashboard varuje a obnova vyžaduje potvrzení navíc, protože klient může obnovené město při dalším uložení přepsat.
 
 ![SQL konzole](images/admin-sql-console.png)
 
@@ -58,13 +60,15 @@ Vlevo je hlavní menu. **Přehled** ukazuje stav serveru, průvodce prvním spu�
 
 ![User dashboard](images/user-dashboard.png)
 
-Hráč vidí účet, avatar, město, žebříček, přátele, měny, inventář a questy, prohlížeč měst a herní data.
+Hráč vidí účet, avatar, město, historii verzí města, žebříček, přátele, měny, inventář a questy, prohlížeč měst a herní data.
 
 ![Editor měn hráče](images/user-currency-editor.png)
 
 Hráč upravuje jen vlastní donuty, peníze a speciální měny.
 
 **Inventář a questy** hráče: stejný editor jako v admin dashboardu, ale vždy jen pro vlastní město přihlášeného hráče (cizí MayhemId v požadavku se ignoruje). Před každou úpravou vzniká záloha města a změna jde do audit logu.
+
+**Historie verzí města** hráče: dřívější verze vlastního města se stejnými údaji jako v admin dashboardu. Hráč obnovuje vždy jen vlastní město (cizí MayhemId v požadavku se ignoruje a cizí ID verze neprojde), současné město se před obnovou zálohuje, obnova má rate limit a jde do audit logu. Když je hráč právě ve hře, dashboard varuje a vyžaduje potvrzení navíc.
 
 ![Prohlížeč měst hráče](images/user-town-viewer.png)
 

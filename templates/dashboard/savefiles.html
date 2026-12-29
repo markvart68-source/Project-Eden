@@ -57,6 +57,12 @@
   <script>window.TE_CONFIG = {mode: 'admin'};</script>
   {% include "town_editor_fragment.html" %}
 </section>
+<section id="town-history" hidden>
+  <h2>{{ ui.t.town_history }} <span id="th-player"></span></h2>
+  <p>{{ ui.t.town_history_intro }}</p>
+  <script>window.TH_CONFIG = {mode: 'admin'};</script>
+  {% include "town_history_fragment.html" %}
+</section>
 <section id="town-analysis" hidden>
   <h2>{{ ui.t.town_analysis }} <span id="ta-player"></span></h2>
   <div id="ta-summary"></div>
@@ -107,7 +113,15 @@ async function loadSavefiles(p){
       <button onclick="resetTimers('${esc(u.MayhemId)}')">${T.resetTimers}</button>
       <button onclick="deleteTown('${esc(u.MayhemId)}')">${T.deleteTown}</button>
       <button onclick="analyzeTown('${esc(u.MayhemId)}')">${T.analyzeTown}</button>
+      <button onclick="openTownHistory('${esc(u.MayhemId)}')">${T.townHistory}</button>
     </td></tr>`).join('');
+}
+async function openTownHistory(mayhemId){
+  const panel = document.getElementById('town-history');
+  panel.hidden = false;
+  document.getElementById('th-player').textContent = mayhemId;
+  await thOpen(mayhemId);
+  panel.scrollIntoView({behavior:'smooth'});
 }
 let ceMayhemId = null;
 const CE_TEXT = document.documentElement.lang === 'en' ? {

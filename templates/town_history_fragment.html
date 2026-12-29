@@ -1,0 +1,100 @@
+{# Historie verzí města – sdílený fragment admin
+   dashboardu (Uložená města) a user dashboardu.
+   Před include nastav window.TH_CONFIG = {mode:'admin'|'user'};
+   admin režim otevírá thOpen(mayhemId), user režim načte
+   vlastní město přes thLoad(). Jazyk a světlý/tmavý režim
+   dědí z dashboardu (ui.t + CSS proměnné). #}
+<p class="dash-msg" id="th-warning"></p>
+<div class="ud-table-wrap">
+<table class="dash-table"><thead><tr>
+  <th>{{ ui.t.col_when }}</th><th>B</th><th></th><th></th>
+</tr></thead><tbody id="th-versions"></tbody></table>
+</div>
+<div class="dash-row">
+  <button class="btn btn-secondary btn-small" onclick="thRefresh()">{{ ui.t.refresh }}</button>
+  <span class="dash-msg" id="th-msg"></span>
+</div>
+<script>
+const TH_TEXT = document.documentElement.lang === 'en' ? {
+  sources: {game: 'Game save', import: 'Import', currency_editor: 'Currency editor',
+    town_editor: 'Inventory & quest editor', restore: 'Restore',
+    pre_restore: 'Before restore', backup: 'Backup (.bak)'},
+  current: 'current town', restore: 'Restore this version',
+  empty: 'No saved versions yet. Versions appear after the town is saved in the game, imported or edited.',
+  disabled: 'Version history is disabled in the configuration (town_history_enabled); existing versions can still be restored.',
+  onlineAdmin: 'The player is online right now – the game client may overwrite the restored town on the next save.',
+  onlineUser: 'You are in the game right now – the client may overwrite the restored town on the next save. Restore while out of the game.',
+  confirm: 'Really restore this town version? The current town will be backed up first.',
+  confirmOnline: 'The player is online and the game may overwrite the restored town. Restore anyway?',
+  done: 'Town version restored.'
+} : {
+  sources: {game: 'Herní uložení', import: 'Import', currency_editor: 'Editor měn',
+    town_editor: 'Editor inventáře a questů', restore: 'Obnova verze',
+    pre_restore: 'Před obnovou', backup: 'Záloha (.bak)'},
+  current: 'současné město', restore: 'Obnovit tuto verzi',
+  empty: 'Zatím žádné uložené verze. Verze vznikají po uložení města ve hře, importu nebo úpravě v editoru.',
+  disabled: 'Historie verzí je v konfiguraci vypnutá (town_history_enabled); existující verze jdou dál obnovit.',
+  onlineAdmin: 'Hráč je právě online – herní klient může obnovené město při dalším uložení přepsat.',
+  onlineUser: 'Jsi právě ve hře – klient může obnovené město při dalším uložení přepsat. Obnovuj mimo hru.',
+  confirm: 'Opravdu obnovit tuto verzi města? Současné město se před obnovou zálohuje.',
+  confirmOnline: 'Hráč je online a hra může obnovené město přepsat. Obnovit i tak?',
+  done: 'Verze města obnovena.'
+};
+let thMayhemId = null;
+let thOnline = false;
+function thUrls(){
+  return window.TH_CONFIG.mode === 'admin'
+    ? {list: '/dashboard/api/savefiles/town-history?mayhemId=' + encodeURIComponent(thMayhemId),
+       restore: '/dashboard/api/savefiles/town-history/restore'}
+    : {list: '/userdash/api/town-history', restore: '/userdash/api/town-history/restore'};
+}
+async function thOpen(mayhemId){
+  thMayhemId = mayhemId;
+  await thRefresh();
+}
+async function thLoad(){
+  await thRefresh();
+}
+async function thRefresh(){
+  if (window.TH_CONFIG.mode === 'admin' && !thMayhemId) return;
+  const r = await api(thUrls().list);
+  if (!r.ok) {
+    document.getElementById('th-msg').textContent = (r.data && r.data.error) || r.text;
+    return;
+  }
+  thRender(r.data);
+}
+function thRender(d){
+  thOnline = !!d.online;
+  const warning = [];
+  if (d.online) warning.push(window.TH_CONFIG.mode === 'admin' ? TH_TEXT.onlineAdmin : TH_TEXT.onlineUser);
+  if (!d.enabled) warning.push(TH_TEXT.disabled);
+  document.getElementById('th-warning').textContent = warning.join(' ');
+  const versions = d.versions || [];
+  document.getElementById('th-versions').innerHTML = versions.length
+    ? versions.map(v => `<tr>
+        <td>${esc(new Date(v.createdAtMs).toLocaleString())}</td>
+        <td>${esc(v.sizeBytes)}</td>
+        <td>${esc(TH_TEXT.sources[v.source] || v.source)}${v.isCurrent ? ' (' + esc(TH_TEXT.current) + ')' : ''}</td>
+        <td><button class="btn btn-secondary btn-small" onclick="thRestore('${esc(v.id)}')">${esc(TH_TEXT.restore)}</button></td>
+      </tr>`).join('')
+    : `<tr><td colspan="4">${esc(TH_TEXT.empty)}</td></tr>`;
+}
+async function thRestore(versionId){
+  if (!confirm(TH_TEXT.confirm)) return;
+  const body = {versionId};
+  if (window.TH_CONFIG.mode === 'admin') body.mayhemId = thMayhemId;
+  let r = await api(thUrls().restore, {method: 'POST', body: JSON.stringify(body)});
+  if (!r.ok && r.data && r.data.needs_confirmation) {
+    if (!confirm(TH_TEXT.confirmOnline)) {
+      document.getElementById('th-msg').textContent = r.data.error;
+      return;
+    }
+    body.confirmOnline = true;
+    r = await api(thUrls().restore, {method: 'POST', body: JSON.stringify(body)});
+  }
+  document.getElementById('th-msg').textContent =
+    r.ok ? TH_TEXT.done : ((r.data && r.data.error) || r.text);
+  if (r.ok && r.data) thRender(r.data);
+}
+</script>

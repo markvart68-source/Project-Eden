@@ -141,6 +141,7 @@ async fn run_server() -> anyhow::Result<()> {
         let data_dir = state.config.data_directory.clone();
         let keep = state.config.town_backup_keep;
         let max_age_days = state.config.town_backup_max_age_days;
+        let history_limits = state.config.town_history_limits();
         tokio::task::spawn_blocking(move || {
             let report =
                 project_eden::town_backup::prune_all_town_backups(&data_dir, keep, max_age_days);
@@ -150,6 +151,22 @@ async fn run_server() -> anyhow::Result<()> {
                     kept = report.kept,
                     "úklid .bak kopií měst při startu"
                 );
+            }
+            // Stejný úklid pro historii verzí měst; při
+            // vypnuté historii se existující verze nemažou.
+            if let Some(limits) = history_limits {
+                let report = project_eden::town_history::prune_all_versions(
+                    &data_dir,
+                    limits.keep,
+                    limits.max_age_days,
+                );
+                if report.removed > 0 {
+                    tracing::info!(
+                        removed = report.removed,
+                        kept = report.kept,
+                        "úklid historie verzí měst při startu"
+                    );
+                }
             }
         });
     }

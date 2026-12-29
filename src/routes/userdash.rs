@@ -31,10 +31,10 @@ use serde_json::{Value, json};
 use super::common::{blocking, now_secs};
 use super::dashboard::{cookie_secure_suffix, cookie_value};
 use super::dashboard_api::{
-    TownViewerBusy, apply_currency_update, apply_town_editor_update, currency_balances,
-    export_town_file, read_town_upload, town_editor_state, town_layout_json,
-    town_viewer_busy_response, town_viewer_rate_limited_response, town_viewer_summary,
-    write_town_file,
+    TownViewerBusy, apply_currency_update, apply_town_editor_update, apply_town_history_restore,
+    currency_balances, export_town_file, read_town_upload, town_editor_state, town_history_state,
+    town_layout_json, town_viewer_busy_response, town_viewer_rate_limited_response,
+    town_viewer_summary, write_town_file,
 };
 use super::dashboard_ui::Ui;
 use crate::app::AppState;
@@ -544,6 +544,8 @@ async fn upload_town(
             Some((&state.town_cache, &mayhem_id)),
             state.config.town_backup_keep,
             state.config.town_backup_max_age_days,
+            crate::town_history::TownVersionSource::Import,
+            state.config.town_history_limits(),
         ) {
             Ok(_backup) => (StatusCode::OK, "Town uploaded").into_response(),
             Err(response) => response,
@@ -857,6 +859,92 @@ async fn town_editor_update(
     .await
 }
 
+/// GET /userdash/api/town-history – přehled verzí
+/// vlastního města přihlášeného hráče. Hráč se bere jen
+/// z cookie session, nikdy z parametru.
+async fn town_history(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    blocking(move || match user_from_cookie(&state, &headers) {
+        Some(user) => axum::Json(town_history_state(&state, &user)).into_response(),
+        None => not_logged_in(),
+    })
+    .await
+}
+
+/// POST /userdash/api/town-history/restore – návrat
+/// k dřívější verzi vlastního města. Případné mayhemId
+/// v těle se ignoruje, cílem je vždy přihlášený hráč
+/// a verze se hledá jen v jeho historii, takže cizí ID
+/// verze neprojde. Rate limit 10 obnov / 10 minut na
+/// hráče, každá obnova jde do audit logu (role player).
+/// Když je hráč ve hře, vyžaduje se potvrzení navíc
+/// (`confirmOnline`, viz apply_town_history_restore).
+async fn town_history_restore(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let body = json_body(&body);
+    blocking(move || {
+        let Some(user) = user_from_cookie(&state, &headers) else {
+            return not_logged_in();
+        };
+        let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
+        let retry_after = state
+            .currency_rate_limiter
+            .lock()
+            .expect("currency rate limiter mutex je otrávený")
+            .check(
+                &format!("town-history-user:{mayhem_id}"),
+                10,
+                std::time::Duration::from_secs(10 * 60),
+            );
+        if let Some(retry_after) = retry_after {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, retry_after.as_secs().max(1).to_string())],
+                axum::Json(json!({"success": false, "error": "Too many town restores"})),
+            )
+                .into_response();
+        }
+        match apply_town_history_restore(&state, &user, &body) {
+            Ok((mut history_state, restore)) => {
+                let actor = format!(
+                    "player:{mayhem_id} ({})",
+                    user.user_name.clone().unwrap_or_default()
+                );
+                if let Err(err) = state.db.insert_audit_log(
+                    &actor,
+                    "player",
+                    "town_history_restore",
+                    &format!(
+                        "mayhemId={mayhem_id} version={} source={} size={} backup={} preRestoreVersion={} online={}",
+                        restore.version_id,
+                        restore.source,
+                        restore.size_bytes,
+                        restore.backup.clone().unwrap_or_default(),
+                        restore.pre_restore_version_id.clone().unwrap_or_default(),
+                        restore.online
+                    ),
+                    now_secs(),
+                ) {
+                    tracing::error!(%err, "zápis do audit logu selhal");
+                }
+                history_state["restored"] = json!({
+                    "versionId": restore.version_id,
+                    "source": restore.source,
+                    "sizeBytes": restore.size_bytes,
+                    "backup": restore.backup,
+                    "preRestoreVersionId": restore.pre_restore_version_id,
+                    "online": restore.online,
+                });
+                axum::Json(history_state).into_response()
+            }
+            Err(response) => response,
+        }
+    })
+    .await
+}
+
 fn not_logged_in() -> Response {
     (
         StatusCode::UNAUTHORIZED,
@@ -1006,6 +1094,8 @@ pub fn router() -> Router<AppState> {
         .route("/currencies/update", post(currencies_update))
         .route("/town-editor", get(town_editor))
         .route("/town-editor/update", post(town_editor_update))
+        .route("/town-history", get(town_history))
+        .route("/town-history/restore", post(town_history_restore))
         .route("/leaderboard", get(leaderboard))
         .route("/changeUsername", post(change_username))
         .route("/changeEmail", post(change_email))

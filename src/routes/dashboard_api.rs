@@ -1804,6 +1804,8 @@ pub(super) fn apply_currency_update(
             Some((&state.town_cache, &mayhem_id)),
             state.config.town_backup_keep,
             state.config.town_backup_max_age_days,
+            crate::town_history::TownVersionSource::CurrencyEditor,
+            state.config.town_history_limits(),
         )
         .map_err(|response| {
             // write_town_file vrací textové chyby importu;
@@ -2200,6 +2202,8 @@ pub(super) fn apply_town_editor_update(
         Some((&state.town_cache, &mayhem_id)),
         state.config.town_backup_keep,
         state.config.town_backup_max_age_days,
+        crate::town_history::TownVersionSource::TownEditor,
+        state.config.town_history_limits(),
     )
     .map_err(|response| {
         let status = response.status();
@@ -2391,18 +2395,22 @@ pub fn validate_town_bytes(bytes: &[u8]) -> Result<(), Response> {
     Ok(())
 }
 
-/// Uloží importované město: nejdřív validace, pak záloha
+/// Uloží město z dashboardu: nejdřív validace, pak záloha
 /// původního města vedle něj (`<soubor>.bak-<unix čas>`,
-/// při kolizi s příponou `-1`, `-2`, …) a atomický zápis
-/// přes dočasný soubor ve stejném adresáři. Při jakémkoli
-/// selhání zůstává původní město beze změny. Vrací cestu
-/// k záloze, pokud původní město existovalo a nebylo prázdné.
+/// při kolizi s příponou `-1`, `-2`, …), atomický zápis
+/// přes dočasný soubor ve stejném adresáři a snímek nové
+/// verze do historie (`source` = import/editor). Při
+/// jakémkoli selhání zůstává původní město beze změny.
+/// Vrací cestu k záloze, pokud původní město existovalo
+/// a nebylo prázdné.
 pub fn write_town_file(
     path: &Path,
     bytes: &Bytes,
     cache: Option<(&crate::town_cache::TownCache, &str)>,
     backup_keep: u32,
     backup_max_age_days: u32,
+    source: crate::town_history::TownVersionSource,
+    history_limits: Option<crate::town_history::TownHistoryLimits>,
 ) -> Result<Option<PathBuf>, Response> {
     validate_town_bytes(bytes)?;
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -2432,6 +2440,9 @@ pub fn write_town_file(
     if let Some((cache, mayhem_id)) = cache {
         cache.store(mayhem_id, path, bytes);
     }
+    // Snímek nové verze do historie; selhání snímku
+    // uložené město ani odpověď neshodí (jen log).
+    crate::town_history::record_version_best_effort(path, bytes, source, history_limits);
     Ok(backup)
 }
 
@@ -2489,6 +2500,8 @@ async fn savefiles_upload(
             Some((&state.town_cache, &mayhem_id)),
             state.config.town_backup_keep,
             state.config.town_backup_max_age_days,
+            crate::town_history::TownVersionSource::Import,
+            state.config.town_history_limits(),
         ) {
             Ok(backup) => {
                 let backup_name = backup
@@ -2641,6 +2654,253 @@ async fn savefiles_delete(
                 tracing::error!(%err, "smazání města selhalo");
                 (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response()
             }
+        }
+    })
+    .await
+}
+
+/// Přehled verzí města hráče (admin i user dashboard):
+/// čas, velikost a zdroj každé verze, zda je hráč online
+/// a která verze odpovídá současnému městu. Obsah města
+/// se nikdy neposílá.
+pub(super) fn town_history_state(state: &AppState, user: &UserRecord) -> Value {
+    let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
+    let online = state
+        .sessions
+        .active_sessions()
+        .iter()
+        .any(|s| s.mayhem_id == mayhem_id);
+    let (current_size, versions) = match land_path(state, user) {
+        Some(path) => {
+            let current = std::fs::read(&path).unwrap_or_default();
+            let hash = crate::town_history::town_hash(&current);
+            let versions = crate::town_history::list_versions(&path)
+                .iter()
+                .map(|version| {
+                    json!({
+                        "id": version.id,
+                        "createdAtMs": version.created_at_ms,
+                        "sizeBytes": version.size_bytes,
+                        "source": version.source.as_str(),
+                        "legacyBackup": version.legacy_backup,
+                        "isCurrent": !current.is_empty()
+                            && version.is_current(current.len() as u64, &hash),
+                    })
+                })
+                .collect::<Vec<Value>>();
+            (current.len() as u64, versions)
+        }
+        None => (0, Vec::new()),
+    };
+    json!({
+        "success": true,
+        "mayhemId": mayhem_id,
+        "username": user.user_name,
+        "online": online,
+        "enabled": state.config.town_history_enabled,
+        "keep": state.config.town_history_keep,
+        "maxAgeDays": state.config.town_history_max_age_days,
+        "minIntervalSecs": state.config.town_history_min_interval_secs,
+        "currentSizeBytes": current_size,
+        "versions": versions,
+    })
+}
+
+/// Výsledek obnovy verze města (pro audit a odpověď API).
+pub(super) struct TownHistoryRestore {
+    pub version_id: String,
+    pub source: String,
+    pub size_bytes: u64,
+    pub backup: Option<String>,
+    pub pre_restore_version_id: Option<String>,
+    pub online: bool,
+}
+
+/// Společná obnova verze města pro admin i user
+/// dashboard. Cílového hráče určuje volající (admin
+/// z mayhemId, hráč vždy jen sám sebe ze session), tady
+/// se žádné ID hráče z těla nečte a verze se hledá jen
+/// mezi verzemi tohoto města, takže cizí ID verze
+/// neprojde. Když je hráč online, obnova vyžaduje
+/// potvrzení navíc (`confirmOnline`), jinak vrací 409
+/// `needs_confirmation` – klient by obnovené město při
+/// dalším uložení přepsal. Před obnovou se současné
+/// město zálohuje jako `.bak` kopie i jako verze
+/// `pre_restore`; zápis je atomický a validovaný přes
+/// town_store (viz [`crate::town_history::restore_version`]).
+pub(super) fn apply_town_history_restore(
+    state: &AppState,
+    user: &UserRecord,
+    body: &Value,
+) -> Result<(Value, TownHistoryRestore), Response> {
+    let mayhem_id = user
+        .mayhem_id
+        .clone()
+        .ok_or_else(|| currency_error(StatusCode::BAD_REQUEST, "Player has no mayhemId"))?;
+    let version_id = str_field(body, "versionId")
+        .ok_or_else(|| currency_error(StatusCode::BAD_REQUEST, "No versionId given"))?;
+    let online = state
+        .sessions
+        .active_sessions()
+        .iter()
+        .any(|s| s.mayhem_id == mayhem_id);
+    let confirm_online = body
+        .get("confirmOnline")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if online && !confirm_online {
+        return Err((
+            StatusCode::CONFLICT,
+            axum::Json(json!({
+                "success": false,
+                "error": "Player is online; the game client may overwrite the restored town on the next save. Confirm to continue",
+                "needs_confirmation": true,
+                "online": true,
+            })),
+        )
+            .into_response());
+    }
+    let path = land_path(state, user)
+        .ok_or_else(|| currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"))?;
+    // Verzi ověř dřív, než vznikne záloha současného
+    // města, aby neplatný pokus o obnovu nevytvářel
+    // `.bak` kopie a nevytlačoval starší zálohy úklidem.
+    if let Err(err) = crate::town_history::read_version(&path, &version_id) {
+        return Err(match err {
+            crate::town_history::RestoreError::NotFound => {
+                currency_error(StatusCode::NOT_FOUND, "Town version not found")
+            }
+            crate::town_history::RestoreError::Invalid(_) => {
+                tracing::warn!(%err, mayhem_id, version_id, "obnova verze města odmítnuta");
+                currency_error(StatusCode::BAD_REQUEST, "Town version is invalid")
+            }
+            crate::town_history::RestoreError::Io(_) => {
+                tracing::error!(%err, mayhem_id, version_id, "obnova verze města selhala");
+                currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error")
+            }
+        });
+    }
+    // `.bak` záloha současného města jako u importu;
+    // verze `pre_restore` vzniká uvnitř restore_version.
+    let backup = crate::town_backup::backup_town_file(
+        &path,
+        state.config.town_backup_keep,
+        state.config.town_backup_max_age_days,
+    )
+    .map_err(|err| {
+        tracing::error!(%err, "záloha města před obnovou verze selhala");
+        currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error")
+    })?;
+    let outcome = crate::town_history::restore_version(
+        &path,
+        &version_id,
+        state.config.town_history_limits(),
+    )
+    .map_err(|err| match err {
+        crate::town_history::RestoreError::NotFound => {
+            currency_error(StatusCode::NOT_FOUND, "Town version not found")
+        }
+        crate::town_history::RestoreError::Invalid(_) => {
+            tracing::warn!(%err, mayhem_id, version_id, "obnova verze města odmítnuta");
+            currency_error(StatusCode::BAD_REQUEST, "Town version is invalid")
+        }
+        crate::town_history::RestoreError::Io(_) => {
+            tracing::error!(%err, mayhem_id, version_id, "obnova verze města selhala");
+            currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error")
+        }
+    })?;
+    // Write-through: obnovené město je na disku, cache
+    // drží stejné bajty.
+    state.town_cache.store(&mayhem_id, &path, &outcome.bytes);
+    let restore = TownHistoryRestore {
+        version_id: outcome.version.id.clone(),
+        source: outcome.version.source.as_str().to_owned(),
+        size_bytes: outcome.bytes.len() as u64,
+        backup: backup
+            .as_deref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned()),
+        pre_restore_version_id: outcome.pre_restore_version_id.clone(),
+        online,
+    };
+    Ok((town_history_state(state, user), restore))
+}
+
+/// GET /dashboard/api/savefiles/town-history?mayhemId=… –
+/// přehled verzí města hráče (admin i moderátor, stejně
+/// jako analyzátor a editory).
+async fn savefiles_town_history(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<MayhemQuery>,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let Some(mayhem_id) = query.mayhem_id else {
+        return currency_error(StatusCode::BAD_REQUEST, "No mayhemId given");
+    };
+    blocking(move || {
+        let user = match state.db.user_by_mayhem_id(&mayhem_id) {
+            Ok(Some(user)) => user,
+            _ => return currency_error(StatusCode::NOT_FOUND, "No such player"),
+        };
+        axum::Json(town_history_state(&state, &user)).into_response()
+    })
+    .await
+}
+
+/// POST /dashboard/api/savefiles/town-history/restore –
+/// návrat k dřívější verzi města. Přepisuje celé město
+/// jako import, proto jen plný admin (moderátor dostane
+/// 403, stejně jako u uploadu/smazání města a obnovy
+/// zálohy). Audit: aktér, hráč, verze, zdroj, velikost,
+/// záloha současného města, online stav.
+async fn savefiles_town_history_restore(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let actor = match require_full_admin(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let body = json_body(&body);
+    let Some(mayhem_id) = str_field(&body, "mayhemId") else {
+        return currency_error(StatusCode::BAD_REQUEST, "No mayhemId given");
+    };
+    blocking(move || {
+        let user = match state.db.user_by_mayhem_id(&mayhem_id) {
+            Ok(Some(user)) => user,
+            _ => return currency_error(StatusCode::NOT_FOUND, "No such player"),
+        };
+        match apply_town_history_restore(&state, &user, &body) {
+            Ok((mut history_state, restore)) => {
+                audit(
+                    &state,
+                    &actor,
+                    "town_history_restore",
+                    &format!(
+                        "mayhemId={mayhem_id} version={} source={} size={} backup={} preRestoreVersion={} online={}",
+                        restore.version_id,
+                        restore.source,
+                        restore.size_bytes,
+                        restore.backup.clone().unwrap_or_default(),
+                        restore.pre_restore_version_id.clone().unwrap_or_default(),
+                        restore.online
+                    ),
+                );
+                history_state["restored"] = json!({
+                    "versionId": restore.version_id,
+                    "source": restore.source,
+                    "sizeBytes": restore.size_bytes,
+                    "backup": restore.backup,
+                    "preRestoreVersionId": restore.pre_restore_version_id,
+                    "online": restore.online,
+                });
+                axum::Json(history_state).into_response()
+            }
+            Err(response) => response,
         }
     })
     .await
@@ -4614,6 +4874,11 @@ pub fn router() -> Router<AppState> {
         .route("/savefiles/delete", post(savefiles_delete))
         .route("/savefiles/town-analysis", get(savefiles_town_analysis))
         .route("/savefiles/town-layout", get(savefiles_town_layout))
+        .route("/savefiles/town-history", get(savefiles_town_history))
+        .route(
+            "/savefiles/town-history/restore",
+            post(savefiles_town_history_restore),
+        )
         .route("/town-viewer/sprite", get(town_viewer_sprite))
         .route("/logs", get(logs_get))
         .route("/logs/stream", get(logs_stream))

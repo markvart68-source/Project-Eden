@@ -162,6 +162,7 @@ Hlavní nastavení je v `config.toml`, ukázka s komentáři v
 | `auto_update`, `update_channel` | kontrola a instalace aktualizací |
 | `town_viewer_assets_dir`, `town_viewer_dlc_enabled` | sprity town vieweru |
 | `town_backup_keep`, `town_backup_max_age_days` | strop `.bak` kopií měst na hráče |
+| `town_history_enabled`, `town_history_keep`, `town_history_max_age_days`, `town_history_min_interval_secs` | historie verzí měst a obnova dřívější verze |
 | `public_mode_enabled` | volitelný veřejný režim `/public` (výchozí vypnutý) |
 
 Mnoho voleb jde upravit i v admin dashboardu v sekci **Konfigurace**.
@@ -179,7 +180,7 @@ Adresa: `/dashboard`. Hlavní sekce:
 - **Event** – herní čas, historické předvolby a plánování eventů.
 - **Uživatelé a Hráči** – účty, role, bany, whitelist a přihlášení.
 - **Uložená města** – analyzátor města, editor měn, editor
-  inventáře a questů, reset timerů.
+  inventáře a questů, historie verzí města, reset timerů.
 - **Town viewer** – prohlížení měst hráčů.
 - **Databáze** – přehled tabulek, řádky a SQL konzole jen pro admina.
 - **Herní data** – prohlížeč budov, postav, jobů, questů a měn
@@ -194,7 +195,8 @@ Obrázky a orientace: [průvodce dashboardy](docs/dashboard-guide.md).
 ### User dashboard
 
 Adresa: `/userdash`. Hráč tam spravuje účet a avatar, importuje a
-exportuje město, upravuje vlastní měny, inventář, questy a kolekce,
+exportuje město, vrací se k dřívějším verzím vlastního města,
+upravuje vlastní měny, inventář, questy a kolekce,
 prohlíží vlastní město i města
 přijatých přátel, vidí žebříček, přátele a prohlížeč herních dat.
 
@@ -222,6 +224,12 @@ jdou do audit logu. Detail: [docs/public-mode.md](docs/public-mode.md).
   Hráč upravuje jen vlastní město.
 - Analyzátor města a bezpečné ukládání: validace, atomický zápis,
   záloha před úpravou a zdravotní kontroly.
+- Historie verzí města v obou dashboardech: snímky po herním
+  uložení, importu a úpravách v editorech (i staré `.bak` kopie)
+  s časem, velikostí a zdrojem, stropy počtu/stáří a návrat
+  k dřívější verzi se zálohou současného města. Hráč obnovuje
+  jen vlastní město, v admin dashboardu obnovu smí plný admin
+  a přehled i moderátor.
 - Town viewer se sprity přímo z DLC, městy přátel a pojistkami pro
   aktivně hraná města.
 - SQL konzole, prohlížeč herních dat s náhledy spritů budov,

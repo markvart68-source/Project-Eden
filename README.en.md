@@ -165,6 +165,7 @@ Main settings live in `config.toml`; see the commented
 | `auto_update`, `update_channel` | update checks and installation |
 | `town_viewer_assets_dir`, `town_viewer_dlc_enabled` | town viewer sprites |
 | `town_backup_keep`, `town_backup_max_age_days` | cap on `.bak` town copies per player |
+| `town_history_enabled`, `town_history_keep`, `town_history_max_age_days`, `town_history_min_interval_secs` | town version history and restoring an earlier version |
 
 Many options can also be edited in the admin dashboard under
 **Configuration**. Some changes apply after restart. Keep `admin_key`
@@ -181,7 +182,7 @@ Address: `/dashboard`. Main sections:
 - **Event** – game time, historical presets and event schedules.
 - **Users and Players** – accounts, roles, bans, whitelist and logins.
 - **Saved towns** – town analyzer, currency editor, inventory
-  & quest editor, timer reset.
+  & quest editor, town version history, timer reset.
 - **Town viewer** – browse player towns.
 - **Database** – tables, rows and an admin-only SQL console.
 - **Game data** – browser for buildings, characters, jobs, quests and
@@ -197,7 +198,8 @@ Screenshots and orientation: [dashboard guide](docs/dashboard-guide.md).
 ### User dashboard
 
 Address: `/userdash`. Players manage their account and avatar, import
-and export their town, edit their own currencies, inventory, quests
+and export their town, restore earlier versions of their own town,
+edit their own currencies, inventory, quests
 and collections, view their own town
 and accepted friends' towns, and use the leaderboard, friends and
 game-data browser.
@@ -227,6 +229,12 @@ rate limited and actions are audit-logged. Details:
   change and an audit log. Players only edit their own town.
 - Town analyzer and safe town saving: validation, atomic writes,
   backups before edits and health checks.
+- Town version history in both dashboards: snapshots after game
+  saves, imports and editor changes (plus old `.bak` copies)
+  with time, size and source, count/age caps and restoring an
+  earlier version with a backup of the current town. Players
+  only restore their own town; in the admin dashboard restoring
+  is full-admin only and moderators can view the list.
 - Town viewer with sprites directly from DLC, friends' towns and
   safeguards for actively played towns.
 - SQL console, game-data browser with building, decoration and

@@ -643,6 +643,8 @@ async fn town_upload(
             Some((&state.town_cache, &mayhem_id)),
             state.config.town_backup_keep,
             state.config.town_backup_max_age_days,
+            crate::town_history::TownVersionSource::Import,
+            state.config.town_history_limits(),
         ) {
             Ok(_backup) => {
                 audit(

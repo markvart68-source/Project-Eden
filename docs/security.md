@@ -168,6 +168,20 @@ Admin a hráčské účty, oprávnění, rate limiting, audit a HTTPS.
   0 daný strop vypne. Úklid běží při vzniku nové kopie
   a při startu serveru; `status`/`doctor` hlásí počet
   a velikost kopií.
+- **Historie verzí měst** (`<město>.history/`, snímky po
+  herním uložení, importu a úpravách v editorech) se uklízí
+  podle `town_history_keep = 20` a
+  `town_history_max_age_days = 30`; nejnovější verze ani
+  současné město se nikdy nemažou a herní snímky mají
+  minimální rozestup `town_history_min_interval_secs = 600`.
+  Obnova verze validuje město přes town_store, současné
+  město před ní zálohuje (`.bak` i verze `pre_restore`),
+  zapisuje atomicky a jde do audit logu bez obsahu města.
+  Přehled verzí smí admin i moderátor, obnovu v admin
+  dashboardu jen plný admin (přepisuje celé město jako
+  import) a hráč jen vlastní město ze session – cizí
+  MayhemId v těle se ignoruje a cizí ID verze se nenajde.
+  Při online hráči obnova vyžaduje potvrzení navíc.
 - **Pre-sql záloha** před zápisem z SQL konzole (a před
   VACUUM) vzniká před maintenance write zámkem, takže
   plná záloha neblokuje herní požadavky; zámek drží jen

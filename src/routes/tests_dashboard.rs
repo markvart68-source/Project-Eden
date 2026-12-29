@@ -4920,3 +4920,291 @@ async fn import_endpoint_admin_only_preview_and_apply() {
     let audit = fx.state.db.list_audit_log(10).unwrap();
     assert!(audit.iter().any(|e| e.action == "import_apply"));
 }
+
+fn history_town(level: u32) -> Vec<u8> {
+    use prost::Message;
+    crate::proto::data::LandMessage {
+        id: Some("111".to_owned()),
+        user_data: Some(crate::proto::data::land_message::UserData {
+            level: Some(level),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+    .encode_to_vec()
+}
+
+#[tokio::test]
+async fn admin_town_history_list_restore_online_confirm_backup_and_audit() {
+    let fx = fixture();
+    let land_path = fx.state.config.data_directory.join("111").join("111.land");
+    let current = history_town(2);
+    let old = history_town(1);
+    crate::town_store::save_town(&land_path, &current).unwrap();
+    fx.state.town_cache.store("111", &land_path, &current);
+    let saved = crate::town_history::record_version(
+        &land_path,
+        &old,
+        crate::town_history::TownVersionSource::Game,
+        fx.state.config.town_history_limits().unwrap(),
+    )
+    .unwrap()
+    .expect("stará verze");
+    // Stará .bak kopie se ukáže jako verze se zdrojem backup.
+    std::fs::write(
+        land_path.parent().unwrap().join("111.land.bak-1700000000"),
+        history_town(0),
+    )
+    .unwrap();
+
+    // Bez přihlášení 401.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/savefiles/town-history?mayhemId=111",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+
+    let admin = [("x-admin-key", ADMIN_KEY)];
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/savefiles/town-history?mayhemId=111",
+        &admin,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let data = response.json();
+    // Fixture drží Homera online.
+    assert_eq!(data["online"], true);
+    assert_eq!(data["enabled"], true);
+    assert_eq!(data["currentSizeBytes"], current.len());
+    let versions = data["versions"].as_array().unwrap();
+    assert_eq!(versions.len(), 2);
+    assert_eq!(versions[0]["id"], saved.id);
+    assert_eq!(versions[0]["source"], "game");
+    assert_eq!(versions[0]["sizeBytes"], old.len());
+    assert_eq!(versions[0]["isCurrent"], false);
+    assert!(versions[0]["createdAtMs"].as_i64().unwrap() > 0);
+    assert_eq!(versions[1]["id"], "bak-1700000000");
+    assert_eq!(versions[1]["source"], "backup");
+    assert_eq!(versions[1]["legacyBackup"], true);
+
+    // Online hráč: bez potvrzení navíc 409, město beze změny.
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/savefiles/town-history/restore",
+        &admin,
+        json!({"mayhemId": "111", "versionId": saved.id}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.text());
+    assert_eq!(response.json()["needs_confirmation"], true);
+    assert_eq!(std::fs::read(&land_path).unwrap(), current);
+
+    // S potvrzením obnova projde, současné město je
+    // zálohované jako .bak i jako pre_restore verze.
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/savefiles/town-history/restore",
+        &admin,
+        json!({"mayhemId": "111", "versionId": saved.id, "confirmOnline": true}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let data = response.json();
+    assert_eq!(std::fs::read(&land_path).unwrap(), old);
+    assert_eq!(data["restored"]["versionId"], saved.id);
+    assert_eq!(data["restored"]["online"], true);
+    let backup_name = data["restored"]["backup"].as_str().expect(".bak záloha");
+    assert_eq!(
+        std::fs::read(land_path.parent().unwrap().join(backup_name)).unwrap(),
+        current
+    );
+    let pre_id = data["restored"]["preRestoreVersionId"]
+        .as_str()
+        .expect("pre_restore verze");
+    let versions = data["versions"].as_array().unwrap();
+    assert_eq!(versions[0]["source"], "restore");
+    assert_eq!(versions[0]["isCurrent"], true);
+    assert!(
+        versions
+            .iter()
+            .any(|v| v["id"] == pre_id && v["source"] == "pre_restore")
+    );
+
+    // Neznámé ani traversal ID verze neprojde.
+    for version_id in ["v-1-0000000000000000-game", "../../222.land"] {
+        let response = call_json(
+            &fx.app,
+            "POST",
+            "/dashboard/api/savefiles/town-history/restore",
+            &admin,
+            json!({"mayhemId": "111", "versionId": version_id, "confirmOnline": true}),
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::NOT_FOUND, "{version_id}");
+    }
+    assert_eq!(std::fs::read(&land_path).unwrap(), old);
+
+    // Audit: akce, role admina, verze a záloha; bez obsahu města.
+    let entries = fx.state.db.list_audit_log(20).unwrap();
+    let entry = entries
+        .iter()
+        .find(|e| e.action == "town_history_restore")
+        .expect("audit záznam obnovy");
+    assert_eq!(entry.role, "admin");
+    assert!(entry.detail.contains(&format!("version={}", saved.id)));
+    assert!(entry.detail.contains("online=true"));
+}
+
+#[tokio::test]
+async fn user_town_history_only_own_town() {
+    let fx = fixture();
+    let land_path = fx.state.config.data_directory.join("111").join("111.land");
+    let current = history_town(2);
+    let old = history_town(1);
+    crate::town_store::save_town(&land_path, &current).unwrap();
+    fx.state.town_cache.store("111", &land_path, &current);
+    let limits = fx.state.config.town_history_limits().unwrap();
+    let own = crate::town_history::record_version(
+        &land_path,
+        &old,
+        crate::town_history::TownVersionSource::Game,
+        limits,
+    )
+    .unwrap()
+    .expect("vlastní stará verze");
+    // Cizí město a jeho verze.
+    let other_path = fx.state.config.data_directory.join("222").join("222.land");
+    std::fs::create_dir_all(other_path.parent().unwrap()).unwrap();
+    let other_current = history_town(9);
+    crate::town_store::save_town(&other_path, &other_current).unwrap();
+    let foreign = crate::town_history::record_version(
+        &other_path,
+        &history_town(8),
+        crate::town_history::TownVersionSource::Game,
+        limits,
+    )
+    .unwrap()
+    .expect("cizí verze");
+
+    // Bez přihlášení 401 pro čtení i obnovu.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/town-history",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/userdash/api/town-history/restore",
+        &[],
+        json!({"versionId": own.id, "confirmOnline": true}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+
+    let user_auth = [("cookie", "userToken=token-a")];
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/town-history",
+        &user_auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let data = response.json();
+    assert_eq!(data["mayhemId"], "111");
+    let versions = data["versions"].as_array().unwrap();
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0]["id"], own.id);
+
+    // Cizí ID verze (i s cizím mayhemId v těle) neprojde
+    // a žádné město se nezmění.
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/userdash/api/town-history/restore",
+        &user_auth,
+        json!({"mayhemId": "222", "versionId": foreign.id, "confirmOnline": true}),
+    )
+    .await;
+    assert_eq!(
+        response.status,
+        StatusCode::NOT_FOUND,
+        "{}",
+        response.text()
+    );
+    assert_eq!(std::fs::read(&land_path).unwrap(), current);
+    assert_eq!(std::fs::read(&other_path).unwrap(), other_current);
+
+    // Vlastní verze projde; mayhemId v těle se ignoruje,
+    // cizí město zůstane nedotčené.
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/userdash/api/town-history/restore",
+        &user_auth,
+        json!({"mayhemId": "222", "versionId": own.id, "confirmOnline": true}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(std::fs::read(&land_path).unwrap(), old);
+    assert_eq!(std::fs::read(&other_path).unwrap(), other_current);
+    assert!(response.json()["restored"]["preRestoreVersionId"].is_string());
+
+    let entries = fx.state.db.list_audit_log(20).unwrap();
+    let entry = entries
+        .iter()
+        .find(|e| e.action == "town_history_restore")
+        .expect("audit záznam obnovy hráče");
+    assert_eq!(entry.role, "player");
+}
+
+#[tokio::test]
+async fn game_save_records_town_version() {
+    let fx = fixture();
+    let land_path = fx.state.config.data_directory.join("111").join("111.land");
+    let town = history_town(3);
+    let response = call(
+        &fx.app,
+        "PUT",
+        "/mh/games/bg_gameserver_plugin/protoland/111",
+        &[("nucleus_token", "token-a")],
+        Body::from(town.clone()),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let versions = crate::town_history::list_versions(&land_path);
+    assert_eq!(versions.len(), 1);
+    assert_eq!(
+        versions[0].source,
+        crate::town_history::TownVersionSource::Game
+    );
+    assert_eq!(versions[0].size_bytes, town.len() as u64);
+    assert!(versions[0].is_current(town.len() as u64, &crate::town_history::town_hash(&town)));
+    // Okamžité další herní uložení uvnitř minimálního
+    // rozestupu novou verzi nevytvoří.
+    let response = call(
+        &fx.app,
+        "PUT",
+        "/mh/games/bg_gameserver_plugin/protoland/111",
+        &[("nucleus_token", "token-a")],
+        Body::from(history_town(4)),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(crate::town_history::list_versions(&land_path).len(), 1);
+}

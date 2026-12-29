@@ -153,10 +153,14 @@ fn classify_api(method: &str, rest: &str, admin_mount: bool) -> Option<HeavyCate
         "/backups/create" | "/backups/restore" | "/backups/delete" if post => {
             Some(HeavyCategory::Backup)
         }
-        "/savefiles/upload" | "/savefiles/export" | "/savefiles/delete" | "/savefiles/get" => {
-            Some(HeavyCategory::TownFile)
-        }
+        "/savefiles/upload"
+        | "/savefiles/export"
+        | "/savefiles/delete"
+        | "/savefiles/get"
+        | "/savefiles/town-history"
+        | "/savefiles/town-history/restore" => Some(HeavyCategory::TownFile),
         "/uploadTown" | "/exportTown" if !admin_mount => Some(HeavyCategory::TownFile),
+        "/town-history" | "/town-history/restore" if !admin_mount => Some(HeavyCategory::TownFile),
         "/gamedata/search" | "/gamedata/detail" => Some(HeavyCategory::GameData),
         "/gamedata/sprite" => Some(HeavyCategory::GameDataSprite),
         "/apk-patcher/inspect" | "/apk-patcher/patch" if post && admin_mount => {
@@ -318,6 +322,22 @@ mod tests {
         assert_eq!(
             classify("POST", "/dashboard/api/backups/restore"),
             Some(HeavyCategory::Backup)
+        );
+        assert_eq!(
+            classify("GET", "/dashboard/api/savefiles/town-history"),
+            Some(HeavyCategory::TownFile)
+        );
+        assert_eq!(
+            classify("POST", "/dashboard/api/savefiles/town-history/restore"),
+            Some(HeavyCategory::TownFile)
+        );
+        assert_eq!(
+            classify("GET", "/userdash/api/town-history"),
+            Some(HeavyCategory::TownFile)
+        );
+        assert_eq!(
+            classify("POST", "/userdash/api/town-history/restore"),
+            Some(HeavyCategory::TownFile)
         );
         assert_eq!(
             classify("GET", "/dashboard/api/gamedata/sprite"),

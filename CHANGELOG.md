@@ -4,6 +4,42 @@
 
 ### Added
 
+- Town version history and restore in both dashboards:
+  after a town save (game client, import, currency and
+  inventory/quest editors) a snapshot of the new state is
+  stored in `<town>.history/` next to the town, and old
+  `.bak-<time>` copies are listed as versions too. The
+  overview shows time, size and save source (never town
+  content) and marks the version matching the current
+  town. Game saves are snapshotted at most once per
+  `town_history_min_interval_secs` (default 600, imports
+  and editors always, identical content is not stored
+  twice); cleanup keeps `town_history_keep` versions
+  (default 20) up to `town_history_max_age_days` old
+  (default 30) like the `.bak` caps, and never deletes
+  the current town or the newest version.
+  `town_history_enabled = false` stops new snapshots while
+  existing versions stay restorable. Restoring validates
+  the version through the town store, backs the current
+  town up as a `.bak` copy and a `pre_restore` version
+  first (so a restore can be undone), writes atomically,
+  is audit-logged (`town_history_restore`) and rate
+  limited as a heavy dashboard endpoint (players also
+  10 restores/10 min). Permissions follow the existing
+  patterns: the admin list
+  (`GET /dashboard/api/savefiles/town-history`) is open to
+  admin and moderator, restoring
+  (`POST …/savefiles/town-history/restore`) overwrites the
+  whole town like an import so it is full-admin only, and
+  players only ever list/restore their own town from the
+  session (`GET/POST /userdash/api/town-history[/restore]`,
+  any `mayhemId` in the body is ignored and a foreign
+  version ID is not found). When the player is online both
+  dashboards warn and the restore needs extra confirmation
+  (`confirmOnline`, otherwise 409), because the game
+  client may overwrite the restored town on the next save.
+  Czech/English in light and dark themes.
+
 - Inventory, quest and collection editor in both dashboards:
   add/remove buildings and characters in the town inventory
   (`inventoryItemData`), edit quests (`questData` state,

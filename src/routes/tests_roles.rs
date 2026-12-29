@@ -320,6 +320,11 @@ async fn moderator_invite_permissions_and_audit_role() {
             "/dashboard/api/savefiles/delete",
             json!({"mayhemId": "111"}),
         ),
+        (
+            "POST",
+            "/dashboard/api/savefiles/town-history/restore",
+            json!({"mayhemId": "111", "versionId": "bak-1", "confirmOnline": true}),
+        ),
         ("POST", "/dashboard/api/logs/clear", json!({})),
         (
             "POST",
@@ -413,6 +418,19 @@ async fn moderator_invite_permissions_and_audit_role() {
     )
     .await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+
+    // Přehled verzí města moderátor číst smí (jako
+    // analyzátor a editory), obnovu ne (403 výše).
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/savefiles/town-history?mayhemId=111",
+        &mod_auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["success"], true);
 
     // Audit nese aktéra i roli.
     let audit = fx.state.db.list_audit_log(100).unwrap();

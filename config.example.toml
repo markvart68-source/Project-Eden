@@ -350,6 +350,29 @@ town_cache_mb = 64
 # EN: disables the count/age cap respectively.
 town_backup_keep = 5
 town_backup_max_age_days = 30
+# Historie verzí města: po uložení města (hra, import,
+# editory) se snímek verze uloží do <město>.history/ a
+# z dashboardu jde vrátit se k dřívější verzi (staré .bak
+# kopie se ukazují taky). Drží se nejnovějších 20 verzí a
+# nejvýš 30 dní staré; nejnovější verze ani současné
+# město se nemaže nikdy. Herní uložení se snímkuje nejvýš
+# jednou za 600 s (klient ukládá často), import a editory
+# vždy. false u enabled = nové verze se netvoří, existující
+# jdou dál obnovit. 0 u počtu/stáří/rozestupu strop vypne.
+# EN: Town version history: after a town save (game,
+# EN: import, editors) a snapshot is stored in
+# EN: <town>.history/ and earlier versions can be restored
+# EN: from the dashboards (old .bak copies are listed too).
+# EN: Keeps the newest 20 versions, at most 30 days old;
+# EN: the newest version and the current town are never
+# EN: deleted. Game saves are snapshotted at most once per
+# EN: 600 s (the client saves often), imports and editors
+# EN: always. enabled = false stops new versions; existing
+# EN: ones can still be restored. 0 disables a cap.
+town_history_enabled = true
+town_history_keep = 20
+town_history_max_age_days = 30
+town_history_min_interval_secs = 600
 # Adresář se sprite katalogem a obrázky pro town viewer
 # v dashboardech (sprite_catalog.json + buildings/…, lite/…
 # ve struktuře normal serveru, například kopie webpanel/data).

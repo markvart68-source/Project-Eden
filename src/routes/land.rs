@@ -426,6 +426,16 @@ async fn save_land(
         }
         // Write-through: disk je zapsaný, cache drží stejné bajty.
         state.town_cache.store(&land_id, &save_path, &body);
+        // Snímek verze do historie (s minimálním rozestupem
+        // z konfigurace); selhání snímku uložení neshodí.
+        if !body.is_empty() {
+            crate::town_history::record_version_best_effort(
+                &save_path,
+                &body,
+                crate::town_history::TownVersionSource::Game,
+                state.config.town_history_limits(),
+            );
+        }
         clear_events_file(&state.config.data_directory, &land_id);
         xml_response(LAND_UPDATE_RESPONSE)
     })
