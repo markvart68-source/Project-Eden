@@ -57,16 +57,16 @@ class ExtractTest(unittest.TestCase):
                 "ignored.xml": '<Building id="9" name="Nope" />',
             }
         )
-        self.assertEqual(entries["buildings"][1], "SimpsonHome")  # most frequent
-        self.assertEqual(entries["buildings"][1002], "ChainFence")
+        self.assertEqual(entries["buildings"][1]["internal"], "SimpsonHome")  # most frequent
+        self.assertEqual(entries["buildings"][1002]["internal"], "ChainFence")
         self.assertNotIn(9, entries["buildings"])
         self.assertEqual(len(conflicts["buildings"]), 1)
-        self.assertEqual(entries["characters"][3], "Homer")
-        self.assertEqual(entries["characters"][175000], "AngerWatkins")
+        self.assertEqual(entries["characters"][3]["internal"], "Homer")
+        self.assertEqual(entries["characters"][175000]["internal"], "AngerWatkins")
         # Income job nested in a buildings file lands in jobs.
-        self.assertEqual(entries["jobs"][1006], "IncomeTax0")
-        self.assertEqual(entries["jobs"][59], "CondemnScience")
-        self.assertEqual(entries["quests"][48014], "Mutate_Listener")
+        self.assertEqual(entries["jobs"][1006]["internal"], "IncomeTax0")
+        self.assertEqual(entries["jobs"][59]["internal"], "CondemnScience")
+        self.assertEqual(entries["quests"][48014]["internal"], "Mutate_Listener")
         self.assertEqual(stats["quests"]["definitions"], 2)
 
     def test_missing_id_or_name_skipped(self):
@@ -82,8 +82,28 @@ class ExtractTest(unittest.TestCase):
                 )
             }
         )
-        self.assertEqual(entries["jobs"], {8: "GoodJob"})
+        self.assertEqual(entries["jobs"][8]["internal"], "GoodJob")
         self.assertEqual(stats["jobs"]["skipped"], 3)
+
+    def test_textpool_display_and_deprecated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "buildings.xml").write_text(
+                "<Buildings><MasterList>"
+                '<DataID id="1" name="SimpsonHome" />'
+                '<DataID id="2" name="OldHouse" onDeprecated="delete" />'
+                "</MasterList>"
+                '<Building id="1" name="SimpsonHome" />'
+                '<Building id="2" name="OldHouse" />'
+                "</Buildings>",
+                encoding="utf-8",
+            )
+            texts = {"bld_simpsonhome_name": "Simpson House"}
+            entries, _, stats = gen.extract(root, texts)
+        self.assertEqual(entries["buildings"][1]["display"], "Simpson House")
+        self.assertEqual(entries["buildings"][2]["display"], "Old House")
+        self.assertTrue(entries["buildings"][2]["deprecated"])
+        self.assertEqual(stats["buildings"]["display_names"], 1)
 
     def test_render_contains_tables_and_pretty_names(self):
         entries = {
@@ -93,8 +113,8 @@ class ExtractTest(unittest.TestCase):
             "quests": {48014: "Mutate_Listener"},
         }
         text = gen.render(entries, "d78e8af", "2026-12-29")
-        self.assertIn('(1, "Simpson Home", "SimpsonHome")', text)
-        self.assertIn('(1006, "Income Tax 0", "IncomeTax0")', text)
+        self.assertIn('(1, "Simpson Home", "SimpsonHome", false)', text)
+        self.assertIn('(1006, "Income Tax 0", "IncomeTax0", false)', text)
         self.assertIn("pub static QUEST_NAMES", text)
         self.assertIn("licence MIT", text)
 
