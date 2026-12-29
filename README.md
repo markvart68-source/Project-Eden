@@ -7,24 +7,28 @@ jmenoval **GameServer-Reborn-Rust** a je vlastní verzí projektu [StormFusions/
 (soukromý server pro The Simpsons™: Tapped Out) přepsaná do **Rustu bez Node.js**.
 Původní projekt i tato verze jsou pod licencí **GPL-3.0** (viz `LICENSE`).
 
-## Alpha release v0.1.0-alpha.15
+## Alpha release v0.1.0-alpha.16
 
-Aktuální alpha verze (25. 12. 2026) je zkompilovaná a zabalená pro Windows
+Aktuální alpha verze (29. 12. 2026) je zkompilovaná a zabalená pro Windows
 i Ubuntu, bez nutnosti instalovat Rust:
 
-- `Project-Eden-v0.1.0-alpha.15-windows-x64.zip` – rozbal a dvojklik
+- `Project-Eden-v0.1.0-alpha.16-windows-x64.zip` – rozbal a dvojklik
   na `Project-Eden.exe` (spouštěč s ikonou čokoládového donutu;
   samotný server je `project-eden-server.exe`),
   dashboard se otevře v prohlížeči.
-- `Project-Eden-v0.1.0-alpha.15-ubuntu-x64.tar.gz` – rozbal a spusť
+- `Project-Eden-v0.1.0-alpha.16-ubuntu-x64.tar.gz` – rozbal a spusť
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – kontrolní součty balíčků.
 - `sbom-server.cdx.json` a `sbom-launcher.cdx.json` – SBOM
   (CycloneDX seznam závislostí); balíčky i SBOM mají GitHub
   atestaci původu.
 
+Alpha.16 přidává town viewer se sprity přímo z DLC (včetně měst
+přátel a pojistek pro aktivně hraná města), editor měn, analyzátor
+města, SQL konzoli, názvy z DLC dat a LRU cache měst.
+
 Balíčky najdeš v sekci **Releases** tohoto repozitáře:
-[v0.1.0-alpha.15](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.15). Co alpha obsahuje
+[v0.1.0-alpha.16](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.16). Co alpha obsahuje
 a známá omezení popisuje [CHANGELOG.md](CHANGELOG.md). Pozor: zatím bez
 end-to-end testu s herním klientem a odesílání ověřovacích kódů přes
 SMTP/TSTO není ověřené živě.
@@ -1007,7 +1011,7 @@ patří. V release balíčcích je jen prázdná složka
   image používá Rust z `rust:1-slim-trixie`). Clippy
   `pedantic` + `nursery` běží v CI jen jako warn.
 - **Release** (`.github/workflows/release.yml`): stačí vytvořit
-  a pushnout tag verze, např. `v0.1.0-alpha.15` (nebo tag vytvořit
+  a pushnout tag verze, např. `v0.1.0-alpha.16` (nebo tag vytvořit
   v GitHub UI v sekci Releases → Draft a new release), a Actions
   sám zkompiluje Windows i Ubuntu balíčky, oba ověří skriptem
   `.github/scripts/verify_package.py` (očekávané soubory vč.
