@@ -58,7 +58,7 @@ uuid = { version = "1.30", features = ["v4"] }
 zip = { version = "9.10", default-features = false, features = ["deflate"] }
 # Sdílená knihovna APK patcheru (stejný kód jako CLI nástroj
 # v tools/apk-patcher, používá ji admin dashboard).
-project-eden-apk-patcher = { path = "tools/apk-patcher" }
+project-eden-apk-patcher = { version = "0.1.0-alpha.17", path = "tools/apk-patcher" }
 # Přepis tajemství v paměti po použití (hesla, TOTP, kódy).
 zeroize = { version = "1", features = ["serde"] }
 
