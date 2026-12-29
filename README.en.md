@@ -11,34 +11,30 @@ Technical and developer documentation lives in [`docs/`](docs/README.md).
 The GitHub Wiki is a landing page for operators, players and developers
 and links into `docs/`, the versioned source of truth.
 
-## Alpha release v0.1.0-alpha.21
+## Alpha release v0.1.0-alpha.22
 
-The current alpha (29 Dec 2026) is compiled and packaged for Windows and
+The current alpha (30 Dec 2026) is compiled and packaged for Windows and
 Ubuntu, with no need to install Rust:
 
-- `Project-Eden-v0.1.0-alpha.21-windows-x64.zip` – unzip and double-click
+- `Project-Eden-v0.1.0-alpha.22-windows-x64.zip` – unzip and double-click
   `Project-Eden.exe`; the dashboard opens in your browser.
-- `Project-Eden-v0.1.0-alpha.21-ubuntu-x64.tar.gz` – unzip and run
+- `Project-Eden-v0.1.0-alpha.22-ubuntu-x64.tar.gz` – unzip and run
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – package checksums.
 - `sbom-server.cdx.json` and `sbom-launcher.cdx.json` – SBOM files;
   packages and SBOMs carry GitHub build-provenance attestation.
 
 Packages are in Releases:
-[v0.1.0-alpha.21](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.21).
+[v0.1.0-alpha.22](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.22).
 Changes and known limitations are in [CHANGELOG.md](CHANGELOG.md).
 
-New in alpha.21: the dashboard APK patcher can patch the
-real 4.69.5 client to an arbitrary server address — it
-rebuilds dex in Rust, re-sorting strings and rewriting every
-index reference — and signs the patched APK itself with
-schemes v1/v2/v3, with no Android SDK, Java or keystore
-hunting. Also DLC cache headers with download-completeness
-checks, a DLC pipeline tool, an importer from another
-server with preview, an optional public mode, sprite
-previews in the game data browser, an inventory, quest and
-collection editor, town version history with restore, and
-client crash tracking in the dashboard. The standalone
+New in alpha.22: a DLC index fix after the live alpha.21
+test — a missing versioned index returns 404 again like
+alpha.19 instead of the main index under the versioned
+name, because the client then never requested the linked
+index or packages and stalled before loading the town.
+Indexes carry Cache-Control no-cache; packages keep their
+day-long cache and 304/Range behavior. The standalone
 patcher CLI binary is not in the packages; build it with
 cargo (see `docs/apk-patcher.md`).
 

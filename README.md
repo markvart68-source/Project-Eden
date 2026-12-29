@@ -11,33 +11,30 @@ Technická a vývojová dokumentace je v [`docs/`](docs/README.md).
 GitHub Wiki je rozcestník pro provozovatele, hráče i vývojáře a odkazuje
 do `docs/`, kde je zdroj pravdy verzovaný spolu s kódem.
 
-## Alpha release v0.1.0-alpha.21
+## Alpha release v0.1.0-alpha.22
 
-Aktuální alpha verze (29. 12. 2026) je zkompilovaná a zabalená pro Windows
+Aktuální alpha verze (30. 12. 2026) je zkompilovaná a zabalená pro Windows
 i Ubuntu, bez nutnosti instalovat Rust:
 
-- `Project-Eden-v0.1.0-alpha.21-windows-x64.zip` – rozbal a dvojklik
+- `Project-Eden-v0.1.0-alpha.22-windows-x64.zip` – rozbal a dvojklik
   na `Project-Eden.exe`, dashboard se otevře v prohlížeči.
-- `Project-Eden-v0.1.0-alpha.21-ubuntu-x64.tar.gz` – rozbal a spusť
+- `Project-Eden-v0.1.0-alpha.22-ubuntu-x64.tar.gz` – rozbal a spusť
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – kontrolní součty balíčků.
 - `sbom-server.cdx.json` a `sbom-launcher.cdx.json` – SBOM;
   balíčky i SBOM mají GitHub atestaci původu.
 
 Balíčky jsou v sekci Releases:
-[v0.1.0-alpha.21](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.21).
+[v0.1.0-alpha.22](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.22).
 Změny a známá omezení popisuje [CHANGELOG.md](CHANGELOG.md).
 
-Novinky alpha.21: APK patcher v dashboardu umí patchovat
-reálný klient 4.69.5 na libovolnou adresu serveru — dex
-přestaví v Rustu včetně nového seřazení řetězců a přepočtu
-odkazů — a patchnuté APK sám podepíše schématy v1/v2/v3
-bez Android SDK, Javy a shánění keystore. Dále DLC cache
-hlavičky s ověřením úplnosti stahování, nástroj DLC
-pipeline, importer z jiného serveru s náhledem, volitelný
-veřejný režim, náhledy spritů v prohlížeči herních dat,
-editor inventáře, questů a kolekcí, historie verzí města
-s obnovou a sledování pádu klienta v dashboardu.
+Novinky alpha.22: oprava DLC indexu po živém testu
+alpha.21 — chybějící verzovaný index znovu vrací 404 jako
+v alpha.19 místo hlavního indexu pod verzovaným názvem,
+protože klient pak nikdy nenačetl navázaný index ani
+balíčky a zasekl se před načtením města. Indexy mají
+Cache-Control no-cache, balíčky si drží denní cache
+a chování 304/Range.
 Samostatná CLI binárka patcheru v balíčcích není, staví se
 přes cargo (viz `docs/apk-patcher.md`).
 
