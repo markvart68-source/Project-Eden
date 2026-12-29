@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.1.0-alpha.21 — 2026-12-29
 
 ### Added
 
@@ -231,7 +231,6 @@
   `dlc_upstream_url` configured the upstream is tried first;
   the fallback only steps in after it fails.
 
-## v0.1.0-alpha.20 — 2026-12-29
 
 ### Added
 
