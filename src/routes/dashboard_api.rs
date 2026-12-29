@@ -277,6 +277,30 @@ fn event_status_json(state: &AppState) -> Response {
     .into_response()
 }
 
+/// GET /dashboard/api/event/presets – katalog historických
+/// eventů z DLC dat (předvolby plánování: název, herní čas
+/// začátku/konce a akty). Jen čtení, chování eventu ve hře
+/// se nemění.
+async fn event_presets(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    axum::Json(json!({
+        "presets": crate::game_data::EVENT_PRESETS.iter().map(|preset| json!({
+            "key": preset.key,
+            "name": preset.name,
+            "internalName": preset.internal_name,
+            "start": preset.start,
+            "end": preset.end,
+            "acts": preset.acts.iter().map(|(name, start)| json!({
+                "name": name,
+                "start": start,
+            })).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+    }))
+    .into_response()
+}
+
 async fn event_get(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if !is_admin(&state, &headers) {
         return admin_unauthorized();
@@ -1233,6 +1257,8 @@ pub(super) fn currency_balances(state: &AppState, user: &UserRecord) -> Value {
                                 "internalName": known.map(|entry| entry.internal_name),
                                 "amount": s.amount,
                                 "nextTime": s.next_time,
+                                "deprecated": known.map(|entry| entry.deprecated),
+                                "maximum": known.and_then(|entry| entry.maximum),
                             })
                         })
                         .collect(),
@@ -1343,6 +1369,11 @@ pub(super) fn apply_currency_update(
     } else {
         None
     };
+    // Potvrzení navíc pro nastavení nad strop měny z DLC dat.
+    let confirm_over_maximum = body
+        .get("confirmOverMaximum")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let next_time = match body.get("nextTime") {
         None | Some(Value::Null) => None,
         Some(_) => Some(
@@ -1441,6 +1472,26 @@ pub(super) fn apply_currency_update(
             } else {
                 Some(compute_u32(old_amount, operation, amount))
             };
+            if let Some(new_amount) = new_amount
+                && let Some(entry) = crate::currency_names::currency_name(spendable_type)
+                && let Some(maximum) = entry.maximum
+                && new_amount > maximum
+                && !confirm_over_maximum
+            {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(json!({
+                        "success": false,
+                        "error": format!(
+                            "Amount {new_amount} is above the maximum {maximum} for {} ({}); confirm to continue",
+                            entry.name, spendable_type
+                        ),
+                        "needs_confirmation": true,
+                        "maximum": maximum,
+                    })),
+                )
+                    .into_response());
+            }
             let patched = crate::currency_editor::patch_spendable(
                 &bytes,
                 spendable_type,
@@ -2783,6 +2834,160 @@ async fn backups_restore(
     }
 }
 
+// --- Prohlížeč herních dat + kontrola DLC ---
+
+#[derive(Debug, Deserialize)]
+struct GameDataQuery {
+    category: Option<String>,
+    q: Option<String>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+    id: Option<u32>,
+}
+
+/// Prohlížeč herních dat smí číst admin/moderátor i přihlášený
+/// hráč (stejný router pod /dashboard/api i /userdash/api).
+fn can_read_game_data(state: &AppState, headers: &HeaderMap) -> bool {
+    if is_admin(state, headers) {
+        return true;
+    }
+    cookie_value(headers, "userToken")
+        .and_then(|token| state.db.user_by_access_token(&token).ok().flatten())
+        .is_some()
+}
+
+/// GET …/api/gamedata/search?category=&q=&offset=&limit=
+async fn gamedata_search(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<GameDataQuery>,
+) -> Response {
+    if !can_read_game_data(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let Some(category) =
+        crate::game_browser::Category::parse(query.category.as_deref().unwrap_or("all"))
+    else {
+        return currency_error(StatusCode::BAD_REQUEST, "Invalid category");
+    };
+    let offset = query.offset.unwrap_or(0);
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let text = query.q.unwrap_or_default();
+    blocking(move || {
+        let (results, total) = crate::game_browser::search(category, &text, offset, limit);
+        axum::Json(json!({
+            "success": true,
+            "category": category.as_str(),
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "results": results,
+        }))
+        .into_response()
+    })
+    .await
+}
+
+fn opt_i64(value: i64) -> Value {
+    if value < 0 { Value::Null } else { json!(value) }
+}
+
+/// GET …/api/gamedata/detail?category=buildings&id=1
+async fn gamedata_detail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<GameDataQuery>,
+) -> Response {
+    if !can_read_game_data(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let (Some(category), Some(id)) = (
+        crate::game_browser::Category::parse(query.category.as_deref().unwrap_or("")),
+        query.id,
+    ) else {
+        return currency_error(StatusCode::BAD_REQUEST, "Invalid category or id");
+    };
+    use crate::game_browser::Category;
+    let detail = match category {
+        Category::Buildings => crate::game_names::building_name(id).map(|known| {
+            let detail = crate::game_data::building_detail(id);
+            json!({
+                "category": "buildings", "id": id, "name": known.name,
+                "internalName": known.internal_name, "deprecated": known.deprecated,
+                "costMoney": detail.map(|d| opt_i64(d.cost_money)),
+                "costDonuts": detail.map(|d| opt_i64(d.cost_donuts)),
+                "sellMoneyPct": detail.map(|d| opt_i64(d.sell_money_pct)),
+                "sellDonuts": detail.map(|d| opt_i64(d.sell_donuts)),
+                "sellAllowed": detail.map(|d| d.sell_allowed),
+                "unique": detail.map(|d| d.unique),
+                "buildTimeSecs": detail.map(|d| opt_i64(d.build_time_secs)),
+                "requiredLevel": detail.map(|d| opt_i64(d.required_level)),
+                "source": detail.map(|d| d.source),
+            })
+        }),
+        Category::Characters => crate::game_names::character_name(id).map(|known| {
+            let detail = crate::game_data::character_detail(id);
+            json!({
+                "category": "characters", "id": id, "name": known.name,
+                "internalName": known.internal_name, "deprecated": known.deprecated,
+                "set": detail.map(|d| d.set),
+                "unlockXp": detail.map(|d| opt_i64(d.unlock_xp)),
+                "source": detail.map(|d| d.source),
+            })
+        }),
+        Category::Jobs => crate::game_names::job_name(id).map(|known| {
+            let detail = crate::game_data::job_detail(id);
+            json!({
+                "category": "jobs", "id": id, "name": known.name,
+                "internalName": known.internal_name, "deprecated": known.deprecated,
+                "timeSecs": detail.map(|d| opt_i64(d.time_secs)),
+                "rewardMoney": detail.map(|d| opt_i64(d.reward_money)),
+                "rewardXp": detail.map(|d| opt_i64(d.reward_xp)),
+                "rewardDonuts": detail.map(|d| opt_i64(d.reward_donuts)),
+                "character": detail.map(|d| d.character),
+                "location": detail.map(|d| d.location),
+                "source": detail.map(|d| d.source),
+            })
+        }),
+        Category::Quests => crate::game_names::quest_name(id).map(|known| {
+            let detail = crate::game_data::quest_detail(id);
+            json!({
+                "category": "quests", "id": id, "name": known.name,
+                "internalName": known.internal_name, "deprecated": known.deprecated,
+                "character": detail.map(|d| d.character),
+                "tags": detail.map(|d| d.tags),
+                "source": detail.map(|d| d.source),
+            })
+        }),
+        Category::Currencies => crate::currency_names::currency_name(id).map(|known| {
+            json!({
+                "category": "currencies", "id": id, "name": known.name,
+                "internalName": known.internal_name, "deprecated": known.deprecated,
+                "textPoolId": known.text_pool_id,
+                "maximum": known.maximum,
+            })
+        }),
+        Category::All => None,
+    };
+    match detail {
+        Some(detail) => axum::Json(json!({"success": true, "detail": detail})).into_response(),
+        None => currency_error(StatusCode::NOT_FOUND, "No such game data entry"),
+    }
+}
+
+/// GET /dashboard/api/dlc/check – úplnost DLC složky proti
+/// manifestu (jen admin/moderátor, jen čtení, běží v blocking).
+async fn dlc_check(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    blocking(move || {
+        let report = crate::dlc_check::check_dlc_directory(&state.config.dlc_directory);
+        axum::Json(json!({"success": true, "report": report})).into_response()
+    })
+    .await
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/players/current", get(players_current))
@@ -2793,6 +2998,10 @@ pub fn router() -> Router<AppState> {
         .route("/general/stop", post(general_stop))
         .route("/event/set", post(event_set))
         .route("/event/get", get(event_get))
+        .route("/event/presets", get(event_presets))
+        .route("/gamedata/search", get(gamedata_search))
+        .route("/gamedata/detail", get(gamedata_detail))
+        .route("/dlc/check", get(dlc_check))
         .route(
             "/event/schedules",
             get(event_schedules_list).post(event_schedules_create),

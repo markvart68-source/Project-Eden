@@ -106,14 +106,19 @@ let ceMayhemId = null;
 const CE_TEXT = document.documentElement.lang === 'en' ? {
   online: 'The player is online right now – the game client may overwrite money and special currencies on the next town save. Donuts are stored separately.',
   town: 'Town state: ', confirm: 'Really change this currency?', done: 'Currency updated.',
-  typeWord: 'Type'
+  typeWord: 'Type', maximum: 'max', deprecated: 'deprecated',
+  overMaximum: 'This is above the currency maximum from DLC data. Continue anyway?'
 } : {
   online: 'Hráč je právě online – peníze a speciální měny může herní klient při dalším uložení města přepsat. Donuty jsou uložené zvlášť.',
   town: 'Stav města: ', confirm: 'Opravdu upravit měnu?', done: 'Měna upravena.',
-  typeWord: 'Typ'
+  typeWord: 'Typ', maximum: 'strop', deprecated: 'deprecated',
+  overMaximum: 'Tohle je nad stropem měny z DLC dat. Pokračovat i tak?'
 };
 function currencyLabel(s){
-  return s.name ? s.name + ' (' + s.type + ')' : CE_TEXT.typeWord + ' ' + s.type;
+  let label = s.name ? s.name + ' (' + s.type + ')' : CE_TEXT.typeWord + ' ' + s.type;
+  if (s.maximum != null) label += ' [' + CE_TEXT.maximum + ' ' + s.maximum + ']';
+  if (s.deprecated) label += ' [' + CE_TEXT.deprecated + ']';
+  return label;
 }
 async function openCurrencyEditor(mayhemId){
   ceMayhemId = mayhemId;
@@ -146,8 +151,15 @@ function renderCurrencies(d){
 }
 async function currencyPost(body){
   if (!confirm(CE_TEXT.confirm)) return;
-  const r = await api('/dashboard/api/savefiles/currencies/update', {method:'POST',
+  let r = await api('/dashboard/api/savefiles/currencies/update', {method:'POST',
     body: JSON.stringify(Object.assign({mayhemId: ceMayhemId}, body))});
+  if (!r.ok && r.data && r.data.needs_confirmation) {
+    if (!confirm(CE_TEXT.overMaximum + ' (' + r.data.maximum + ')')) {
+      document.getElementById('ce-msg').textContent = r.data.error; return;
+    }
+    r = await api('/dashboard/api/savefiles/currencies/update', {method:'POST',
+      body: JSON.stringify(Object.assign({mayhemId: ceMayhemId, confirmOverMaximum: true}, body))});
+  }
   document.getElementById('ce-msg').textContent =
     r.ok ? CE_TEXT.done : ((r.data && r.data.error) || r.text);
   if (r.ok) { renderCurrencies(r.data); loadSavefiles(page); }
@@ -196,7 +208,10 @@ const CHECK_TEXT = document.documentElement.lang === 'en' ? {
   job_refs_ok:'Job references to characters and buildings exist', job_refs_missing:'Jobs reference missing characters/buildings',
   next_instance_id_ok:'nextInstanceID is above used IDs', next_instance_id_low:'nextInstanceID is not above used IDs',
   land_blocks_ok:'landBlocks dimensions match', land_blocks_mismatch:'landBlocks dimensions do not match',
-  terrain_ok:'Terrain map sizes match', terrain_mismatch:'Terrain map sizes do not match'
+  terrain_ok:'Terrain map sizes match', terrain_mismatch:'Terrain map sizes do not match',
+  unknown_ids_ok:'All IDs are known in DLC data', unknown_ids:'Unknown IDs not in DLC data',
+  deprecated_ids_ok:'No deprecated IDs', deprecated_ids:'Deprecated IDs present in town',
+  currency_over_maximum:'Currency amount above the DLC maximum'
 } : {
   decode_ok:'Město jde dekódovat jako LandMessage', decode_failed:'Město nejde dekódovat (poškozený soubor)',
   empty_town:'Město je prázdné (nový hráč)', town_too_large:'Město je větší než limit pro ukládání',
@@ -205,7 +220,10 @@ const CHECK_TEXT = document.documentElement.lang === 'en' ? {
   job_refs_ok:'Reference jobů na postavy a budovy existují', job_refs_missing:'Joby odkazují na chybějící postavy/budovy',
   next_instance_id_ok:'nextInstanceID je nad použitými ID', next_instance_id_low:'nextInstanceID není nad použitými ID',
   land_blocks_ok:'Rozměry landBlocks sedí', land_blocks_mismatch:'Rozměry landBlocks nesedí',
-  terrain_ok:'Velikosti terénních map sedí', terrain_mismatch:'Velikosti terénních map nesedí'
+  terrain_ok:'Velikosti terénních map sedí', terrain_mismatch:'Velikosti terénních map nesedí',
+  unknown_ids_ok:'Všechna ID jsou známá v DLC datech', unknown_ids:'Neznámá ID mimo DLC data',
+  deprecated_ids_ok:'Žádná deprecated ID', deprecated_ids:'Deprecated ID ve městě',
+  currency_over_maximum:'Částka měny nad stropem z DLC dat'
 };
 const TA_TEXT = document.documentElement.lang === 'en' ? {
   typeWord: 'Type', idWord: 'ID', otherTypes: '… and {types} more types ({count}×)',

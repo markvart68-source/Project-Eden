@@ -1,0 +1,61 @@
+{% extends "dashboard/base.html" %}
+{% block title %}{{ ui.t.nav_dlc }}{% endblock %}
+{% block content %}
+<h1>{{ ui.t.dlc_title }}</h1>
+<p>{{ ui.t.dlc_intro }}</p>
+<div class="dash-row">
+  <button onclick="dlcCheck()">{{ ui.t.dlc_check_btn }}</button>
+  <span class="dash-msg" id="dlc-msg"></span>
+</div>
+<pre class="dash-pre" id="dlc-report">{{ ui.t.loading }}</pre>
+{% endblock %}
+{% block scripts %}
+<script>
+const DLC_TEXT = document.documentElement.lang === 'en' ? {
+  checking: 'Checking…', noManifest: 'Manifest DLCIndex-Main.xml is missing in the DLC folder – completeness cannot be verified.',
+  ok: 'DLC is complete.', notOk: 'DLC is not complete, see findings below.',
+  packages: 'Manifest packages', okFiles: 'OK files', scanned: 'Files in folder',
+  missing: 'Missing files', size: 'Size mismatches', crc: 'CRC mismatches',
+  invalid: 'Invalid manifest entries', extra: 'Extra files'
+} : {
+  checking: 'Kontroluju…', noManifest: 'Manifest DLCIndex-Main.xml ve složce chybí – úplnost nelze ověřit.',
+  ok: 'DLC je úplné.', notOk: 'DLC není úplné, viz nálezy níže.',
+  packages: 'Balíčků v manifestu', okFiles: 'V pořádku', scanned: 'Souborů ve složce',
+  missing: 'Chybějící soubory', size: 'Rozdílná velikost', crc: 'CRC neshody',
+  invalid: 'Neplatné záznamy manifestu', extra: 'Soubory navíc'
+};
+async function dlcCheck(){
+  document.getElementById('dlc-msg').textContent = DLC_TEXT.checking;
+  const r = await api('/dashboard/api/dlc/check');
+  document.getElementById('dlc-msg').textContent = '';
+  const pre = document.getElementById('dlc-report');
+  if (!r.ok) { pre.textContent = (r.data && r.data.error) || r.text; return; }
+  const d = r.data.report;
+  const lines = [];
+  if (!d.manifest_present) {
+    lines.push(DLC_TEXT.noManifest);
+  } else {
+    lines.push(d.ok ? DLC_TEXT.ok : DLC_TEXT.notOk);
+  }
+  lines.push(DLC_TEXT.packages + ': ' + d.manifest_packages);
+  lines.push(DLC_TEXT.okFiles + ': ' + d.ok_files);
+  lines.push(DLC_TEXT.scanned + ': ' + d.scanned_files + ' (' + d.directory + ')');
+  const section = (title, items) => {
+    if (items && items.length) {
+      lines.push('', title + ' (' + items.length + '):');
+      for (const item of items) lines.push('  ' + item);
+    }
+  };
+  section(DLC_TEXT.missing, d.missing);
+  section(DLC_TEXT.size, d.size_mismatch);
+  section(DLC_TEXT.crc, d.crc_mismatch);
+  section(DLC_TEXT.invalid, d.invalid_manifest_entries);
+  if (d.extra_files_total) {
+    lines.push('', DLC_TEXT.extra + ' (' + d.extra_files_total + '): ' +
+      d.extra_files.join(', '));
+  }
+  pre.textContent = lines.join('\n');
+}
+dlcCheck();
+</script>
+{% endblock %}

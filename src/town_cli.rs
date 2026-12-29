@@ -137,6 +137,11 @@ pub fn check_text_cs(code: &str) -> &'static str {
         "land_blocks_mismatch" => "Rozměry landBlocks nesedí",
         "terrain_ok" => "Velikosti terénních map sedí",
         "terrain_mismatch" => "Velikosti terénních map nesedí",
+        "unknown_ids_ok" => "Všechna ID jsou známá v DLC datech",
+        "unknown_ids" => "Neznámá ID mimo DLC data",
+        "deprecated_ids_ok" => "Žádná deprecated ID",
+        "deprecated_ids" => "Deprecated ID ve městě",
+        "currency_over_maximum" => "Částka měny nad stropem z DLC dat",
         _ => "Kontrola",
     }
 }
@@ -426,7 +431,7 @@ mod tests {
         assert!(text.contains("Chain Fence (1002): 1×"), "{text}");
         assert!(text.contains("Homer (3): 1×"), "{text}");
         assert!(
-            text.contains("Income Tax 0 (1006) – Homer (3) @ Chain Fence (1002)"),
+            text.contains("Income Tax (1006) – Homer (3) @ Chain Fence (1002)"),
             "{text}"
         );
         assert!(text.contains("Mutate Listener (48014): stav 5"), "{text}");

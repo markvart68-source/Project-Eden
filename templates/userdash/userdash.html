@@ -133,6 +133,34 @@
     </div>
   </section>
 
+  <section class="ud-card ud-card-wide">
+    <h2>{{ ui.t.gamedata_title }}</h2>
+    <p class="ud-muted">{{ ui.t.gamedata_intro }}</p>
+    <div class="ud-row">
+      <label for="gd-category">{{ ui.t.gamedata_category }}</label>
+      <select id="gd-category">
+        <option value="all">{{ ui.t.gamedata_all }}</option>
+        <option value="buildings">{{ ui.t.gamedata_buildings }}</option>
+        <option value="characters">{{ ui.t.gamedata_characters }}</option>
+        <option value="jobs">{{ ui.t.gamedata_jobs }}</option>
+        <option value="quests">{{ ui.t.gamedata_quests }}</option>
+        <option value="currencies">{{ ui.t.gamedata_currencies }}</option>
+      </select>
+      <input id="gd-q" type="search" placeholder="{{ ui.t.gamedata_search_ph }}">
+      <button class="btn btn-small" onclick="gdSearch(0)">{{ ui.t.search }}</button>
+      <button class="btn btn-secondary btn-small" onclick="gdSearch(Math.max(0, gdOffset - gdLimit))">{{ ui.t.prev }}</button>
+      <button class="btn btn-secondary btn-small" onclick="gdSearch(gdOffset + gdLimit)">{{ ui.t.next }}</button>
+      <span id="gd-info"></span>
+    </div>
+    <div class="ud-table-wrap">
+      <table class="dash-table">
+        <thead><tr><th>ID</th><th>{{ ui.t.gamedata_category }}</th><th></th><th></th></tr></thead>
+        <tbody id="gd-rows"></tbody>
+      </table>
+    </div>
+    <pre class="dash-pre" id="gd-detail"></pre>
+  </section>
+
   <section class="ud-card ud-card-wide ud-danger">
     <h2>{{ ui.t.ud_danger_zone }}</h2>
     <p class="ud-muted">{{ ui.t.ud_delete_intro }}</p>
@@ -271,14 +299,19 @@ async function loadLeaderboard(){
 const CE_TEXT = document.documentElement.lang === 'en' ? {
   online: 'You are in the game right now – the client may overwrite money and special currencies on the next town save. Donuts are stored separately.',
   town: 'Town state: ', confirm: 'Really change this currency?', done: 'Currency updated.',
-  typeWord: 'Type'
+  typeWord: 'Type', maximum: 'max', deprecated: 'deprecated',
+  overMaximum: 'This is above the currency maximum from DLC data. Continue anyway?'
 } : {
   online: 'Jsi právě ve hře – klient může peníze a speciální měny při dalším uložení města přepsat. Donuty jsou uložené zvlášť.',
   town: 'Stav města: ', confirm: 'Opravdu upravit měnu?', done: 'Měna upravena.',
-  typeWord: 'Typ'
+  typeWord: 'Typ', maximum: 'strop', deprecated: 'deprecated',
+  overMaximum: 'Tohle je nad stropem měny z DLC dat. Pokračovat i tak?'
 };
 function currencyLabel(s){
-  return s.name ? s.name + ' (' + s.type + ')' : CE_TEXT.typeWord + ' ' + s.type;
+  let label = s.name ? s.name + ' (' + s.type + ')' : CE_TEXT.typeWord + ' ' + s.type;
+  if (s.maximum != null) label += ' [' + CE_TEXT.maximum + ' ' + s.maximum + ']';
+  if (s.deprecated) label += ' [' + CE_TEXT.deprecated + ']';
+  return label;
 }
 function renderCurrencies(d){
   document.getElementById('ce-donuts').textContent = d.donuts;
@@ -306,7 +339,14 @@ async function loadCurrencies(){
 }
 async function currencyPost(body){
   if (!confirm(CE_TEXT.confirm)) return;
-  const r = await api('/userdash/api/currencies/update', {method:'POST', body: JSON.stringify(body)});
+  let r = await api('/userdash/api/currencies/update', {method:'POST', body: JSON.stringify(body)});
+  if (!r.ok && r.data && r.data.needs_confirmation) {
+    if (!confirm(CE_TEXT.overMaximum + ' (' + r.data.maximum + ')')) {
+      msg(r.data.error); return;
+    }
+    r = await api('/userdash/api/currencies/update', {method:'POST',
+      body: JSON.stringify(Object.assign({confirmOverMaximum: true}, body))});
+  }
   msg(r.ok ? CE_TEXT.done : ((r.data && r.data.error) || r.text));
   if (r.ok) renderCurrencies(r.data);
 }
@@ -327,6 +367,34 @@ function currencyAddType(){
   currencyPost({currency:'spendable', operation:'set', amount, type,
     nextTime: next === '' ? null : Number(next)});
 }
-loadAccount(); loadFriends(); loadLeaderboard(); loadCurrencies();
+
+let gdOffset = 0;
+const gdLimit = 50;
+async function gdSearch(offset){
+  gdOffset = offset;
+  const category = document.getElementById('gd-category').value;
+  const q = document.getElementById('gd-q').value;
+  const r = await api('/userdash/api/gamedata/search?category=' + encodeURIComponent(category) +
+    '&q=' + encodeURIComponent(q) + '&offset=' + offset + '&limit=' + gdLimit);
+  const tbody = document.getElementById('gd-rows');
+  if (!r.ok) { tbody.innerHTML = '<tr><td colspan="4">' + esc((r.data && r.data.error) || r.text) + '</td></tr>'; return; }
+  document.getElementById('gd-info').textContent =
+    (r.data.total ? (offset + 1) + '–' + Math.min(offset + gdLimit, r.data.total) : '0') +
+    ' / ' + r.data.total;
+  tbody.innerHTML = r.data.results.map(e =>
+    '<tr><td>' + esc(e.id) + '</td><td>' + esc(e.category) + '</td>' +
+    '<td>' + esc(e.name) + (e.deprecated ? ' [deprecated]' : '') +
+    '<br><small>' + esc(e.internal_name) + '</small></td>' +
+    '<td><button class="btn btn-secondary btn-small" onclick="gdDetail(\'' + esc(e.category) + '\',' + esc(e.id) + ')">{{ ui.t.show }}</button></td></tr>'
+  ).join('') || '<tr><td colspan="4">–</td></tr>';
+}
+async function gdDetail(category, id){
+  const r = await api('/userdash/api/gamedata/detail?category=' + encodeURIComponent(category) +
+    '&id=' + encodeURIComponent(id));
+  document.getElementById('gd-detail').textContent = r.ok
+    ? JSON.stringify(r.data.detail, null, 2)
+    : ((r.data && r.data.error) || r.text);
+}
+loadAccount(); loadFriends(); loadLeaderboard(); loadCurrencies(); gdSearch(0);
 </script>
 {% endblock %}

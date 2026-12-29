@@ -34,6 +34,10 @@ async fn main() -> anyhow::Result<()> {
     if let Some(code) = project_eden::town_cli::handle_cli_args(&args) {
         std::process::exit(code);
     }
+    // Kontrola úplnosti DLC: `project-eden-server dlc check`
+    if let Some(code) = project_eden::dlc_cli::handle_cli_args(&args) {
+        std::process::exit(code);
+    }
     let config_path = std::env::args()
         .nth(1)
         .map(PathBuf::from)

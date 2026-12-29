@@ -1,0 +1,66 @@
+{% extends "dashboard/base.html" %}
+{% block title %}{{ ui.t.nav_gamedata }}{% endblock %}
+{% block content %}
+<h1>{{ ui.t.gamedata_title }}</h1>
+<p>{{ ui.t.gamedata_intro }}</p>
+<div class="dash-row">
+  <label for="gd-category">{{ ui.t.gamedata_category }}</label>
+  <select id="gd-category">
+    <option value="all">{{ ui.t.gamedata_all }}</option>
+    <option value="buildings">{{ ui.t.gamedata_buildings }}</option>
+    <option value="characters">{{ ui.t.gamedata_characters }}</option>
+    <option value="jobs">{{ ui.t.gamedata_jobs }}</option>
+    <option value="quests">{{ ui.t.gamedata_quests }}</option>
+    <option value="currencies">{{ ui.t.gamedata_currencies }}</option>
+  </select>
+  <input id="gd-q" type="search" placeholder="{{ ui.t.gamedata_search_ph }}">
+  <button onclick="gdSearch(0)">{{ ui.t.search }}</button>
+  <button onclick="gdSearch(Math.max(0, gdOffset - gdLimit))">{{ ui.t.prev }}</button>
+  <button onclick="gdSearch(gdOffset + gdLimit)">{{ ui.t.next }}</button>
+  <span id="gd-info"></span>
+</div>
+<h2>{{ ui.t.gamedata_results }}</h2>
+<div class="db-table-wrap">
+<table class="dash-table">
+  <thead><tr><th>ID</th><th>{{ ui.t.gamedata_category }}</th><th></th><th></th></tr></thead>
+  <tbody id="gd-rows"><tr><td colspan="4">{{ ui.t.loading }}</td></tr></tbody>
+</table>
+</div>
+<h2>{{ ui.t.gamedata_detail }}</h2>
+<pre class="dash-pre" id="gd-detail"></pre>
+{% endblock %}
+{% block scripts %}
+<script>
+let gdOffset = 0;
+const gdLimit = 50;
+async function gdSearch(offset){
+  gdOffset = offset;
+  const category = document.getElementById('gd-category').value;
+  const q = document.getElementById('gd-q').value;
+  const r = await api('/dashboard/api/gamedata/search?category=' + encodeURIComponent(category) +
+    '&q=' + encodeURIComponent(q) + '&offset=' + offset + '&limit=' + gdLimit);
+  const tbody = document.getElementById('gd-rows');
+  if (!r.ok) { tbody.innerHTML = '<tr><td colspan="4">' + esc((r.data && r.data.error) || r.text) + '</td></tr>'; return; }
+  document.getElementById('gd-info').textContent =
+    (r.data.total ? (offset + 1) + '–' + Math.min(offset + gdLimit, r.data.total) : '0') +
+    ' / ' + r.data.total;
+  tbody.innerHTML = r.data.results.map(e =>
+    '<tr><td>' + esc(e.id) + '</td><td>' + esc(e.category) + '</td>' +
+    '<td>' + esc(e.name) + (e.deprecated ? ' [deprecated]' : '') +
+    '<br><small>' + esc(e.internal_name) + '</small></td>' +
+    '<td><button onclick="gdDetail(\'' + esc(e.category) + '\',' + esc(e.id) + ')">{{ ui.t.show }}</button></td></tr>'
+  ).join('') || '<tr><td colspan="4">–</td></tr>';
+}
+async function gdDetail(category, id){
+  const r = await api('/dashboard/api/gamedata/detail?category=' + encodeURIComponent(category) +
+    '&id=' + encodeURIComponent(id));
+  document.getElementById('gd-detail').textContent = r.ok
+    ? JSON.stringify(r.data.detail, null, 2)
+    : ((r.data && r.data.error) || r.text);
+}
+document.getElementById('gd-q').addEventListener('keydown', e => {
+  if (e.key === 'Enter') gdSearch(0);
+});
+gdSearch(0);
+</script>
+{% endblock %}

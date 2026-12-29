@@ -55,6 +55,10 @@ pub struct TownSpendable {
     pub internal_name: Option<&'static str>,
     pub amount: u32,
     pub next_time: Option<i64>,
+    /// Měna je v DLC datech deprecated.
+    pub deprecated: bool,
+    /// Strop měny z DLC dat, pokud existuje.
+    pub maximum: Option<u32>,
 }
 
 /// Pojmenovaný typ s počtem výskytů ve městě (budovy, postavy).
@@ -65,6 +69,7 @@ pub struct TownNamedCount {
     pub name: Option<&'static str>,
     pub internal_name: Option<&'static str>,
     pub count: usize,
+    pub deprecated: bool,
 }
 
 /// Odkaz na entitu města (postava/budova u jobu) s názvem typu.
@@ -400,6 +405,7 @@ fn named_counts(
                 name: known.map(|entry| entry.name),
                 internal_name: known.map(|entry| entry.internal_name),
                 count,
+                deprecated: known.map(|entry| entry.deprecated).unwrap_or(false),
             }
         })
         .collect();
@@ -721,6 +727,128 @@ pub fn analyze_town(bytes: &[u8]) -> TownAnalysis {
         checks.push(check("terrain_mismatch", "warn", terrain_detail.join(", ")));
     }
 
+    // Neznámá a deprecated ID proti slovníkům z DLC dat
+    // (jen hlášení, nic se nemaže ani neopravuje).
+    fn id_findings(
+        label: &str,
+        ids: &HashSet<u32>,
+        lookup: fn(u32) -> Option<crate::game_names::GameName>,
+        unknown: &mut Vec<String>,
+        deprecated: &mut Vec<String>,
+    ) {
+        let mut unknown_ids: Vec<u32> = ids
+            .iter()
+            .copied()
+            .filter(|id| lookup(*id).is_none())
+            .collect();
+        unknown_ids.sort_unstable();
+        if !unknown_ids.is_empty() {
+            let examples: Vec<String> = unknown_ids.iter().take(5).map(u32::to_string).collect();
+            unknown.push(format!(
+                "{label}: {} ({})",
+                unknown_ids.len(),
+                examples.join(", ")
+            ));
+        }
+        let deprecated_count = ids
+            .iter()
+            .filter(|id| lookup(**id).map(|entry| entry.deprecated).unwrap_or(false))
+            .count();
+        if deprecated_count > 0 {
+            deprecated.push(format!("{label}: {deprecated_count}"));
+        }
+    }
+    let character_type_ids: HashSet<u32> = land
+        .character_data
+        .iter()
+        .filter_map(|c| c.character)
+        .collect();
+    let job_ids_set: HashSet<u32> = land.job_data.iter().filter_map(|j| j.job).collect();
+    let quest_ids_set: HashSet<u32> = land.quest_data.iter().filter_map(|q| q.quest_id).collect();
+    let mut unknown_detail = Vec::new();
+    let mut deprecated_detail = Vec::new();
+    id_findings(
+        "buildings",
+        &building_types,
+        crate::game_names::building_name,
+        &mut unknown_detail,
+        &mut deprecated_detail,
+    );
+    id_findings(
+        "characters",
+        &character_type_ids,
+        crate::game_names::character_name,
+        &mut unknown_detail,
+        &mut deprecated_detail,
+    );
+    id_findings(
+        "jobs",
+        &job_ids_set,
+        crate::game_names::job_name,
+        &mut unknown_detail,
+        &mut deprecated_detail,
+    );
+    id_findings(
+        "quests",
+        &quest_ids_set,
+        crate::game_names::quest_name,
+        &mut unknown_detail,
+        &mut deprecated_detail,
+    );
+    // Měny: neznámé typy, deprecated a částky nad stropem.
+    let mut unknown_currencies = 0usize;
+    let mut deprecated_currencies = 0usize;
+    let mut over_maximum: Vec<String> = Vec::new();
+    if let Some(data) = land.spendables_data.as_ref() {
+        for element in &data.spendable {
+            let spendable_type = element.r#type.unwrap_or(0);
+            match crate::currency_names::currency_name(spendable_type) {
+                None => unknown_currencies += 1,
+                Some(entry) => {
+                    if entry.deprecated {
+                        deprecated_currencies += 1;
+                    }
+                    if let Some(maximum) = entry.maximum
+                        && element.amount.unwrap_or(0) > maximum
+                    {
+                        over_maximum.push(format!(
+                            "{}: {} > {maximum}",
+                            entry.name,
+                            element.amount.unwrap_or(0)
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if unknown_currencies > 0 {
+        unknown_detail.push(format!("currencies: {unknown_currencies}"));
+    }
+    if deprecated_currencies > 0 {
+        deprecated_detail.push(format!("currencies: {deprecated_currencies}"));
+    }
+    if unknown_detail.is_empty() {
+        checks.push(check("unknown_ids_ok", "ok", String::new()));
+    } else {
+        checks.push(check("unknown_ids", "warn", unknown_detail.join(", ")));
+    }
+    if deprecated_detail.is_empty() {
+        checks.push(check("deprecated_ids_ok", "ok", String::new()));
+    } else {
+        checks.push(check(
+            "deprecated_ids",
+            "warn",
+            deprecated_detail.join(", "),
+        ));
+    }
+    if !over_maximum.is_empty() {
+        checks.push(check(
+            "currency_over_maximum",
+            "warn",
+            over_maximum.join(", "),
+        ));
+    }
+
     // Pojmenované přehledy ze slovníků game_names (DLC data).
     let (top_buildings, other_building_types, other_buildings, named_building_types) = named_counts(
         land.building_data.iter().filter_map(|b| b.building),
@@ -881,6 +1009,8 @@ pub fn analyze_town(bytes: &[u8]) -> TownAnalysis {
                             internal_name: known.map(|entry| entry.internal_name),
                             amount: element.amount.unwrap_or(0),
                             next_time: element.next_time,
+                            deprecated: known.map(|entry| entry.deprecated).unwrap_or(false),
+                            maximum: known.and_then(|entry| entry.maximum),
                         }
                     })
                     .collect()
@@ -1026,7 +1156,7 @@ mod tests {
         assert_eq!(analysis.job_types, 1);
         assert_eq!(analysis.named_job_types, 1);
         assert_eq!(analysis.active_jobs.len(), 1);
-        assert_eq!(analysis.active_jobs[0].name, Some("Income Tax 0"));
+        assert_eq!(analysis.active_jobs[0].name, Some("Income Tax"));
         let job_character = analysis.active_jobs[0].character.as_ref().unwrap();
         assert_eq!(job_character.name, Some("Homer"));
         let job_building = analysis.active_jobs[0].building.as_ref().unwrap();
@@ -1036,11 +1166,41 @@ mod tests {
         assert_eq!(analysis.named_quests[0].name, Some("Mutate Listener"));
         assert_eq!(analysis.named_quests[0].state, Some(5));
         assert_eq!(analysis.error_count(), 0);
-        assert_eq!(analysis.warn_count(), 0);
+        // Jedna neznámá měna (999999999) = jeden warn nález.
+        assert_eq!(analysis.warn_count(), 1);
+        assert!(
+            analysis
+                .checks
+                .iter()
+                .any(|c| c.code == "unknown_ids" && c.detail.contains("currencies: 1"))
+        );
         assert!(analysis.gzip_bytes > 0);
         assert!(!analysis.parts.is_empty());
         let parts_total: usize = analysis.parts.iter().map(|p| p.bytes).sum();
         assert_eq!(parts_total, bytes.len());
+    }
+
+    #[test]
+    fn deprecated_and_over_maximum_reported() {
+        let mut land = data::LandMessage::decode(synthetic_town().as_slice()).unwrap();
+        let spendables = land.spendables_data.as_mut().unwrap();
+        spendables.spendable[0].amount = Some(2_000_000_001);
+        spendables.spendable[1].r#type = Some(127_000);
+        let analysis = analyze_town(&land.encode_to_vec());
+        assert!(analysis.spendables[1].deprecated);
+        assert_eq!(analysis.spendables[0].maximum, Some(2_000_000_000));
+        assert!(
+            analysis
+                .checks
+                .iter()
+                .any(|c| c.code == "deprecated_ids" && c.detail.contains("currencies: 1"))
+        );
+        assert!(
+            analysis
+                .checks
+                .iter()
+                .any(|c| c.code == "currency_over_maximum")
+        );
     }
 
     #[test]
@@ -1096,7 +1256,7 @@ mod tests {
         assert_eq!(analysis.building_types, 26);
         assert_eq!(analysis.named_building_types, 1);
         assert_eq!(analysis.top_buildings.len(), TOP_BUILDINGS_LIMIT);
-        assert_eq!(analysis.top_buildings[0].name, Some("Simpson Home"));
+        assert_eq!(analysis.top_buildings[0].name, Some("Simpson House"));
         assert_eq!(analysis.top_buildings[0].count, 2);
         assert!(analysis.top_buildings[1].name.is_none());
         assert_eq!(analysis.other_building_types, 6);

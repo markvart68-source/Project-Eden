@@ -14,9 +14,17 @@
 </div>
 <h2>{{ ui.t.schedule_title }}</h2>
 <p>{{ ui.t.schedule_intro }}</p>
+<h3>{{ ui.t.preset_title }}</h3>
+<p>{{ ui.t.preset_intro }}</p>
+<div class="dash-row">
+  <label for="preset-event">{{ ui.t.nav_event }}</label>
+  <select id="preset-event"></select>
+  <button onclick="applyPreset()">{{ ui.t.preset_apply }}</button>
+  <span class="dash-msg" id="preset-msg"></span>
+</div>
 <div class="dash-row">
   <label for="sched-event">Event</label>
-  <select id="sched-event"></select>
+  <select id="sched-event" onchange="presetTimestamp = null"></select>
   <input id="sched-name" type="text" maxlength="100" placeholder="{{ ui.t.schedule_name_ph }}">
 </div>
 <div class="dash-row">
@@ -90,6 +98,37 @@ async function loadSchedules(){
     '<button onclick="deleteSchedule(' + s.id + ')">Smazat</button></td></tr>'
   ).join('');
 }
+let presetTimestamp = null;
+let presets = [];
+async function loadPresets(){
+  const r = await api('/dashboard/api/event/presets');
+  if (!r.ok) return;
+  presets = r.data.presets || [];
+  const sel = document.getElementById('preset-event');
+  sel.innerHTML = presets.map((p, i) =>
+    '<option value="' + i + '">' + esc(p.name) + ' (' +
+    esc(new Date(p.start * 1000).toISOString().slice(0, 10)) + ' – ' +
+    esc(new Date(p.end * 1000).toISOString().slice(0, 10)) + ')</option>').join('');
+}
+function toLocalInput(date){
+  const pad = n => String(n).padStart(2, '0');
+  return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) +
+    'T' + pad(date.getHours()) + ':' + pad(date.getMinutes());
+}
+function applyPreset(){
+  const preset = presets[Number(document.getElementById('preset-event').value)];
+  if (!preset) return;
+  presetTimestamp = preset.start;
+  document.getElementById('sched-name').value = preset.name;
+  const start = new Date(Date.now() + 3600 * 1000);
+  const duration = Math.min(preset.end - preset.start, 366 * 86400);
+  const end = new Date(start.getTime() + duration * 1000);
+  document.getElementById('sched-start').value = toLocalInput(start);
+  document.getElementById('sched-end').value = toLocalInput(end);
+  const acts = (preset.acts || []).map(a => a.name).join(', ');
+  document.getElementById('preset-msg').textContent =
+    preset.name + (acts ? ' (' + acts + ')' : '');
+}
 async function createSchedule(){
   const start = document.getElementById('sched-start').value;
   const end = document.getElementById('sched-end').value;
@@ -97,7 +136,7 @@ async function createSchedule(){
   if (!start || !end) { msg.textContent = 'Vyplň začátek i konec plánu.'; return; }
   const r = await api('/dashboard/api/event/schedules', {method:'POST', body: JSON.stringify({
     name: document.getElementById('sched-name').value,
-    timestamp: Number(document.getElementById('sched-event').value),
+    timestamp: presetTimestamp ?? Number(document.getElementById('sched-event').value),
     startsAt: Math.floor(new Date(start).getTime() / 1000),
     endsAt: Math.floor(new Date(end).getTime() / 1000)
   })});
@@ -115,6 +154,6 @@ async function deleteSchedule(id){
   document.getElementById('sched-msg').textContent = r.ok ? '' : ((r.data && r.data.error) || r.text);
   loadCurrent(); loadSchedules();
 }
-loadCurrent(); loadEvents(); loadSchedules();
+loadCurrent(); loadEvents(); loadSchedules(); loadPresets();
 </script>
 {% endblock %}

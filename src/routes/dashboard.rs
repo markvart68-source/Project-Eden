@@ -397,6 +397,18 @@ struct DatabasePage {
     ui: Ui,
 }
 
+#[derive(Template)]
+#[template(path = "dashboard/gamedata.html")]
+struct GameDataPage {
+    ui: Ui,
+}
+
+#[derive(Template)]
+#[template(path = "dashboard/dlc.html")]
+struct DlcPage {
+    ui: Ui,
+}
+
 /// Stránka statistik: SVG grafy se generují na serveru
 /// (viz [`crate::stats`]), bez JS knihoven.
 #[derive(Template)]
@@ -489,6 +501,8 @@ async fn database_page(State(state): State<AppState>, headers: HeaderMap) -> Res
     full_admin_page(&state, &headers, DatabasePage { ui })
 }
 page_handler!(logins_page, LoginsPage);
+page_handler!(gamedata_page, GameDataPage);
+page_handler!(dlc_page, DlcPage);
 
 // --- Průvodce prvním spuštěním (checklist na General) ---
 
@@ -2157,6 +2171,8 @@ pub fn router() -> Router<AppState> {
         .route("/logins", get(logins_page))
         .route("/stats", get(stats_page))
         .route("/database", get(database_page))
+        .route("/gamedata", get(gamedata_page))
+        .route("/dlc", get(dlc_page))
         .route("/setup", post(setup))
         .route("/invite", get(invite_page))
         .route("/invite/accept", post(invite_accept))

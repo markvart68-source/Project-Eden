@@ -67,6 +67,7 @@ fn fixture_with_https(https_enabled: bool) -> Fixture {
         tsto_api_key: "test-tsto-key".to_owned(),
         smtp_pass: "test-smtp-pass".to_owned(),
         backup_directory: backup_dir.clone(),
+        dlc_directory: dir.join("dlc"),
         https_enabled,
         ..Config::default()
     };
@@ -1468,11 +1469,34 @@ async fn event_schedules_auto_on_off_and_manual_restore() {
     // Bez přihlášení plánování ani statistiky nejdou.
     for (method, uri) in [
         ("GET", "/dashboard/api/event/schedules"),
+        ("GET", "/dashboard/api/event/presets"),
         ("GET", "/dashboard/api/stats?days=14"),
     ] {
         let response = call(&fx.app, method, uri, &[], Body::empty()).await;
         assert_eq!(response.status, StatusCode::UNAUTHORIZED, "{uri}");
     }
+
+    // Katalog historických eventů z DLC dat.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/event/presets",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let presets = response.json()["presets"].as_array().unwrap().clone();
+    assert!(presets.len() > 100);
+    assert!(
+        presets
+            .iter()
+            .all(|p| p["end"].as_i64() > p["start"].as_i64())
+    );
+    assert!(
+        presets.iter().any(|p| p["key"] == "abartfuture"
+            && p["acts"].as_array().is_some_and(|acts| acts.len() == 4))
+    );
 
     // Ruční event jako dosud.
     let manual = 1_700_000_000i64;
@@ -2501,7 +2525,7 @@ async fn town_analysis_api_requires_admin_and_reports_states() {
     // Pojmenované přehledy ze slovníků game_names.
     assert_eq!(json["top_buildings"][0]["name"], "Chain Fence");
     assert_eq!(json["top_characters"][0]["name"], "Homer");
-    assert_eq!(json["active_jobs"][0]["name"], "Income Tax 0");
+    assert_eq!(json["active_jobs"][0]["name"], "Income Tax");
     assert_eq!(json["active_jobs"][0]["character"]["name"], "Homer");
     assert_eq!(json["active_jobs"][0]["building"]["name"], "Chain Fence");
     assert_eq!(json["named_quests"][0]["name"], "Mutate Listener");
@@ -2601,7 +2625,7 @@ async fn admin_currency_editor_balances_updates_backup_and_audit() {
     assert_eq!(json["donuts"], 25);
     assert_eq!(json["money"], 1234);
     assert_eq!(json["spendables"][0]["type"], 10);
-    assert_eq!(json["spendables"][0]["name"], "Shattered Token");
+    assert_eq!(json["spendables"][0]["name"], "Shattered Tokens");
     assert_eq!(json["spendables"][0]["internalName"], "ShatteredToken");
     assert_eq!(json["spendables"][0]["amount"], 50);
     // Slovník pro našeptávání nového typu v editoru.
@@ -2675,6 +2699,41 @@ async fn admin_currency_editor_balances_updates_backup_and_audit() {
     assert_eq!(spendables.len(), 1);
     assert_eq!(spendables[0]["type"], 42);
 
+    // Nad stropem měny (Real Estate Value max 2 mld.) je
+    // potřeba potvrzení navíc; bez něj API odmítne.
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/savefiles/currencies/update",
+        &auth,
+        json!({"mayhemId": "111", "currency": "spendable", "operation": "set",
+               "type": 105000, "amount": 2000000001u64}),
+    )
+    .await;
+    assert_eq!(
+        response.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        response.text()
+    );
+    assert_eq!(response.json()["needs_confirmation"], true);
+    assert_eq!(response.json()["maximum"], 2000000000);
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/savefiles/currencies/update",
+        &auth,
+        json!({"mayhemId": "111", "currency": "spendable", "operation": "set",
+               "type": 105000, "amount": 2000000001u64, "confirmOverMaximum": true}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let spendables = response.json()["spendables"].as_array().unwrap().clone();
+    let real_estate = spendables.iter().find(|s| s["type"] == 105000).unwrap();
+    assert_eq!(real_estate["amount"], 2000000001u64);
+    assert_eq!(real_estate["maximum"], 2000000000);
+    assert_eq!(real_estate["deprecated"], false);
+
     // Neplatné hodnoty se odmítnou.
     for body in [
         json!({"mayhemId": "111", "currency": "donuts", "operation": "add", "amount": -5}),
@@ -2705,7 +2764,7 @@ async fn admin_currency_editor_balances_updates_backup_and_audit() {
         .iter()
         .filter(|e| e.action == "currency_update")
         .collect();
-    assert_eq!(currency_entries.len(), 4);
+    assert_eq!(currency_entries.len(), 5);
     assert!(currency_entries.iter().all(|e| e.role == "admin"));
     assert!(
         currency_entries
@@ -2812,4 +2871,138 @@ async fn user_currency_editor_only_own_account() {
             .iter()
             .all(|e| e.actor.starts_with("player:111"))
     );
+}
+
+#[tokio::test]
+async fn gamedata_browser_and_dlc_check_api() {
+    let fx = fixture();
+    // Bez přihlášení 401 (admin i userdash mount).
+    for uri in [
+        "/dashboard/api/gamedata/search?q=homer",
+        "/userdash/api/gamedata/search?q=homer",
+        "/dashboard/api/dlc/check",
+    ] {
+        let response = call(&fx.app, "GET", uri, &[], Body::empty()).await;
+        assert_eq!(response.status, StatusCode::UNAUTHORIZED, "{uri}");
+    }
+    let cookie = admin_cookie(&fx.app).await;
+    let auth = [("cookie", cookie.as_str())];
+
+    // Admin hledá budovu podle názvu a detail.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/gamedata/search?category=buildings&q=simpson%20house",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let json = response.json();
+    assert!(json["total"].as_u64().unwrap() >= 1);
+    assert!(
+        json["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == 1 && entry["name"] == "Simpson House")
+    );
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/gamedata/detail?category=buildings&id=1",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["detail"]["unique"], true);
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/gamedata/detail?category=currencies&id=105000",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.json()["detail"]["maximum"], 2000000000);
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/gamedata/detail?category=buildings&id=999999999",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::NOT_FOUND);
+
+    // Hráč smí prohlížeč číst přes userdash, DLC kontrolu ne.
+    let player = [("cookie", "userToken=token-a")];
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/gamedata/search?category=currencies&q=105000",
+        &player,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["results"][0]["name"], "Real Estate Value");
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/dlc/check",
+        &player,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+
+    // DLC kontrola: bez manifestu hlásí manifest_present=false,
+    // s manifestem a chybějícím souborem nález.
+    let dlc_dir = fx.state.config.dlc_directory.clone();
+    std::fs::create_dir_all(&dlc_dir).unwrap();
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/dlc/check",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["report"]["manifest_present"], false);
+    std::fs::write(dlc_dir.join("a.zip"), b"aaa").unwrap();
+    let crc_path = dlc_dir.join("a.zip");
+    let crc = crate::dlc_check::crc32_file(&crc_path).unwrap();
+    std::fs::write(
+        dlc_dir.join("DLCIndex-Main.xml"),
+        format!(
+            "<DlcIndex><Package><FileSize val=\"3\" />\
+             <IndexFileCRC val=\"{crc}\" />\
+             <FileName val=\"Main:a.zip\" /></Package>\
+             <Package><FileSize val=\"1\" /><IndexFileCRC val=\"0\" />\
+             <FileName val=\"Main:missing.zip\" /></Package></DlcIndex>"
+        ),
+    )
+    .unwrap();
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/dlc/check",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    let report = response.json()["report"].clone();
+    assert_eq!(report["manifest_present"], true);
+    assert_eq!(report["ok_files"], 1);
+    assert_eq!(report["missing"][0], "missing.zip");
+    assert_eq!(report["ok"], false);
+
+    // Stránky dashboardu se renderují.
+    for uri in ["/dashboard/gamedata", "/dashboard/dlc"] {
+        let response = call(&fx.app, "GET", uri, &auth, Body::empty()).await;
+        assert_eq!(response.status, StatusCode::OK, "{uri}");
+    }
 }
