@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Dashboard English translation completed and dark mode audited:
+  80 previously hardcoded Czech/English UI messages (bulk actions,
+  events, updates, users, security, login/setup/invite, players,
+  config, SQL console, town analyzer summary, APK patcher and
+  statistics) now use the shared Czech/English dictionary, game
+  data categories and command placeholders are localized, and
+  automated tests verify identical non-empty CS/EN keys and that
+  templates only reference existing texts. Dark-mode contrast was
+  fixed for links, success/danger actions, faint text, SQL
+  autocomplete (it could stay white), dynamic tables/reports,
+  the 2FA QR code and statistics SVG labels (invisible in light
+  mode); language/theme choices keep using the existing
+  `dash_lang`/`dash_theme` cookies and `auto` follows the system.
+
 ## v0.1.0-alpha.17 — 2026-12-29
 
 ### Fixed

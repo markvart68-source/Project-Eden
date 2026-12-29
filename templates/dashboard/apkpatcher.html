@@ -61,7 +61,7 @@ function showReport(data){
 }
 async function inspectApk(){
   const file = document.getElementById('apk-file').files[0];
-  if (!file) { apkMsg('APK?'); return; }
+  if (!file) { apkMsg('{{ ui.t.apk_choose_file }}'); return; }
   const form = new FormData();
   form.append('apk', file);
   form.append('server', document.getElementById('apk-server').value);

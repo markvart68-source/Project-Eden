@@ -39,7 +39,7 @@ document.getElementById('invite-form').addEventListener('submit', async (e) => {
     let data = null;
     try { data = await res.json(); } catch (err) {}
     document.getElementById('msg').textContent =
-      (data && data.error) || 'Přijetí pozvánky selhalo.';
+      (data && data.error) || '{{ ui.t.invite_accept_failed }}';
   }
 });
 </script>

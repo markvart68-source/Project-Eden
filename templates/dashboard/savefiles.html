@@ -192,7 +192,7 @@ async function uploadTown(mayhemId, input){
 }
 async function resetTimers(mayhemId){
   const res = await fetch('/mh/games/admin/resetTimers/' + encodeURIComponent(mayhemId), {method:'POST'});
-  document.getElementById('msg').textContent = res.ok ? 'Timers reset' : 'Reset failed (' + res.status + ')';
+  document.getElementById('msg').textContent = res.ok ? '{{ ui.t.timers_reset_done }}' : '{{ ui.t.timers_reset_failed }}' + res.status + ')';
 }
 async function deleteTown(mayhemId){
   if (!confirm(T.deleteTownConfirm + ' ' + mayhemId + '?')) return;
@@ -269,16 +269,16 @@ async function analyzeTown(mayhemId){
     return;
   }
   const rows = [
-    ['status', a.status], ['size B / gzip B', a.size_bytes + ' / ' + a.gzip_bytes],
-    ['level', a.level ?? ''], ['experience', a.experience ?? ''], ['money', a.money ?? ''],
-    ['buildings (types)', a.buildings + ' (' + a.building_types + ')'],
-    ['characters', a.characters], ['jobs', a.jobs], ['quests', a.quests],
-    ['inventory', a.inventory_items], ['notifications', a.notifications],
-    ['memorabilia', a.memorabilia_items], ['premium unlocks', a.premium_unlocks],
-    ['character unlocks', a.character_unlocks], ['consumables', a.consumables],
-    ['friend list', a.friend_list_entries], ['game objects', a.game_objects],
-    ['special events', a.special_events],
-    ['map', (a.land_block_width ?? '?') + '×' + (a.land_block_height ?? '?') +
+    ['{{ ui.t.town_summary_status }}', a.status], ['{{ ui.t.town_summary_size }}', a.size_bytes + ' / ' + a.gzip_bytes],
+    ['{{ ui.t.town_summary_level }}', a.level ?? ''], ['{{ ui.t.town_summary_experience }}', a.experience ?? ''], ['{{ ui.t.money }}', a.money ?? ''],
+    ['{{ ui.t.town_summary_buildings }}', a.buildings + ' (' + a.building_types + ')'],
+    ['{{ ui.t.town_summary_characters }}', a.characters], ['{{ ui.t.town_summary_jobs }}', a.jobs], ['{{ ui.t.town_summary_quests }}', a.quests],
+    ['{{ ui.t.town_summary_inventory }}', a.inventory_items], ['{{ ui.t.town_summary_notifications }}', a.notifications],
+    ['{{ ui.t.town_summary_memorabilia }}', a.memorabilia_items], ['{{ ui.t.town_summary_premium_unlocks }}', a.premium_unlocks],
+    ['{{ ui.t.town_summary_character_unlocks }}', a.character_unlocks], ['{{ ui.t.town_summary_consumables }}', a.consumables],
+    ['{{ ui.t.town_summary_friend_list }}', a.friend_list_entries], ['{{ ui.t.town_summary_game_objects }}', a.game_objects],
+    ['{{ ui.t.town_summary_special_events }}', a.special_events],
+    ['{{ ui.t.town_summary_map }}', (a.land_block_width ?? '?') + '×' + (a.land_block_height ?? '?') +
       ' (' + (a.land_blocks_unlocked ?? 0) + ')'],
     ['{{ ui.t.town_named_types }}',
       (a.named_building_types ?? 0) + '/' + a.building_types + ', ' +

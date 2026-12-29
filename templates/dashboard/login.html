@@ -51,7 +51,7 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
     location.href = '/dashboard';
   } else {
     document.getElementById('msg').textContent =
-      (r.data && r.data.error) || 'Přihlášení selhalo.';
+      (r.data && r.data.error) || '{{ ui.t.login_failed }}';
   }
 });
 document.getElementById('totp-form').addEventListener('submit', async (e) => {
@@ -62,7 +62,7 @@ document.getElementById('totp-form').addEventListener('submit', async (e) => {
   if (r.ok) { location.href = '/dashboard'; }
   else {
     document.getElementById('totp-msg').textContent =
-      (r.data && r.data.error) || 'Ověření selhalo.';
+      (r.data && r.data.error) || '{{ ui.t.verify_failed }}';
   }
 });
 </script>

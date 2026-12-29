@@ -39,7 +39,7 @@ document.getElementById('setup-form').addEventListener('submit', async (e) => {
     let data = null;
     try { data = await res.json(); } catch (err) {}
     document.getElementById('msg').textContent =
-      (data && data.error) || 'Vytvoření účtu selhalo.';
+      (data && data.error) || '{{ ui.t.setup_failed }}';
   }
 });
 </script>

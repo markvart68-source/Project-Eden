@@ -416,9 +416,9 @@ struct TownViewerPage {
 }
 
 struct CommandRow {
-    usage: &'static str,
+    usage: String,
     description: &'static str,
-    example: &'static str,
+    example: String,
     destructive: bool,
     search: String,
 }
@@ -556,9 +556,9 @@ async fn commands_page(State(state): State<AppState>, headers: HeaderMap) -> Res
             .expect("skupina příkazů")
             .commands
             .push(CommandRow {
-                usage: spec.usage,
+                usage: spec.usage(english).into_owned(),
                 description: spec.description(english),
-                example: spec.example,
+                example: spec.example(english).into_owned(),
                 destructive: spec.destructive,
                 search: format!(
                     "{} {} {} {}",
@@ -1359,12 +1359,14 @@ async fn stats_page(
                 |day| day.active_players,
                 "#0098ED",
                 Lang::from_headers(&headers).texts().chart_active,
+                Lang::from_headers(&headers).texts().chart_no_data,
             ),
             new_svg: crate::stats::bar_chart_svg(
                 &stats.series,
                 |day| day.new_accounts,
                 "#2ecc71",
                 Lang::from_headers(&headers).texts().chart_new,
+                Lang::from_headers(&headers).texts().chart_no_data,
             ),
             distinct_active: stats.distinct_active_players,
             new_total: stats.series.iter().map(|day| day.new_accounts).sum(),

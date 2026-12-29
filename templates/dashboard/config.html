@@ -39,7 +39,7 @@ async function saveConfig(){
   loadConfig();
 }
 async function restartServer(){
-  if (!confirm('Restart the server now?')) return;
+  if (!confirm('{{ ui.t.config_restart_confirm }}')) return;
   const r = await api('/dashboard/api/config/restart', {method:'POST', body:'{}'});
   document.getElementById('msg').textContent = r.text;
 }

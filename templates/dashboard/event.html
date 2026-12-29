@@ -42,15 +42,15 @@
 {% endblock %}
 {% block scripts %}
 <script>
-const STATE_LABELS = {upcoming: 'naplánováno', active: 'aktivní', ended: 'skončilo', disabled: 'vypnuto'};
+const STATE_LABELS = {upcoming: '{{ ui.t.event_state_upcoming }}', active: '{{ ui.t.event_state_active }}', ended: '{{ ui.t.event_state_ended }}', disabled: '{{ ui.t.event_state_disabled }}'};
 async function loadCurrent(){
   const r = await api('/dashboard/api/event/get');
   if (r.ok) {
     document.getElementById('current').textContent = r.data.lobbyTime;
     document.getElementById('current-name').textContent = r.data.eventName ? '(' + r.data.eventName + ')' : '';
     document.getElementById('override-note').textContent = r.data.overridden
-      ? 'Právě běží naplánovaný event (plán #' + r.data.activeScheduleId + '); ruční čas ' +
-        r.data.manualLobbyTime + ' se obnoví po jeho skončení.'
+      ? '{{ ui.t.event_override_prefix }}' + r.data.activeScheduleId + '{{ ui.t.event_override_middle }}' +
+        r.data.manualLobbyTime + '{{ ui.t.event_override_suffix }}'
       : '';
   }
 }
@@ -73,8 +73,8 @@ async function loadEvents(){
 async function setTimestamp(ts){
   const r = await api('/dashboard/api/event/set', {method:'POST', body: JSON.stringify({timestamp: ts})});
   document.getElementById('msg').textContent = r.ok
-    ? 'Lobby time set to ' + r.data.lobbyTime + (r.data.eventName ? ' (' + r.data.eventName + ')' : '') +
-      (r.data.overridden ? ' – ruční čas platí až po skončení naplánovaného eventu.' : '')
+    ? '{{ ui.t.event_lobby_set }}' + r.data.lobbyTime + (r.data.eventName ? ' (' + r.data.eventName + ')' : '') +
+      (r.data.overridden ? '{{ ui.t.event_manual_after }}' : '')
     : r.text;
   loadCurrent();
 }
@@ -84,7 +84,7 @@ async function loadSchedules(){
   const tbody = document.getElementById('sched-rows');
   if (!r.ok) { tbody.innerHTML = '<tr><td colspan="6">' + esc(r.text) + '</td></tr>'; return; }
   if (!r.data.schedules.length) {
-    tbody.innerHTML = '<tr><td colspan="6">Žádné naplánované eventy.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6">{{ ui.t.event_none }}</td></tr>';
     return;
   }
   tbody.innerHTML = r.data.schedules.map(s =>
@@ -94,8 +94,8 @@ async function loadSchedules(){
     '<td>' + esc(new Date(s.endsAt * 1000).toLocaleString()) + '</td>' +
     '<td>' + esc(STATE_LABELS[s.state] || s.state) + '</td>' +
     '<td><button onclick="toggleSchedule(' + s.id + ',' + (!s.enabled) + ')">' +
-      (s.enabled ? 'Vypnout' : 'Zapnout') + '</button> ' +
-    '<button onclick="deleteSchedule(' + s.id + ')">Smazat</button></td></tr>'
+      (s.enabled ? '{{ ui.t.event_disable }}' : '{{ ui.t.event_enable }}') + '</button> ' +
+    '<button onclick="deleteSchedule(' + s.id + ')">{{ ui.t.delete }}</button></td></tr>'
   ).join('');
 }
 let presetTimestamp = null;
@@ -133,14 +133,14 @@ async function createSchedule(){
   const start = document.getElementById('sched-start').value;
   const end = document.getElementById('sched-end').value;
   const msg = document.getElementById('sched-msg');
-  if (!start || !end) { msg.textContent = 'Vyplň začátek i konec plánu.'; return; }
+  if (!start || !end) { msg.textContent = '{{ ui.t.event_fill_window }}'; return; }
   const r = await api('/dashboard/api/event/schedules', {method:'POST', body: JSON.stringify({
     name: document.getElementById('sched-name').value,
     timestamp: presetTimestamp ?? Number(document.getElementById('sched-event').value),
     startsAt: Math.floor(new Date(start).getTime() / 1000),
     endsAt: Math.floor(new Date(end).getTime() / 1000)
   })});
-  msg.textContent = r.ok ? 'Event naplánován.' : ((r.data && r.data.error) || r.text);
+  msg.textContent = r.ok ? '{{ ui.t.event_scheduled }}' : ((r.data && r.data.error) || r.text);
   loadCurrent(); loadSchedules();
 }
 async function toggleSchedule(id, enabled){
@@ -149,7 +149,7 @@ async function toggleSchedule(id, enabled){
   loadCurrent(); loadSchedules();
 }
 async function deleteSchedule(id){
-  if (!confirm('Smazat tento plán eventu?')) return;
+  if (!confirm('{{ ui.t.event_delete_confirm }}')) return;
   const r = await api('/dashboard/api/event/schedules/delete', {method:'POST', body: JSON.stringify({id})});
   document.getElementById('sched-msg').textContent = r.ok ? '' : ((r.data && r.data.error) || r.text);
   loadCurrent(); loadSchedules();

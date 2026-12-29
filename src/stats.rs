@@ -23,12 +23,15 @@ fn escape(text: &str) -> String {
 /// dne hodnotu (aktivní hráči / nové účty), `color` je barva
 /// sloupců, `unit` popisek do tooltipu sloupce. Graf je
 /// responzivní (`viewBox`, šířka 100 %) a texty mají barvu
-/// dashboardu (tmavé téma).
+/// dashboardu přes `currentColor`, takže funguje ve světlém
+/// i tmavém režimu. `empty_label` je lokalizovaný popisek
+/// prázdného grafu.
 pub fn bar_chart_svg(
     series: &[DailyStat],
     values: impl Fn(&DailyStat) -> i64,
     color: &str,
     unit: &str,
+    empty_label: &str,
 ) -> String {
     const WIDTH: f64 = 720.0;
     const HEIGHT: f64 = 240.0;
@@ -49,15 +52,16 @@ pub fn bar_chart_svg(
     );
     // Měřítko: maximum vlevo nahoře a základní osa.
     svg.push_str(&format!(
-        "<text x=\"{LEFT}\" y=\"16\" fill=\"#f6f6f6\" font-size=\"11\">max {max}</text>\
+        "<text x=\"{LEFT}\" y=\"16\" fill=\"currentColor\" font-size=\"11\">max {max}</text>\
          <line x1=\"{LEFT}\" y1=\"{BOTTOM}\" x2=\"{RIGHT}\" y2=\"{BOTTOM}\" \
-         stroke=\"#666\" stroke-width=\"1\"/>"
+         stroke=\"currentColor\" stroke-opacity=\"0.45\" stroke-width=\"1\"/>"
     ));
     if series.iter().all(|day| values(day) == 0) {
-        svg.push_str(
-            "<text x=\"376\" y=\"112\" fill=\"#f6f6f6\" font-size=\"13\" \
-             text-anchor=\"middle\">Žádná data v tomto období</text>",
-        );
+        svg.push_str(&format!(
+            "<text x=\"376\" y=\"112\" fill=\"currentColor\" font-size=\"13\" \
+             text-anchor=\"middle\">{}</text>",
+            escape(empty_label)
+        ));
     }
     for (index, day) in series.iter().enumerate() {
         let value = values(day);
@@ -74,7 +78,7 @@ pub fn bar_chart_svg(
         ));
         if value > 0 {
             svg.push_str(&format!(
-                "<text x=\"{:.1}\" y=\"{:.1}\" fill=\"#f6f6f6\" font-size=\"10\" \
+                "<text x=\"{:.1}\" y=\"{:.1}\" fill=\"currentColor\" font-size=\"10\" \
                  text-anchor=\"middle\">{value}</text>",
                 x + bar_width / 2.0,
                 y - 4.0
@@ -82,7 +86,7 @@ pub fn bar_chart_svg(
         }
         // Datum pod osou (MM-DD), pootočené, aby se vešlo i 30 dní.
         svg.push_str(&format!(
-            "<text x=\"{:.1}\" y=\"{:.1}\" fill=\"#f6f6f6\" font-size=\"9\" \
+            "<text x=\"{:.1}\" y=\"{:.1}\" fill=\"currentColor\" font-size=\"9\" \
              text-anchor=\"end\" transform=\"rotate(-45 {:.1} {:.1})\">{}</text>",
             x + bar_width / 2.0,
             BOTTOM + 12.0,
@@ -118,6 +122,7 @@ mod tests {
             |d| d.active_players,
             "#0098ED",
             "hráčů",
+            "Žádná data v tomto období",
         );
         assert!(svg.starts_with("<svg"), "{svg}");
         assert!(svg.contains("max 5"), "{svg}");
@@ -126,8 +131,15 @@ mod tests {
         assert!(svg.contains(">11-14</text>"), "{svg}");
         assert!(!svg.contains("Žádná data"), "{svg}");
 
-        let empty = bar_chart_svg(&series(&[0, 0]), |d| d.new_accounts, "#2ecc71", "účtů");
-        assert!(empty.contains("Žádná data v tomto období"), "{empty}");
+        let empty = bar_chart_svg(
+            &series(&[0, 0]),
+            |d| d.new_accounts,
+            "#2ecc71",
+            "účtů",
+            "No data in this period",
+        );
+        assert!(empty.contains("No data in this period"), "{empty}");
+        assert!(empty.contains("currentColor"), "{empty}");
         assert!(empty.contains("max 1"), "{empty}");
         assert_eq!(day_label(1_699_920_000), "2023-11-14");
     }

@@ -83,3 +83,15 @@ Hráč prohlíží vlastní město a města přijatých přátel. Prohlížení 
 - `user-dashboard.png` — player dashboard.
 - `user-currency-editor.png` — player currency editor.
 - `user-town-viewer.png` — player town viewer for own and accepted friends' towns.
+
+
+## Jazyk a vzhled
+
+Admin i user dashboard mají češtinu a angličtinu a světlý, tmavý
+a automatický režim podle systému. Volby se ukládají do cookies
+`dash_lang` a `dash_theme`; automatický režim respektuje
+`prefers-color-scheme`. Překlady UI jsou ve společném slovníku
+`src/routes/dashboard_ui.rs` a testy hlídají stejné neprázdné
+klíče pro češtinu i angličtinu a platné odkazy ze šablon.
+Obsah logů, audit logu a některé chybové odpovědi API zůstávají
+v původním jazyce serveru.

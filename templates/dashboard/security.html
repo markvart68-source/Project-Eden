@@ -87,7 +87,7 @@ async function loadStatus(){
     document.getElementById('accounts-box').hidden = false;
     loadAccounts();
   }
-  document.getElementById('totp-div').textContent = totpEnabled ? 'zapnuté' : 'vypnuté';
+  document.getElementById('totp-div').textContent = totpEnabled ? '{{ ui.t.enabled }}' : '{{ ui.t.disabled }}';
   document.getElementById('recovery-div').textContent = r.data.recovery_codes_remaining;
   document.getElementById('totp-enable-box').hidden = totpEnabled;
   document.getElementById('totp-disable-box').hidden = !totpEnabled;
@@ -98,7 +98,7 @@ async function changePassword(){
     new_password: document.getElementById('new-password').value
   })});
   document.getElementById('password-msg').textContent =
-    r.ok ? 'Heslo změněno.' : ((r.data && r.data.error) || r.text);
+    r.ok ? '{{ ui.t.password_changed }}' : ((r.data && r.data.error) || r.text);
 }
 async function enableTotp(){
   const r = await api('/dashboard/api/security/totp/enable', {method:'POST', body:'{}'});
@@ -132,7 +132,7 @@ async function disableTotp(){
     code: document.getElementById('disable-code').value
   })});
   document.getElementById('disable-msg').textContent =
-    r.ok ? '2FA vypnuto.' : ((r.data && r.data.error) || r.text);
+    r.ok ? '{{ ui.t.two_factor_disabled }}' : ((r.data && r.data.error) || r.text);
   if (r.ok) loadStatus();
 }
 async function regenerateRecovery(){

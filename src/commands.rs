@@ -41,6 +41,35 @@ impl CommandSpec {
             self.category_cs
         }
     }
+    /// Použití s přeloženými zástupnými názvy pro anglickou
+    /// nápovědu a dashboard; samotné příkazy a volby zůstávají.
+    pub fn usage(&self, english: bool) -> std::borrow::Cow<'static, str> {
+        if english {
+            std::borrow::Cow::Owned(
+                self.usage
+                    .replace("<název>", "<name>")
+                    .replace("<důvod>", "<reason>")
+                    .replace("<dotaz>", "<query>")
+                    .replace("jméno", "username")
+                    .replace("<cesta>", "<path>")
+                    .replace("<tabulka>", "<table>")
+                    .replace("příkaz", "command"),
+            )
+        } else {
+            std::borrow::Cow::Borrowed(self.usage)
+        }
+    }
+    pub fn example(&self, english: bool) -> std::borrow::Cow<'static, str> {
+        if english {
+            std::borrow::Cow::Owned(
+                self.example
+                    .replace("podvádění", "cheating")
+                    .replace("Vánoce", "Christmas"),
+            )
+        } else {
+            std::borrow::Cow::Borrowed(self.example)
+        }
+    }
 }
 
 macro_rules! cmd {
@@ -385,9 +414,9 @@ pub fn render_help(path: &[&str], english: bool) -> String {
             "{}\n\n{}:\n  project-eden-server {}\n\n{}:\n  {}\n{}\n{}: 0 = {}, 2 = {}, 1 = {}.\n",
             spec.description(english),
             if english { "Usage" } else { "Použití" },
-            spec.usage,
+            spec.usage(english),
             if english { "Example" } else { "Příklad" },
-            spec.example,
+            spec.example(english),
             if spec.destructive {
                 if english {
                     "Destructive command: requires --yes and creates a backup first.\n"
@@ -658,6 +687,26 @@ pub const SQL_KEYWORDS: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn english_help_has_no_czech_placeholders() {
+        for spec in COMMANDS {
+            let usage = spec.usage(true);
+            let example = spec.example(true);
+            assert!(
+                !usage.chars().any(|c| "áčďéěíňóřšťúůýž".contains(c)),
+                "{}: {usage}",
+                spec.name()
+            );
+            assert!(
+                !example.chars().any(|c| "áčďéěíňóřšťúůýž".contains(c)),
+                "{}: {example}",
+                spec.name()
+            );
+            assert!(!spec.description_en.is_empty(), "{}", spec.name());
+            assert!(!spec.category_en.is_empty(), "{}", spec.name());
+        }
+    }
 
     #[test]
     fn registry_covers_new_and_existing_commands() {

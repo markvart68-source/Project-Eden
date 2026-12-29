@@ -40,43 +40,43 @@ async function loadUsers(p){
     </td></tr>`).join('');
 }
 async function editUser(mayhemId){
-  const field = prompt('Field (UserName, UserEmail, MayhemId, UserId)');
+  const field = prompt('{{ ui.t.user_field_prompt }}');
   if (!field) return;
-  const newValue = prompt('New value for ' + field);
+  const newValue = prompt('{{ ui.t.user_new_value_for }}' + field);
   if (newValue === null) return;
   const r = await api('/dashboard/api/users/update', {method:'POST',
     body: JSON.stringify({mayhemId, field, newValue})});
-  document.getElementById('msg').textContent = r.ok ? 'Updated' : r.text;
+  document.getElementById('msg').textContent = r.ok ? '{{ ui.t.updated }}' : r.text;
   loadUsers(page);
 }
 async function deleteUser(mayhemId){
-  if (!confirm('Delete user ' + mayhemId + ' including save files?')) return;
+  if (!confirm('{{ ui.t.user_delete_confirm }}' + mayhemId + '{{ ui.t.user_delete_confirm_suffix }}')) return;
   const r = await api('/dashboard/api/users/delete', {method:'POST',
     body: JSON.stringify({mayhemId})});
   document.getElementById('msg').textContent = r.text;
   loadUsers(page);
 }
 async function banUser(mayhemId){
-  const reason = prompt('Důvod banu (zobrazí se hráči při přihlášení)');
+  const reason = prompt('{{ ui.t.ban_reason_prompt }}');
   if (!reason) return;
-  if (!confirm('Zabanovat hráče ' + mayhemId + '? Jeho session se ukončí a do hry se nepřihlásí.')) return;
+  if (!confirm('{{ ui.t.ban_confirm }}' + mayhemId + '{{ ui.t.ban_confirm_suffix }}')) return;
   const r = await api('/dashboard/api/users/ban', {method:'POST',
     body: JSON.stringify({mayhemId, banned: true, reason})});
-  document.getElementById('msg').textContent = r.ok ? 'Hráč zabanován' : r.text;
+  document.getElementById('msg').textContent = r.ok ? '{{ ui.t.player_banned }}' : r.text;
   loadUsers(page);
 }
 async function unbanUser(mayhemId){
-  if (!confirm('Odbanovat hráče ' + mayhemId + '?')) return;
+  if (!confirm('{{ ui.t.unban_confirm }}' + mayhemId + '?')) return;
   const r = await api('/dashboard/api/users/ban', {method:'POST',
     body: JSON.stringify({mayhemId, banned: false})});
-  document.getElementById('msg').textContent = r.ok ? 'Ban zrušen' : r.text;
+  document.getElementById('msg').textContent = r.ok ? '{{ ui.t.ban_removed }}' : r.text;
   loadUsers(page);
 }
 async function toggleWhitelist(mayhemId, whitelisted){
   const r = await api('/dashboard/api/users/whitelist', {method:'POST',
     body: JSON.stringify({mayhemId, whitelisted})});
   document.getElementById('msg').textContent = r.ok
-    ? (whitelisted ? 'Přidán na whitelist' : 'Odebrán z whitelistu') : r.text;
+    ? (whitelisted ? '{{ ui.t.whitelist_added }}' : '{{ ui.t.whitelist_removed }}') : r.text;
   loadUsers(page);
 }
 loadUsers(1);

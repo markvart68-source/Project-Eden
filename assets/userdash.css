@@ -20,9 +20,9 @@
   --primary: #115587;
   --primary-hover: #0d7fa3;
   --primary-active: #0098ed;
-  --success: #2ecc71;
-  --danger: #e74c3c;
-  --danger-hover: #c0392b;
+  --success: #1e8449;
+  --danger: #c0392b;
+  --danger-hover: #a93226;
   --warning: #f39c12;
   --border-radius: 8px;
   --transition: all 0.3s ease;
@@ -33,9 +33,11 @@
   --surface-2: #2a2a29;
   --text: #f6f6f6;
   --muted: #b0b0b0;
-  --faint: #888;
+  --faint: #a8a8a8;
   --border: #333;
-  --border-strong: #444;
+  --border-strong: #5a5a58;
+  --link: #7cc4f5;
+  --link-hover: #a8d8f8;
   --input-bg: #2a2a29;
   --table-head: #0f0f0e;
   --row-hover: #252524;
@@ -56,7 +58,9 @@
   --surface-2: #e8ebef;
   --text: #1b1e23;
   --muted: #4b5563;
-  --faint: #6b7280;
+  --faint: #5f6b7a;
+  --link: #0b5f8a;
+  --link-hover: #084a6e;
   --border: #d1d5db;
   --border-strong: #9ca3af;
   --input-bg: #ffffff;
@@ -72,7 +76,9 @@
     --surface-2: #e8ebef;
     --text: #1b1e23;
     --muted: #4b5563;
-    --faint: #6b7280;
+    --faint: #5f6b7a;
+  --link: #0b5f8a;
+  --link-hover: #084a6e;
     --border: #d1d5db;
     --border-strong: #9ca3af;
     --input-bg: #ffffff;
@@ -89,7 +95,7 @@ body {
 }
 
 a {
-  color: var(--primary-hover);
+  color: var(--link);
   text-decoration: none;
 }
 
@@ -290,7 +296,7 @@ a:hover {
 }
 
 .ud-danger h2 {
-  color: var(--danger);
+  color: #ff8a7a;
   border-bottom-color: var(--danger);
 }
 
@@ -602,4 +608,35 @@ input:focus {
   .ud-auth {
     margin-top: 1rem;
   }
+}
+
+:root[data-theme="light"] .ud-danger h2 {
+  color: var(--danger);
+}
+@media (prefers-color-scheme: light) {
+  :root[data-theme="auto"] .ud-danger h2 {
+    color: var(--danger);
+  }
+}
+.dash-pre {
+  background-color: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--border-radius);
+  padding: 0.75rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 60vh;
+  overflow: auto;
+}
+button:disabled,
+input:disabled,
+select:disabled,
+textarea:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+:focus-visible {
+  outline: 3px solid var(--link);
+  outline-offset: 2px;
 }

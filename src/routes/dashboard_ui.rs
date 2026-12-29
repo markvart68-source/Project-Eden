@@ -460,6 +460,86 @@ pub struct Texts {
     pub ud_avatar_delete_confirm: &'static str,
     pub ud_currencies: &'static str,
     pub ud_currencies_intro: &'static str,
+    pub msg_error: &'static str,
+    pub msg_done_affected: &'static str,
+    pub msg_of: &'static str,
+    pub msg_failed_players: &'static str,
+    pub bulk_invalid_donuts: &'static str,
+    pub bulk_need_mayhem: &'static str,
+    pub bulk_all_players: &'static str,
+    pub bulk_selected_players: &'static str,
+    pub bulk_donuts_word: &'static str,
+    pub bulk_reset_timers_confirm: &'static str,
+    pub event_state_upcoming: &'static str,
+    pub event_state_active: &'static str,
+    pub event_state_ended: &'static str,
+    pub event_state_disabled: &'static str,
+    pub event_override_prefix: &'static str,
+    pub event_override_middle: &'static str,
+    pub event_override_suffix: &'static str,
+    pub event_lobby_set: &'static str,
+    pub event_manual_after: &'static str,
+    pub event_none: &'static str,
+    pub event_enable: &'static str,
+    pub event_disable: &'static str,
+    pub event_fill_window: &'static str,
+    pub event_scheduled: &'static str,
+    pub event_delete_confirm: &'static str,
+    pub update_restarting: &'static str,
+    pub working: &'static str,
+    pub update_available: &'static str,
+    pub server_current: &'static str,
+    pub update_confirm: &'static str,
+    pub login_failed: &'static str,
+    pub verify_failed: &'static str,
+    pub invite_accept_failed: &'static str,
+    pub setup_failed: &'static str,
+    pub enabled: &'static str,
+    pub disabled: &'static str,
+    pub password_changed: &'static str,
+    pub two_factor_disabled: &'static str,
+    pub user_field_prompt: &'static str,
+    pub user_new_value_for: &'static str,
+    pub updated: &'static str,
+    pub user_delete_confirm: &'static str,
+    pub user_delete_confirm_suffix: &'static str,
+    pub ban_reason_prompt: &'static str,
+    pub ban_confirm: &'static str,
+    pub ban_confirm_suffix: &'static str,
+    pub player_banned: &'static str,
+    pub unban_confirm: &'static str,
+    pub ban_removed: &'static str,
+    pub whitelist_added: &'static str,
+    pub whitelist_removed: &'static str,
+    pub players_error_loading: &'static str,
+    pub players_active: &'static str,
+    pub players_none_online: &'static str,
+    pub config_restart_confirm: &'static str,
+    pub db_backup_label: &'static str,
+    pub db_affected_label: &'static str,
+    pub db_truncated: &'static str,
+    pub timers_reset_done: &'static str,
+    pub timers_reset_failed: &'static str,
+    pub apk_choose_file: &'static str,
+    pub chart_no_data: &'static str,
+    pub town_summary_status: &'static str,
+    pub town_summary_size: &'static str,
+    pub town_summary_level: &'static str,
+    pub town_summary_experience: &'static str,
+    pub town_summary_buildings: &'static str,
+    pub town_summary_characters: &'static str,
+    pub town_summary_jobs: &'static str,
+    pub town_summary_quests: &'static str,
+    pub town_summary_inventory: &'static str,
+    pub town_summary_notifications: &'static str,
+    pub town_summary_memorabilia: &'static str,
+    pub town_summary_premium_unlocks: &'static str,
+    pub town_summary_character_unlocks: &'static str,
+    pub town_summary_consumables: &'static str,
+    pub town_summary_friend_list: &'static str,
+    pub town_summary_game_objects: &'static str,
+    pub town_summary_special_events: &'static str,
+    pub town_summary_map: &'static str,
 }
 
 pub static CS: Texts = Texts {
@@ -793,6 +873,86 @@ pub static CS: Texts = Texts {
     ud_avatar_delete_confirm: "Opravdu smazat vlastní avatar?",
     ud_currencies: "Měny",
     ud_currencies_intro: "Uprav si vlastní donuty, peníze a speciální měny. Donuty jsou uložené zvlášť, peníze a speciální měny přímo v městě – před jejich úpravou se město zálohuje. Když jsi právě ve hře, klient může peníze a speciální měny při dalším uložení města přepsat, proto úpravy dělej mimo hru.",
+    msg_error: "Chyba: ",
+    msg_done_affected: "Hotovo: dotčeno ",
+    msg_of: " z ",
+    msg_failed_players: " hráčů, selhalo ",
+    bulk_invalid_donuts: "Zadej platný počet donutů.",
+    bulk_need_mayhem: "Zadej aspoň jedno MayhemId.",
+    bulk_all_players: "VŠEM hráčům",
+    bulk_selected_players: " vybraným hráčům",
+    bulk_donuts_word: " donutů ",
+    bulk_reset_timers_confirm: "Resetovat timery ",
+    event_state_upcoming: "naplánováno",
+    event_state_active: "aktivní",
+    event_state_ended: "skončilo",
+    event_state_disabled: "vypnuto",
+    event_override_prefix: "Právě běží naplánovaný event (plán #",
+    event_override_middle: "); ruční čas ",
+    event_override_suffix: " se obnoví po jeho skončení.",
+    event_lobby_set: "Lobby time nastaven na ",
+    event_manual_after: " – ruční čas platí až po skončení naplánovaného eventu.",
+    event_none: "Žádné naplánované eventy.",
+    event_enable: "Zapnout",
+    event_disable: "Vypnout",
+    event_fill_window: "Vyplň začátek i konec plánu.",
+    event_scheduled: "Event naplánován.",
+    event_delete_confirm: "Smazat tento plán eventu?",
+    update_restarting: "Aktualizace nainstalována, server se restartuje…",
+    working: "Pracuji…",
+    update_available: "Nová verze je k dispozici.",
+    server_current: "Server je aktuální.",
+    update_confirm: "Stáhnout a nainstalovat novou verzi? Server se zálohuje a restartuje.",
+    login_failed: "Přihlášení selhalo.",
+    verify_failed: "Ověření selhalo.",
+    invite_accept_failed: "Přijetí pozvánky selhalo.",
+    setup_failed: "Vytvoření účtu selhalo.",
+    enabled: "zapnuté",
+    disabled: "vypnuté",
+    password_changed: "Heslo změněno.",
+    two_factor_disabled: "2FA vypnuto.",
+    user_field_prompt: "Pole (UserName, UserEmail, MayhemId, UserId)",
+    user_new_value_for: "Nová hodnota pro ",
+    updated: "Aktualizováno",
+    user_delete_confirm: "Smazat hráče ",
+    user_delete_confirm_suffix: " včetně uložených souborů?",
+    ban_reason_prompt: "Důvod banu (zobrazí se hráči při přihlášení)",
+    ban_confirm: "Zabanovat hráče ",
+    ban_confirm_suffix: "? Jeho session se ukončí a do hry se nepřihlásí.",
+    player_banned: "Hráč zabanován",
+    unban_confirm: "Odbanovat hráče ",
+    ban_removed: "Ban zrušen",
+    whitelist_added: "Přidán na whitelist",
+    whitelist_removed: "Odebrán z whitelistu",
+    players_error_loading: "Chyba při načítání dat",
+    players_active: "Aktivní: ",
+    players_none_online: "Žádní hráči nejsou právě online",
+    config_restart_confirm: "Restartovat server nyní?",
+    db_backup_label: "záloha: ",
+    db_affected_label: "dotčeno: ",
+    db_truncated: "… (zkráceno)",
+    timers_reset_done: "Timery resetovány",
+    timers_reset_failed: "Reset timerů selhal (",
+    apk_choose_file: "Vyber APK soubor.",
+    chart_no_data: "Žádná data v tomto období",
+    town_summary_status: "stav",
+    town_summary_size: "velikost B / gzip B",
+    town_summary_level: "úroveň",
+    town_summary_experience: "zkušenosti",
+    town_summary_buildings: "budovy (typy)",
+    town_summary_characters: "postavy",
+    town_summary_jobs: "joby",
+    town_summary_quests: "questy",
+    town_summary_inventory: "inventář",
+    town_summary_notifications: "oznámení",
+    town_summary_memorabilia: "memorabilia",
+    town_summary_premium_unlocks: "prémiová odemčení",
+    town_summary_character_unlocks: "odemčené postavy",
+    town_summary_consumables: "spotřební předměty",
+    town_summary_friend_list: "seznam přátel",
+    town_summary_game_objects: "herní objekty",
+    town_summary_special_events: "speciální eventy",
+    town_summary_map: "mapa",
 };
 
 pub static EN: Texts = Texts {
@@ -1126,4 +1286,180 @@ pub static EN: Texts = Texts {
     ud_avatar_delete_confirm: "Really delete your custom avatar?",
     ud_currencies: "Currencies",
     ud_currencies_intro: "Change your own donuts, money and special currencies. Donuts are stored separately, money and special currencies directly in your town – the town is backed up before they are changed. If you are in the game right now, the client may overwrite money and special currencies on the next town save, so make changes while out of the game.",
+    msg_error: "Error: ",
+    msg_done_affected: "Done: affected ",
+    msg_of: " of ",
+    msg_failed_players: " players, failed ",
+    bulk_invalid_donuts: "Enter a valid number of donuts.",
+    bulk_need_mayhem: "Enter at least one MayhemId.",
+    bulk_all_players: "ALL players",
+    bulk_selected_players: " selected players",
+    bulk_donuts_word: " donuts ",
+    bulk_reset_timers_confirm: "Reset timers for ",
+    event_state_upcoming: "scheduled",
+    event_state_active: "active",
+    event_state_ended: "ended",
+    event_state_disabled: "disabled",
+    event_override_prefix: "A scheduled event is running (schedule #",
+    event_override_middle: " ); manual time ",
+    event_override_suffix: " will be restored when it ends.",
+    event_lobby_set: "Lobby time set to ",
+    event_manual_after: " – the manual time applies after the scheduled event ends.",
+    event_none: "No scheduled events.",
+    event_enable: "Enable",
+    event_disable: "Disable",
+    event_fill_window: "Fill in the schedule start and end.",
+    event_scheduled: "Event scheduled.",
+    event_delete_confirm: "Delete this event schedule?",
+    update_restarting: "Update installed, the server is restarting…",
+    working: "Working…",
+    update_available: "A new version is available.",
+    server_current: "The server is up to date.",
+    update_confirm: "Download and install the new version? The server will back up and restart.",
+    login_failed: "Login failed.",
+    verify_failed: "Verification failed.",
+    invite_accept_failed: "Accepting the invitation failed.",
+    setup_failed: "Creating the account failed.",
+    enabled: "enabled",
+    disabled: "disabled",
+    password_changed: "Password changed.",
+    two_factor_disabled: "2FA disabled.",
+    user_field_prompt: "Field (UserName, UserEmail, MayhemId, UserId)",
+    user_new_value_for: "New value for ",
+    updated: "Updated",
+    user_delete_confirm: "Delete user ",
+    user_delete_confirm_suffix: " including save files?",
+    ban_reason_prompt: "Ban reason (shown to the player at login)",
+    ban_confirm: "Ban player ",
+    ban_confirm_suffix: "? Their session will end and they will not be able to log in to the game.",
+    player_banned: "Player banned",
+    unban_confirm: "Unban player ",
+    ban_removed: "Ban removed",
+    whitelist_added: "Added to whitelist",
+    whitelist_removed: "Removed from whitelist",
+    players_error_loading: "Error loading data",
+    players_active: "Active: ",
+    players_none_online: "No players currently online",
+    config_restart_confirm: "Restart the server now?",
+    db_backup_label: "backup: ",
+    db_affected_label: "affected: ",
+    db_truncated: "… (truncated)",
+    timers_reset_done: "Timers reset",
+    timers_reset_failed: "Timer reset failed (",
+    apk_choose_file: "Choose an APK file.",
+    chart_no_data: "No data in this period",
+    town_summary_status: "status",
+    town_summary_size: "size B / gzip B",
+    town_summary_level: "level",
+    town_summary_experience: "experience",
+    town_summary_buildings: "buildings (types)",
+    town_summary_characters: "characters",
+    town_summary_jobs: "jobs",
+    town_summary_quests: "quests",
+    town_summary_inventory: "inventory",
+    town_summary_notifications: "notifications",
+    town_summary_memorabilia: "memorabilia",
+    town_summary_premium_unlocks: "premium unlocks",
+    town_summary_character_unlocks: "character unlocks",
+    town_summary_consumables: "consumables",
+    town_summary_friend_list: "friend list",
+    town_summary_game_objects: "game objects",
+    town_summary_special_events: "special events",
+    town_summary_map: "map",
 };
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+
+    fn collect_templates(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("templates directory") {
+            let path = entry.expect("template entry").path();
+            if path.is_dir() {
+                collect_templates(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "html") {
+                out.push(path);
+            }
+        }
+    }
+
+    fn dictionary_fields(source: &str, marker: &str) -> BTreeSet<String> {
+        let start = source.find(marker).expect("dictionary marker");
+        let body = &source[start..];
+        let end = body.find("\n};").expect("dictionary end");
+        body[..end]
+            .lines()
+            .filter_map(|line| {
+                let line = line.trim();
+                let (name, value) = line.split_once(':')?;
+                if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    && value.trim().starts_with('"')
+                {
+                    assert!(
+                        !value
+                            .trim()
+                            .trim_matches(|c| c == '"' || c == ',')
+                            .is_empty(),
+                        "empty translation for {name}"
+                    );
+                    Some(name.to_owned())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn cs_and_en_dictionaries_have_same_nonempty_keys() {
+        let source = include_str!("dashboard_ui.rs");
+        let cs = dictionary_fields(source, "pub static CS: Texts = Texts {");
+        let en = dictionary_fields(source, "pub static EN: Texts = Texts {");
+        assert_eq!(cs, en);
+        assert!(cs.len() > 300, "unexpectedly few UI texts: {}", cs.len());
+    }
+
+    #[test]
+    fn templates_only_reference_existing_ui_texts() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let source = include_str!("dashboard_ui.rs");
+        let fields = dictionary_fields(source, "pub static CS: Texts = Texts {");
+        let mut templates = Vec::new();
+        collect_templates(&root.join("templates"), &mut templates);
+        assert!(!templates.is_empty());
+        for path in templates {
+            let text = std::fs::read_to_string(&path).expect("read template");
+            for (index, _) in text.match_indices("ui.t.") {
+                let rest = &text[index + "ui.t.".len()..];
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                assert!(
+                    fields.contains(&name),
+                    "{} references missing ui.t.{name}",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dashboard_css_keeps_dark_theme_readable() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for name in ["dashboard.css", "userdash.css"] {
+            let css = std::fs::read_to_string(root.join("assets").join(name))
+                .expect("read dashboard css");
+            assert!(css.contains("--link: #7cc4f5"), "{name}");
+            assert!(css.contains("--link: #0b5f8a"), "{name}");
+            assert!(css.contains("color-scheme: dark"), "{name}");
+            assert!(css.contains("color-scheme: light"), "{name}");
+            assert!(!css.contains("--card-bg"), "{name}");
+        }
+        let database = std::fs::read_to_string(root.join("templates/dashboard/database.html"))
+            .expect("read database template");
+        assert!(database.contains("background:var(--surface)"), "{database}");
+        assert!(!database.contains("var(--card-bg"), "{database}");
+    }
+}

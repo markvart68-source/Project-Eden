@@ -81,11 +81,11 @@ async function loadUpdate(){
   const applyBtn = document.getElementById('apply-btn');
   if (applyBtn) applyBtn.disabled = !avail || r.data.busy || r.data.in_docker;
   let note = '';
-  if (r.data.restarting) note = 'Aktualizace nainstalována, server se restartuje…';
-  else if (r.data.busy) note = 'Pracuji…';
+  if (r.data.restarting) note = '{{ ui.t.update_restarting }}';
+  else if (r.data.busy) note = '{{ ui.t.working }}';
   else if (r.data.last_error) note = r.data.last_error;
-  else if (avail) note = 'Nová verze je k dispozici.';
-  else if (r.data.last_check_unix) note = 'Server je aktuální.';
+  else if (avail) note = '{{ ui.t.update_available }}';
+  else if (r.data.last_check_unix) note = '{{ ui.t.server_current }}';
   document.getElementById('update-msg').textContent = note;
 }
 async function checkTsto(){
@@ -97,7 +97,7 @@ async function checkUpdates(){
   setTimeout(loadUpdate, 1500);
 }
 async function applyUpdate(){
-  if (!confirm('Stáhnout a nainstalovat novou verzi? Server se zálohuje a restartuje.')) return;
+  if (!confirm('{{ ui.t.update_confirm }}')) return;
   await api('/dashboard/api/update/apply', {method:'POST', body:'{}'});
   setTimeout(loadUpdate, 1500);
 }

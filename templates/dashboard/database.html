@@ -42,9 +42,10 @@
 <div id="sql-completions" class="db-sql-completions" hidden></div>
 </div>
 <style>
-.db-sql-completions{position:absolute;left:0;right:0;top:100%;z-index:20;background:var(--card-bg,#fff);color:inherit;border:1px solid #888;max-height:240px;overflow:auto}
+.db-sql-completions{position:absolute;left:0;right:0;top:100%;z-index:20;background:var(--surface);color:var(--text);border:1px solid var(--border-strong);box-shadow:0 8px 24px rgba(0,0,0,.35);max-height:240px;overflow:auto}
 .db-sql-completions div{padding:.35rem .6rem;cursor:pointer;font-family:monospace}
-.db-sql-completions div.active{background:#2563eb;color:#fff}
+.db-sql-completions div:hover{background:var(--row-hover)}
+.db-sql-completions div.active{background:var(--primary);color:#fff}
 </style>
 <div class="dash-row">
   <label><input type="checkbox" id="confirm-destructive"> {{ ui.t.db_confirm_destructive }}</label>
@@ -132,8 +133,8 @@ async function runSql(){
   }
   const d = r.data.data;
   msg.textContent = d.kind + ', ' + d.elapsed_ms + ' ms' +
-    (d.backup ? ', backup: ' + d.backup : '') +
-    (d.columns.length ? '' : ', affected: ' + d.affected);
+    (d.backup ? ', {{ ui.t.db_backup_label }}' + d.backup : '') +
+    (d.columns.length ? '' : ', {{ ui.t.db_affected_label }}' + d.affected);
   if (d.columns.length) {
     document.getElementById('sql-head').innerHTML =
       '<tr>' + d.columns.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>';
@@ -141,7 +142,7 @@ async function runSql(){
       '<tr>' + row.map(v => '<td>' + esc(v === null ? 'NULL' : v) + '</td>').join('') + '</tr>'
     ).join('');
     if (d.truncated) {
-      document.getElementById('sql-result').textContent = '… (truncated)';
+      document.getElementById('sql-result').textContent = '{{ ui.t.db_truncated }}';
     }
   }
   loadOverview();
@@ -161,7 +162,7 @@ async function runAction(action){
     return;
   }
   msg.textContent = r.data.data.message +
-    (r.data.data.backup ? ' (backup: ' + r.data.data.backup + ')' : '');
+    (r.data.data.backup ? ' ({{ ui.t.db_backup_label }}' + r.data.data.backup + ')' : '');
   loadOverview();
 }
 // Autocomplete SQL konzole: klíčová slova, tabulky a sloupce

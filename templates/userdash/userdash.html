@@ -386,6 +386,9 @@ function currencyAddType(){
 
 let gdOffset = 0;
 const gdLimit = 50;
+function categoryLabel(category){
+  return {buildings:'{{ ui.t.gamedata_buildings }}',characters:'{{ ui.t.gamedata_characters }}',jobs:'{{ ui.t.gamedata_jobs }}',quests:'{{ ui.t.gamedata_quests }}',currencies:'{{ ui.t.gamedata_currencies }}'}[category] || category;
+}
 async function gdSearch(offset){
   gdOffset = offset;
   const category = document.getElementById('gd-category').value;
@@ -398,10 +401,10 @@ async function gdSearch(offset){
     (r.data.total ? (offset + 1) + '–' + Math.min(offset + gdLimit, r.data.total) : '0') +
     ' / ' + r.data.total;
   tbody.innerHTML = r.data.results.map(e =>
-    '<tr><td>' + esc(e.id) + '</td><td>' + esc(e.category) + '</td>' +
+    '<tr><td>' + esc(e.id) + '</td><td>' + esc(categoryLabel(e.category)) + '</td>' +
     '<td>' + esc(e.name) + (e.deprecated ? ' [deprecated]' : '') +
     '<br><small>' + esc(e.internal_name) + '</small></td>' +
-    '<td><button class="btn btn-secondary btn-small" onclick="gdDetail(\'' + esc(e.category) + '\',' + esc(e.id) + ')">{{ ui.t.show }}</button></td></tr>'
+    '<td><button class="btn btn-secondary btn-small" onclick="gdDetail(\'' + esc(categoryLabel(e.category)) + '\',' + esc(e.id) + ')">{{ ui.t.show }}</button></td></tr>'
   ).join('') || '<tr><td colspan="4">–</td></tr>';
 }
 async function gdDetail(category, id){

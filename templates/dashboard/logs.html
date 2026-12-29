@@ -30,7 +30,7 @@ function toggleStream(on){
   source.onmessage = (e) => {
     const view = document.getElementById('log-view');
     const chunk = JSON.parse(e.data);
-    show(view.textContent === 'Loading…' ? chunk : view.textContent + '\n' + chunk);
+    show(view.textContent === '{{ ui.t.loading }}' ? chunk : view.textContent + '\n' + chunk);
   };
 }
 async function clearLogs(){
