@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.0-alpha.25 — 2026-12-30
+
 ### Added
 
 - Client-analysis batch 5 (performance, only where

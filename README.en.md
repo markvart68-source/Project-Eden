@@ -11,35 +11,35 @@ Technical and developer documentation lives in [`docs/`](docs/README.md).
 The GitHub Wiki is a landing page for operators, players and developers
 and links into `docs/`, the versioned source of truth.
 
-## Alpha release v0.1.0-alpha.24
+## Alpha release v0.1.0-alpha.25
 
 The current alpha (30 Dec 2026) is compiled and packaged for Windows and
 Ubuntu, with no need to install Rust:
 
-- `Project-Eden-v0.1.0-alpha.24-windows-x64.zip` – unzip and double-click
+- `Project-Eden-v0.1.0-alpha.25-windows-x64.zip` – unzip and double-click
   `Project-Eden.exe`; the dashboard opens in your browser.
-- `Project-Eden-v0.1.0-alpha.24-ubuntu-x64.tar.gz` – unzip and run
+- `Project-Eden-v0.1.0-alpha.25-ubuntu-x64.tar.gz` – unzip and run
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – package checksums.
 - `sbom-server.cdx.json` and `sbom-launcher.cdx.json` – SBOM files;
   packages and SBOMs carry GitHub build-provenance attestation.
 
 Packages are in Releases:
-[v0.1.0-alpha.24](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.24).
+[v0.1.0-alpha.25](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.25).
 Changes and known limitations are in [CHANGELOG.md](CHANGELOG.md).
 
-New in alpha.24: mods and a built-in title screen.
-Optional mods (`mods_enabled`, off by default) override
-selected DLC components from a `mods/` folder without
-changing the original DLC, with priorities, conflicts and
-live toggling in the admin dashboard. Just enabling mods
-installs and enables the built-in PROJECT EDEN TSO SERVER
-title screen mod (disabling it separately in the dashboard
-is remembered); login and account creation keep working.
-`progreg/code` no longer returns 400 to the real client
-registering with an anonymous token. The standalone
-patcher CLI binary is not in the packages; build it with
-cargo (see `docs/apk-patcher.md`).
+New in alpha.25: five batches from analysing the real
+client. The missing endpoint and path aliases, unknown-route
+and telemetry aggregation, dynamic SystemMenus lookup for
+the title screen mod, a DLC package validator and menu
+linter, mod manifest v2, robust friends and events, PNG
+avatars, player token rotation and performance switches
+(SQLite read pool, raw GET protoland), off by default. The
+title screen mod's DLC index override is fixed too: sizes
+in KB with the original CRC and signature, so the client
+actually downloads the package. The standalone patcher CLI
+binary is not in the packages; build it with cargo (see
+`docs/apk-patcher.md`).
 
 > The real 4.69.5 client was verified live: about 12 minutes
 > of gameplay, town repeatedly loaded and saved. The title
