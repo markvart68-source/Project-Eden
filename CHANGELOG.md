@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.0-alpha.23 — 2026-12-30
+
 ### Added
 
 - Registration in the game and the user dashboard now share

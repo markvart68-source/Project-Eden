@@ -11,35 +11,38 @@ Technical and developer documentation lives in [`docs/`](docs/README.md).
 The GitHub Wiki is a landing page for operators, players and developers
 and links into `docs/`, the versioned source of truth.
 
-## Alpha release v0.1.0-alpha.22
+## Alpha release v0.1.0-alpha.23
 
 The current alpha (30 Dec 2026) is compiled and packaged for Windows and
 Ubuntu, with no need to install Rust:
 
-- `Project-Eden-v0.1.0-alpha.22-windows-x64.zip` – unzip and double-click
+- `Project-Eden-v0.1.0-alpha.23-windows-x64.zip` – unzip and double-click
   `Project-Eden.exe`; the dashboard opens in your browser.
-- `Project-Eden-v0.1.0-alpha.22-ubuntu-x64.tar.gz` – unzip and run
+- `Project-Eden-v0.1.0-alpha.23-ubuntu-x64.tar.gz` – unzip and run
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – package checksums.
 - `sbom-server.cdx.json` and `sbom-launcher.cdx.json` – SBOM files;
   packages and SBOMs carry GitHub build-provenance attestation.
 
 Packages are in Releases:
-[v0.1.0-alpha.22](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.22).
+[v0.1.0-alpha.23](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.23).
 Changes and known limitations are in [CHANGELOG.md](CHANGELOG.md).
 
-New in alpha.22: a DLC index fix after the live alpha.21
-test — a missing versioned index returns 404 again like
-alpha.19 instead of the main index under the versioned
-name, because the client then never requested the linked
-index or packages and stalled before loading the town.
-Indexes carry Cache-Control no-cache; packages keep their
-day-long cache and 304/Range behavior. The standalone
-patcher CLI binary is not in the packages; build it with
-cargo (see `docs/apk-patcher.md`).
+New in alpha.23: registration in the game and the user
+dashboard sharing one verification-code path. In-game
+registration deduplicates by e-mail and converts the
+anonymous account, keeping its town, instead of creating
+a second account; user-dashboard signup gained a code
+step and initializes the town. Codes are sent via the
+TSTO API or SMTP, stored only as a hash with expiry and
+a wrong-attempt limit, and are single-use. For testing
+and service outages, a fallback code can be set in the
+config (empty/off by default). The standalone patcher CLI
+binary is not in the packages; build it with cargo (see
+`docs/apk-patcher.md`).
 
 > The real 4.69.5 client was verified live: about 12 minutes
-> of gameplay, town repeatedly loaded and saved. Sending
+> of gameplay, town repeatedly loaded and saved. Delivering
 > verification codes via SMTP/TSTO has not been verified live yet.
 
 ## Screenshots
