@@ -105,3 +105,29 @@ a `client_disconnect_max_age_days` (7). Vypnutí:
 `client_disconnect_tracking_enabled = false`. Smazání
 záznamů z dashboardu smí jen plný admin a zapisuje se do
 audit logu (`client_disconnects_clear`).
+
+## Diagnostika: neznámé cesty, telemetrie a varování
+
+Admin dashboard na stránce **General** ukazuje od startu
+serveru:
+
+- **Varování z konfigurace** – ověřovací kód se nekontroluje
+  bez SMTP/TSTO/fallback kódu, TSTO API bez názvu týmu
+  (`tsto_api_team`), dashboard přes HTTP při vypnutém
+  `https_enabled` a zapnutý fallback ověřovací kód. Stejná
+  varování se při startu píšou do logu.
+- **Neznámé cesty** – agregace požadavků na cesty, které
+  server nezná: metoda, normalizovaná cesta (ID, e-maily
+  a tokeny v segmentech nahrazené `{id}`, query se nečte)
+  a počet. V `/metrics` jako `unknown_routes_total`.
+- **Telemetrie** – jen počty podle endpointu a hrubého
+  typu (clienttelemetry, trackinglog podle severity,
+  trackingmetrics counter/histogram, logEvent, pinEvents,
+  devices), bez obsahu těla. V `/metrics` jako
+  `telemetry_requests_total`. Na `pinEvents` a
+  `/games/{id}/devices` platí stejný rate limit jako na
+  herní API.
+
+Agregace je jen v paměti a počet různých klíčů je omezený,
+takže skenování internetu nenafoukne paměť ani kardinalitu
+metrik; po restartu začíná znovu.

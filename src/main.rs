@@ -69,10 +69,11 @@ async fn run_server() -> anyhow::Result<()> {
     }
 
     project_eden::logging::init(config.verbose);
-    if !config.verification_fallback_code.trim().is_empty() {
-        tracing::warn!(
-            "fallback ověřovací kód z konfigurace je nastavený (verification_fallback_code): použije se při chybějícím SMTP/TSTO nebo selhání odeslání; je to sdílené tajemství všech hráčů"
-        );
+    // Varování z konfigurace (nekontrolovaný ověřovací kód,
+    // TSTO bez týmu, dashboard přes HTTP, fallback kód) –
+    // stejný seznam ukazuje admin dashboard na General.
+    for warning in project_eden::diagnostics::config_warnings(&config) {
+        tracing::warn!(code = warning.code, "{}", warning.cs);
     }
     // Windows Firewall: při interaktivním spuštění zajisti
     // příchozí pravidlo pro port serveru (případně jeden UAC

@@ -2,6 +2,14 @@
 {% block title %}{{ ui.t.nav_general }}{% endblock %}
 {% block content %}
 <h1>{{ ui.t.nav_general }}</h1>
+{% if !config_warnings.is_empty() %}
+<h2>{{ ui.t.config_warnings_title }}</h2>
+<ul>
+{% for warning in config_warnings %}
+  <li>⚠ {{ warning }}</li>
+{% endfor %}
+</ul>
+{% endif %}
 {% if checklist_all_done %}
 <p class="dash-msg">{{ ui.t.checklist_done }}</p>
 {% else %}
@@ -33,6 +41,12 @@
 {% else %}
 <p class="dash-msg" id="msg"></p>
 {% endif %}
+<h2>{{ ui.t.unknown_routes_title }}</h2>
+<p class="dash-msg">{{ ui.t.unknown_routes_intro }}</p>
+<ul id="unknown-routes"><li>{{ ui.t.loading }}</li></ul>
+<h2>{{ ui.t.telemetry_title }}</h2>
+<p class="dash-msg">{{ ui.t.telemetry_intro }}</p>
+<ul id="telemetry-counts"><li>{{ ui.t.loading }}</li></ul>
 <h2>{{ ui.t.updates }}</h2>
 <div class="stats-grid">
   <div class="stat-card"><div class="stat-content">
@@ -65,6 +79,32 @@ async function loadStats(){
   document.getElementById('status-div').textContent = r.data.status;
   document.getElementById('uptime-div').textContent = Math.floor(r.data.uptime);
   document.getElementById('connected-div').textContent = r.data.connectedUsers;
+  const unknown = document.getElementById('unknown-routes');
+  unknown.textContent = '';
+  const unknownRows = r.data.unknownRoutes || [];
+  if (!unknownRows.length) {
+    const li = document.createElement('li');
+    li.textContent = '{{ ui.t.unknown_routes_empty }}';
+    unknown.appendChild(li);
+  }
+  for (const row of unknownRows) {
+    const li = document.createElement('li');
+    li.textContent = row.method + ' ' + row.path + ' × ' + row.count;
+    unknown.appendChild(li);
+  }
+  const telemetry = document.getElementById('telemetry-counts');
+  telemetry.textContent = '';
+  const telemetryRows = r.data.telemetry || [];
+  if (!telemetryRows.length) {
+    const li = document.createElement('li');
+    li.textContent = '{{ ui.t.telemetry_empty }}';
+    telemetry.appendChild(li);
+  }
+  for (const row of telemetryRows) {
+    const li = document.createElement('li');
+    li.textContent = row.endpoint + ' / ' + row.kind + ' × ' + row.count;
+    telemetry.appendChild(li);
+  }
 }
 async function setRunning(start){
   const r = await api('/dashboard/api/general/' + (start ? 'start' : 'stop'), {method:'POST', body:'{}'});

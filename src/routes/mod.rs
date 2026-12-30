@@ -39,7 +39,7 @@ use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{Next, from_fn};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 
 use crate::app::AppState;
 
@@ -50,6 +50,7 @@ const PROTOBUF_BODY_LIMIT: usize = 52_428_800;
 pub fn games_router() -> Router<AppState> {
     Router::new()
         .route("/lobby/time", get(lobby_time))
+        .route("/lobby/time/", get(lobby_time))
         .route(
             "/bg_gameserver_plugin/protoClientConfig/",
             get(gameplay::client_config),
@@ -80,6 +81,11 @@ pub fn friends_router() -> Router<AppState> {
 /// Všechny routy Fáze 2 a 3 (+ DLC podle konfigurace).
 pub fn router(config: &crate::config::Config) -> Router<AppState> {
     Router::new()
+        // Stub propojení účtu jako originál: klient volá
+        // POST /mh/link/{mayhemId}/users, odpověď je XML
+        // <URI>OK</URI> a žádný stav se nemění.
+        .route("/mh/link/{mayhem_id}/users", post(link_users_stub))
+        .route("/mh/link/{mayhem_id}/users/", post(link_users_stub))
         .nest("/mh/games", games_router())
         .nest("/mh/gameplayconfig", gameplay::router())
         .nest("/mh/users", users::router())
@@ -115,6 +121,13 @@ pub fn router(config: &crate::config::Config) -> Router<AppState> {
         // Avatary hráčů (GET /avatar/<mayhemId> + catch-all
         // pro herního klienta, viz routes::avatar)
         .merge(avatar::router())
+}
+
+/// POST /mh/link/{mayhemId}/users – stub jako originál:
+/// XML `<URI>OK</URI>`, bez autentizace a bez změny stavu
+/// (propojení účtů server neeviduje).
+async fn link_users_stub() -> Response {
+    common::xml_response(common::OK_RESOURCES_XML)
 }
 
 /// GET /mh/games/lobby/time – herní čas (event) jako XML.

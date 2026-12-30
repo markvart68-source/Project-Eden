@@ -468,7 +468,14 @@ async fn register(
                 let suffix: u16 = rand::rng().random();
                 format!("{local}_{suffix:04x}")
             });
-            let player_dir = state.config.data_directory.join(&mayhem_id);
+            let Some(player_dir) =
+                crate::mayhem_id::player_dir(&state.config.data_directory, &mayhem_id)
+            else {
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Invalid generated mayhemId",
+                );
+            };
             let land_path = player_dir.join(format!("{mayhem_id}.land"));
             let currency_path = player_dir.join(format!("{mayhem_id}.currency"));
             let user = UserRecord {
@@ -626,11 +633,11 @@ async fn town_upload(
         let path = match user.land_save_path.as_deref().filter(|p| !p.is_empty()) {
             Some(path) => std::path::PathBuf::from(path),
             None => {
-                let path = state
-                    .config
-                    .data_directory
-                    .join(&mayhem_id)
-                    .join(format!("{mayhem_id}.land"));
+                let Some(path) =
+                    crate::mayhem_id::player_file(&state.config.data_directory, &mayhem_id, "land")
+                else {
+                    return json_error(StatusCode::BAD_REQUEST, "Invalid mayhemId");
+                };
                 let _ = state
                     .db
                     .update_land_save_path(&mayhem_id, &path.to_string_lossy());

@@ -84,7 +84,12 @@ pub fn valid_email(email: &str) -> bool {
 }
 
 pub fn delivery(state: &AppState) -> Delivery {
-    let config = &state.config;
+    delivery_for_config(&state.config)
+}
+
+/// Doručovací cesta jen z konfigurace (varování dashboardu
+/// a logu při startu, viz `diagnostics::config_warnings`).
+pub fn delivery_for_config(config: &crate::config::Config) -> Delivery {
     if config.use_tsto_api
         && !config.tsto_api_key.trim().is_empty()
         && !config.tsto_api_team.trim().is_empty()
@@ -100,7 +105,7 @@ pub fn delivery(state: &AppState) -> Delivery {
     {
         return Delivery::Smtp;
     }
-    if fallback_code(state).is_some() {
+    if fallback_code_for_config(config).is_some() {
         return Delivery::Fallback;
     }
     Delivery::Unconfigured
@@ -108,7 +113,12 @@ pub fn delivery(state: &AppState) -> Delivery {
 
 /// Platný fallback kód z konfigurace, pokud je nastavený.
 pub fn fallback_code(state: &AppState) -> Option<String> {
-    let code = state.config.verification_fallback_code.trim();
+    fallback_code_for_config(&state.config)
+}
+
+/// Platný fallback kód jen z konfigurace.
+pub fn fallback_code_for_config(config: &crate::config::Config) -> Option<String> {
+    let code = config.verification_fallback_code.trim();
     (code.len() >= 4 && code.len() <= 12 && code.chars().all(|c| c.is_ascii_digit()))
         .then(|| code.to_owned())
 }

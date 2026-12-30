@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use serde_json::{Value, json};
 
-use super::common::{blocking, iso8601_utc, now_secs, request_token};
+use super::common::{blocking, iso8601_utc, now_secs, request_token, safe_display_name};
 use super::friends::empty_page;
 use crate::app::AppState;
 use crate::db::FriendEntry;
@@ -20,26 +20,49 @@ use crate::db::FriendEntry;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/{user_id}/invitations/inbound", get(inbound))
+        .route("/{user_id}/invitations/inbound/", get(inbound))
         .route("/{user_id}/invitations/outbound", get(outbound))
+        .route("/{user_id}/invitations/outbound/", get(outbound))
         .route(
             "/{user_id}/invitations/outbound/{to_user_id}",
+            post(send_invitation),
+        )
+        .route(
+            "/{user_id}/invitations/outbound/{to_user_id}/",
             post(send_invitation),
         )
         .route(
             "/{user_id}/invitations/inbound/{from_user_id}",
             post(accept_invitation),
         )
+        .route(
+            "/{user_id}/invitations/inbound/{from_user_id}/",
+            post(accept_invitation),
+        )
         .route("/invitations/inbound", post(legacy_inbound))
+        .route("/invitations/inbound/", post(legacy_inbound))
         .route("/invitations/outbound", post(legacy_outbound))
+        .route("/invitations/outbound/", post(legacy_outbound))
         .route("/friend/invite", post(legacy_invite))
+        .route("/friend/invite/", post(legacy_invite))
         .route("/friend/accept", post(legacy_accept))
+        .route("/friend/accept/", post(legacy_accept))
         .route("/friend/decline", post(legacy_decline))
+        .route("/friend/decline/", post(legacy_decline))
         .route("/friend/remove", post(legacy_remove))
+        .route("/friend/remove/", post(legacy_remove))
         .route("/{user_id}/friends/{friend_id}", delete(remove_friend))
+        .route("/{user_id}/friends/{friend_id}/", delete(remove_friend))
         .route("/2/users/{user_id}/invitations/inbound", get(inbound))
+        .route("/2/users/{user_id}/invitations/inbound/", get(inbound))
         .route("/2/users/{user_id}/invitations/outbound", get(outbound))
+        .route("/2/users/{user_id}/invitations/outbound/", get(outbound))
         .route(
             "/2/users/{user_id}/invitations/outbound/{to_user_id}",
+            post(send_invitation_alias),
+        )
+        .route(
+            "/2/users/{user_id}/invitations/outbound/{to_user_id}/",
             post(send_invitation_alias),
         )
         .route(
@@ -47,7 +70,15 @@ pub fn router() -> Router<AppState> {
             post(accept_invitation),
         )
         .route(
+            "/2/users/{user_id}/invitations/inbound/{from_user_id}/",
+            post(accept_invitation),
+        )
+        .route(
             "/2/users/{user_id}/friends/{friend_id}",
+            delete(remove_friend_alias),
+        )
+        .route(
+            "/2/users/{user_id}/friends/{friend_id}/",
             delete(remove_friend_alias),
         )
 }
@@ -59,9 +90,9 @@ fn format_invitation_entry(entry: &FriendEntry) -> Value {
         "dateTime": iso8601_utc(entry.created_at),
         "inviteTags": {"invite_surface": "unknown"},
         "userType": "NUCLEUS_USER",
-        "displayName": entry.user_name,
+        "displayName": safe_display_name(entry.user_name.as_deref()),
         "personaId": entry.mayhem_id,
-        "nickName": entry.user_name,
+        "nickName": safe_display_name(entry.user_name.as_deref()),
     })
 }
 

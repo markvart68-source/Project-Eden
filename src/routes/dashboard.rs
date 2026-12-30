@@ -308,6 +308,9 @@ struct GeneralPage {
     ui: Ui,
     checklist: Vec<ChecklistItem>,
     checklist_all_done: bool,
+    /// Varování z konfigurace (viz `diagnostics::config_warnings`)
+    /// v jazyce dashboardu.
+    config_warnings: Vec<String>,
     /// Start/stop a aktualizace smí jen plný admin;
     /// moderátorovi se tlačítka nezobrazí (API vrací 403).
     is_full_admin: bool,
@@ -1433,12 +1436,18 @@ async fn general(State(state): State<AppState>, headers: HeaderMap) -> Response 
     let Some(identity) = admin_identity(&state, &headers) else {
         return unauthenticated_page(&state, &headers);
     };
-    let checklist = setup_checklist_lang(&state, Lang::from_headers(&headers));
+    let lang = Lang::from_headers(&headers);
+    let checklist = setup_checklist_lang(&state, lang);
     let checklist_all_done = checklist.iter().all(|item| item.done);
+    let config_warnings = crate::diagnostics::config_warnings(&state.config)
+        .iter()
+        .map(|warning| lang.pick(warning.cs, warning.en).to_owned())
+        .collect();
     render(GeneralPage {
         ui: Ui::from_headers(&headers),
         checklist,
         checklist_all_done,
+        config_warnings,
         is_full_admin: identity.is_full_admin(),
     })
 }

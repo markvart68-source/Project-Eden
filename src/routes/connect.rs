@@ -38,8 +38,11 @@ pub fn router() -> Router<AppState> {
         .route("/probe", get(probe))
         .route("/probe/", get(probe))
         .route("/connect/auth", get(auth))
+        .route("/connect/auth/", get(auth))
         .route("/connect/token", post(token))
+        .route("/connect/token/", post(token))
         .route("/connect/tokeninfo", get(tokeninfo))
+        .route("/connect/tokeninfo/", get(tokeninfo))
 }
 
 /// GET /probe – prázdná odpověď, jak klient očekává.
@@ -95,7 +98,7 @@ pub(crate) fn initialize_player_data(
     mayhem_id: &str,
 ) -> Option<(String, String)> {
     let data_dir = &state.config.data_directory;
-    let player_dir = data_dir.join(mayhem_id);
+    let player_dir = crate::mayhem_id::player_dir(data_dir, mayhem_id)?;
     let land_path = player_dir.join(format!("{mayhem_id}.land"));
     let currency_path = player_dir.join(format!("{mayhem_id}.currency"));
     let result = (|| -> std::io::Result<()> {

@@ -106,10 +106,10 @@ pub fn get_friend_actions_summary(
         };
     let mut last_action_time = last_action_time.unwrap_or_else(now_secs);
 
-    let events_path = data_directory
-        .join(owner_mayhem_id)
-        .join(format!("{owner_mayhem_id}.events"));
-    if let Ok(bytes) = std::fs::read(&events_path) {
+    let events_path = crate::mayhem_id::player_file(data_directory, owner_mayhem_id, "events");
+    if let Some(events_path) = &events_path
+        && let Ok(bytes) = std::fs::read(events_path)
+    {
         match data::EventsMessage::decode(bytes.as_slice()) {
             Ok(events) if !events.event.is_empty() => {
                 let file_count = events.event.len() as i64;

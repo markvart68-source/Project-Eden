@@ -16,7 +16,9 @@ use axum::routing::{get, post};
 use prost::Message;
 use serde_json::{Value, json};
 
-use super::common::{blocking, iso8601_utc, now_secs, protobuf_response, request_token};
+use super::common::{
+    blocking, iso8601_utc, now_secs, protobuf_response, request_token, safe_display_name,
+};
 use crate::app::AppState;
 use crate::db::FriendEntry;
 use crate::proto::data;
@@ -24,12 +26,19 @@ use crate::proto::data;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/{user_id}/friends", get(friends_list))
+        .route("/{user_id}/friends/", get(friends_list))
         .route("/2/users/{user_id}/friends", get(friends_list))
+        .route("/2/users/{user_id}/friends/", get(friends_list))
         .route(
             "/bg_gameserver_plugin/friendData/{service}",
             get(friend_data_list).post(send_friend_invite),
         )
+        .route(
+            "/bg_gameserver_plugin/friendData/{service}/",
+            get(friend_data_list).post(send_friend_invite),
+        )
         .route("/bg_gameserver_plugin/friendData", post(own_friend_data))
+        .route("/bg_gameserver_plugin/friendData/", post(own_friend_data))
 }
 
 /// Formát položky seznamu přátel (formatFriendEntry originálu).
@@ -42,15 +51,26 @@ pub fn format_friend_entry(entry: &FriendEntry) -> Value {
         "dateTime": iso8601_utc(entry.created_at),
         "edgeAttribute": {"tags": {"invite_surface": "unknown"}},
         "userType": "NUCLEUS_USER",
-        "displayName": entry.user_name,
+        "displayName": safe_display_name(entry.user_name.as_deref()),
         "personaId": entry.mayhem_id,
-        "nickName": entry.user_name,
+        "nickName": safe_display_name(entry.user_name.as_deref()),
         "_friendType": "OLD",
     })
 }
 
 pub fn empty_page() -> Value {
     json!({"entries": [], "pagingInfo": {"size": 0, "offset": 0, "totalSize": 0}})
+}
+
+/// Stránkování přátel ořezané na rozumné meze: záporný
+/// nebo obří `start` ani `count` nesmí do SQL (záporný
+/// LIMIT v SQLite znamená „bez limitu“). Chybějící/
+/// nečíselná hodnota = výchozí (0 / 100).
+pub fn clamp_friends_paging(start: Option<i64>, count: Option<i64>) -> (i64, i64) {
+    (
+        start.unwrap_or(0).clamp(0, 1_000_000),
+        count.unwrap_or(100).clamp(1, 100),
+    )
 }
 
 /// GET /{userId}/friends – přijatí přátelé se stránkováním.
@@ -61,18 +81,10 @@ async fn friends_list(
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     blocking(move || {
-        // parseInt chování: nečíselná hodnota → výchozí.
-        let start: i64 = query
-            .get("start")
-            .and_then(|v| v.parse().ok())
-            .filter(|v| *v != 0)
-            .unwrap_or(0);
-        let count: i64 = query
-            .get("count")
-            .and_then(|v| v.parse().ok())
-            .filter(|v| *v != 0)
-            .unwrap_or(100)
-            .min(100);
+        let (start, count) = clamp_friends_paging(
+            query.get("start").and_then(|v| v.parse().ok()),
+            query.get("count").and_then(|v| v.parse().ok()),
+        );
 
         let user = match state.db.user_by_mayhem_or_user_id(&user_id) {
             Ok(Some(user)) => user,

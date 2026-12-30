@@ -576,17 +576,11 @@ async fn delete_account(State(state): State<AppState>, headers: HeaderMap) -> Re
             tracing::error!(%err, "deleteAccount selhal");
             return (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response();
         }
-        let safe = !mayhem_id.is_empty()
-            && mayhem_id
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-        if safe {
-            let dir = state.config.data_directory.join(&mayhem_id);
-            if dir.exists()
-                && let Err(err) = std::fs::remove_dir_all(&dir)
-            {
-                tracing::warn!(%err, ?dir, "smazání dat účtu selhalo");
-            }
+        if let Some(dir) = crate::mayhem_id::player_dir(&state.config.data_directory, &mayhem_id)
+            && dir.exists()
+            && let Err(err) = std::fs::remove_dir_all(&dir)
+        {
+            tracing::warn!(%err, ?dir, "smazání dat účtu selhalo");
         }
         state.town_cache.invalidate(&mayhem_id);
         (
@@ -633,11 +627,11 @@ async fn upload_town(
         let path = match user.land_save_path.as_deref().filter(|p| !p.is_empty()) {
             Some(path) => std::path::PathBuf::from(path),
             None => {
-                let path = state
-                    .config
-                    .data_directory
-                    .join(&mayhem_id)
-                    .join(format!("{mayhem_id}.land"));
+                let Some(path) =
+                    crate::mayhem_id::player_file(&state.config.data_directory, &mayhem_id, "land")
+                else {
+                    return (StatusCode::BAD_REQUEST, "Invalid mayhemId").into_response();
+                };
                 let _ = state
                     .db
                     .update_land_save_path(&mayhem_id, &path.to_string_lossy());
@@ -686,17 +680,12 @@ pub(crate) fn land_level(state: &AppState, mayhem_id: &str, land_save_path: Opti
     let path = match land_save_path.filter(|p| !p.is_empty()) {
         Some(path) => std::path::PathBuf::from(path),
         None => {
-            let safe = mayhem_id
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-            if !safe {
+            let Some(path) =
+                crate::mayhem_id::player_file(&state.config.data_directory, mayhem_id, "land")
+            else {
                 return 1;
-            }
-            state
-                .config
-                .data_directory
-                .join(mayhem_id)
-                .join(format!("{mayhem_id}.land"))
+            };
+            path
         }
     };
     let Ok(bytes) = state.town_cache.read(mayhem_id, &path) else {

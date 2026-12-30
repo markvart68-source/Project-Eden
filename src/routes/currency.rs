@@ -45,10 +45,8 @@ pub fn router() -> Router<AppState> {
         )
 }
 
-fn default_currency_path(data_directory: &Path, land_id: &str) -> PathBuf {
-    data_directory
-        .join(land_id)
-        .join(format!("{land_id}.currency"))
+fn default_currency_path(data_directory: &Path, land_id: &str) -> Option<PathBuf> {
+    crate::mayhem_id::player_file(data_directory, land_id, "currency")
 }
 
 /// Vyřeší cestu k měnovému souboru a případně ji uloží do DB.
@@ -60,7 +58,9 @@ fn resolve_currency_path(
     match stored.filter(|p| !p.is_empty()) {
         Some(path) => Ok(PathBuf::from(path)),
         None => {
-            let path = default_currency_path(&state.config.data_directory, land_id);
+            let Some(path) = default_currency_path(&state.config.data_directory, land_id) else {
+                return Err(super::common::not_found_mayhem());
+            };
             state
                 .db
                 .update_currency_save_path(land_id, &path.to_string_lossy())

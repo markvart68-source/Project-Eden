@@ -118,6 +118,9 @@ pub struct AppState {
     /// Mody: index override DLC komponent (viz [`crate::mods`]);
     /// výchozí vypnuté, přepíná admin dashboard bez restartu.
     pub mods: Arc<crate::mods::ModsManager>,
+    /// Agregace neznámých cest a počítadla telemetrie
+    /// (viz [`crate::diagnostics`]); jen v paměti.
+    pub diagnostics: Arc<crate::diagnostics::Diagnostics>,
 }
 
 impl AppState {
@@ -178,6 +181,7 @@ impl AppState {
             dashboard_guard: Arc::new(crate::dashboard_guard::DashboardGuard::default()),
             client_disconnects,
             mods,
+            diagnostics: Arc::new(crate::diagnostics::Diagnostics::default()),
         };
         // Diagnostický snímek pro crash dump: jen počty a
         // stavy, nikdy tokeny, hesla ani e-maily hráčů.
@@ -503,6 +507,12 @@ async fn metrics_middleware(
     });
     let started = Instant::now();
     let response = next.run(request).await;
+    if matched.is_none() {
+        // Neznámá cesta: agregace pro dashboard + metriky,
+        // jen metoda a normalizovaná cesta bez ID a query.
+        let normalized = state.diagnostics.record_unknown(&method, &path);
+        crate::metrics::record_unknown_route(&method, &normalized);
+    }
     crate::metrics::record_http(
         &method,
         &route,

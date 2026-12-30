@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+### Added
+
+- Client-analysis batch 1 (cheap fixes): `POST
+  /mh/link/{mayhemId}/users` stub returning the original
+  XML `<URI>OK</URI>` with no state change; trailing-slash
+  aliases for the game routes the client calls with a
+  trailing slash (lobby/time, friendData, connect,
+  identity, director/user platform, friends and
+  invitations); unknown-route aggregation (method,
+  normalized path without IDs or query, count) and
+  telemetry counters by endpoint and coarse kind (no body
+  content) on the admin dashboard General page and in
+  `/metrics` (`unknown_routes_total`,
+  `telemetry_requests_total`); configuration warnings on
+  the dashboard and in the startup log (verification code
+  not checked without SMTP/TSTO/fallback, TSTO API
+  without a team name, dashboard over HTTP, fallback code
+  enabled); the game-API rate limit now also covers
+  `pinEvents` and `/games/{id}/devices`.
+
+### Fixed
+
+- Friends paging is clamped (`start` 0–1 000 000, `count`
+  1–100, also in the DB layer so a negative SQLite LIMIT
+  can no longer mean "no limit"); persona search escapes
+  LIKE metacharacters (`%`, `_`, `\` – `*` is the only
+  wildcard), returns at most 50 personas, rejects a
+  wildcard-only query and never returns an e-mail address
+  as `displayName`. One shared MayhemId validation
+  (`src/mayhem_id.rs`) now guards every file path built
+  from a MayhemId, mainly friend events, so URL/body
+  input cannot escape the data directory (path
+  traversal).
+
 ## v0.1.0-alpha.24 — 2026-12-30
 
 ### Fixed

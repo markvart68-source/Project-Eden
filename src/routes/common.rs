@@ -65,6 +65,15 @@ pub fn bad_token_typo() -> Response {
     )
 }
 
+/// Zobrazované jméno hráče pro herní odpovědi: prázdné
+/// jméno ani e-mail se jako displayName nikdy nevrací
+/// (e-mail je přihlašovací údaj, ne veřejné jméno).
+pub fn safe_display_name(name: Option<&str>) -> Option<String> {
+    name.map(str::trim)
+        .filter(|name| !name.is_empty() && !name.contains('@'))
+        .map(str::to_owned)
+}
+
 pub fn xml_response(body: impl Into<String>) -> Response {
     (StatusCode::OK, [(header::CONTENT_TYPE, XML)], body.into()).into_response()
 }

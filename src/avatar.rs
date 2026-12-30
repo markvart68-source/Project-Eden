@@ -65,19 +65,16 @@ pub fn detect_kind(bytes: &[u8]) -> Option<AvatarKind> {
 }
 
 /// MayhemId smí do cesty na disku, jen když je bezpečné
-/// (žádné `..`, lomítka apod.).
+/// (žádné `..`, lomítka apod.). Jedna validace pro celý
+/// server je v [`crate::mayhem_id`].
 pub fn safe_mayhem_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    crate::mayhem_id::is_valid_mayhem_id(id)
 }
 
 fn avatar_file(data_directory: &Path, mayhem_id: &str, kind: AvatarKind) -> PathBuf {
-    data_directory
-        .join(mayhem_id)
-        .join(format!("avatar.{}", kind.extension()))
+    crate::mayhem_id::player_dir(data_directory, mayhem_id)
+        .map(|dir| dir.join(format!("avatar.{}", kind.extension())))
+        .unwrap_or_default()
 }
 
 /// Existující avatar hráče na disku, pokud nějaký má.
@@ -127,7 +124,8 @@ pub fn store_avatar(
         return Err(AvatarError::TooLarge);
     }
     let kind = detect_kind(bytes).ok_or(AvatarError::UnsupportedFormat)?;
-    let dir = data_directory.join(mayhem_id);
+    let dir =
+        crate::mayhem_id::player_dir(data_directory, mayhem_id).ok_or(AvatarError::InvalidId)?;
     std::fs::create_dir_all(&dir)?;
     let tmp = dir.join("avatar.upload.tmp");
     std::fs::write(&tmp, bytes)?;

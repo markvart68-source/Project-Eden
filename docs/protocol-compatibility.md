@@ -70,3 +70,16 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
 - `inspectLand` převádí LandMessage na JSON přes prost-reflect;
   nenastavená optional skalární pole se na rozdíl od protobufjs
   `defaults: true` vynechávají.
+
+- Dávka 1 z analýzy klienta: `POST /mh/link/{mayhemId}/users`
+  je stub jako originál (XML `<URI>OK</URI>`, bez změny stavu).
+  Herní routy, které klient volá i s koncovým lomítkem
+  (lobby/time, friendData, connect, identity, director/user
+  platform, přátelé a pozvánky), mají trailing-slash aliasy.
+  Stránkování přátel je ořezané (`start` 0–1 000 000,
+  `count` 1–100), hledání personas escapuje LIKE znaky
+  (`%`, `_`, `\`; jediný zástupný znak je `*`), vrací
+  nejvýše 50 person a nikdy e-mail jako `displayName`.
+  MayhemId do cest k souborům (hlavně eventy přátel) prochází
+  jednou validací (`src/mayhem_id.rs`), takže vstup z URL
+  ani z těla eventu nemůže uniknout z datového adresáře.

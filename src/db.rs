@@ -55,6 +55,19 @@ pub enum VerificationCodeResult {
     TooManyAttempts,
 }
 
+/// Escapuje LIKE vzor pro `ESCAPE '\\'`: `%`, `_` i `\\`
+/// ze vstupu ztrácí zástupný význam.
+pub fn escape_like_pattern(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if matches!(ch, '%' | '_' | '\\') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -678,6 +691,9 @@ impl Database {
         start: i64,
         count: i64,
     ) -> Result<Vec<FriendEntry>, DbError> {
+        // Obrana do hloubky: záporný LIMIT znamená v SQLite
+        // „bez limitu“, proto stránkování ořezává i DB vrstva.
+        let (start, count) = (start.clamp(0, 1_000_000), count.clamp(1, 100));
         self.friend_entries(
             "SELECT u.MayhemId, u.UserName, f.createdAt FROM UserData u
              INNER JOIN Friends f ON u.MayhemId = f.friendMayhemId
@@ -1118,20 +1134,31 @@ impl Database {
     }
 
     /// Hledání person podle jména/e-mailu (identity /personas).
-    /// `pattern` je LIKE vzor, pokud `wildcard`, jinak přesná shoda.
+    /// Při `wildcard` je `*` jediný zástupný znak: `%`, `_`
+    /// i `\` ze vstupu se escapují, aby hledání nešlo
+    /// zneužít k výpisu všech hráčů. Výsledek je omezený
+    /// na 50 person.
     pub fn search_personas(&self, value: &str, wildcard: bool) -> Result<Vec<UserRecord>, DbError> {
+        let value = if wildcard {
+            escape_like_pattern(value).replace('*', "%")
+        } else {
+            value.to_owned()
+        };
         let sql = if wildcard {
             "SELECT MayhemId, UserId, UserName, UserEmail, UserCred,
                     UserAccessToken, UserAccessCode, UserRefreshToken,
                     SessionId, SessionKey, WholeLandToken,
                     LandSavePath, CurrencySavePath, AdvertisingId, LastPlayedTime
-             FROM UserData WHERE UserEmail LIKE ?1 OR UserName LIKE ?1"
+             FROM UserData
+             WHERE UserEmail LIKE ?1 ESCAPE '\\' OR UserName LIKE ?1 ESCAPE '\\'
+             ORDER BY UserName COLLATE NOCASE, MayhemId LIMIT 50"
         } else {
             "SELECT MayhemId, UserId, UserName, UserEmail, UserCred,
                     UserAccessToken, UserAccessCode, UserRefreshToken,
                     SessionId, SessionKey, WholeLandToken,
                     LandSavePath, CurrencySavePath, AdvertisingId, LastPlayedTime
-             FROM UserData WHERE UserEmail = ?1 OR UserName = ?1"
+             FROM UserData WHERE UserEmail = ?1 OR UserName = ?1
+             ORDER BY UserName COLLATE NOCASE, MayhemId LIMIT 50"
         };
         let conn = self.lock();
         let mut stmt = conn.prepare(sql)?;

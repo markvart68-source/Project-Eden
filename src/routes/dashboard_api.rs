@@ -117,17 +117,14 @@ fn i64_field(body: &Value, name: &str) -> Option<i64> {
 }
 
 /// MayhemId smí být jen bezpečný název adresáře (ochrana proti
-/// path traversal při mazání/uploadu save souborů).
+/// path traversal při mazání/uploadu save souborů); jedna
+/// validace pro celý server je v [`crate::mayhem_id`].
 fn safe_mayhem_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    crate::mayhem_id::is_valid_mayhem_id(id)
 }
 
-fn user_dir(state: &AppState, mayhem_id: &str) -> PathBuf {
-    state.config.data_directory.join(mayhem_id)
+fn user_dir(state: &AppState, mayhem_id: &str) -> Option<PathBuf> {
+    crate::mayhem_id::player_dir(&state.config.data_directory, mayhem_id)
 }
 
 fn statistics_json(state: &AppState) -> Value {
@@ -219,6 +216,9 @@ async fn general_statistics(State(state): State<AppState>, headers: HeaderMap) -
         "status": if state.running.load(Ordering::Relaxed) { "Online" } else { "Offline" },
         "uptime": state.started_at.elapsed().as_secs_f64(),
         "connectedUsers": state.sessions.active_player_count(),
+        "configWarnings": crate::diagnostics::config_warnings(&state.config),
+        "unknownRoutes": state.diagnostics.unknown_snapshot(),
+        "telemetry": state.diagnostics.telemetry_snapshot(),
     }))
     .into_response()
 }
@@ -692,8 +692,9 @@ async fn users_delete(State(state): State<AppState>, headers: HeaderMap, body: B
             return (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response();
         }
         let dir = user_dir(&state, &mayhem_id);
-        if dir.exists()
-            && let Err(err) = std::fs::remove_dir_all(&dir)
+        if let Some(dir) = &dir
+            && dir.exists()
+            && let Err(err) = std::fs::remove_dir_all(dir)
         {
             tracing::warn!(%err, ?dir, "smazání dat uživatele selhalo");
         }
@@ -1065,20 +1066,29 @@ async fn users_repair(State(state): State<AppState>, headers: HeaderMap, body: B
             }
         }
         let player_dir = user_dir(&state, &mayhem_id);
-        if let Err(err) = std::fs::create_dir_all(&player_dir) {
-            tracing::error!(%err, mayhem_id, "oprava účtu: adresář hráče selhal");
-            issues.push("playerDir");
+        match &player_dir {
+            Some(dir) => {
+                if let Err(err) = std::fs::create_dir_all(dir) {
+                    tracing::error!(%err, mayhem_id, "oprava účtu: adresář hráče selhal");
+                    issues.push("playerDir");
+                }
+            }
+            None => issues.push("playerDir"),
         }
         // Město: chybějící cesta/soubor se doplní prázdným
         // městem, existující neplatné se nepřepisuje.
         let land_path = match user.land_save_path.as_deref().filter(|p| !p.is_empty()) {
             Some(path) => PathBuf::from(path),
             None => {
-                let path = player_dir.join(format!("{mayhem_id}.land"));
-                if state
-                    .db
-                    .update_land_save_path(&mayhem_id, &path.to_string_lossy())
-                    .is_ok()
+                let path = player_dir
+                    .as_ref()
+                    .map(|dir| dir.join(format!("{mayhem_id}.land")))
+                    .unwrap_or_default();
+                if !path.as_os_str().is_empty()
+                    && state
+                        .db
+                        .update_land_save_path(&mayhem_id, &path.to_string_lossy())
+                        .is_ok()
                 {
                     repaired.push("landSavePath");
                 }
@@ -1106,11 +1116,15 @@ async fn users_repair(State(state): State<AppState>, headers: HeaderMap, body: B
         let currency_path = match user.currency_save_path.as_deref().filter(|p| !p.is_empty()) {
             Some(path) => PathBuf::from(path),
             None => {
-                let path = player_dir.join(format!("{mayhem_id}.currency"));
-                if state
-                    .db
-                    .update_currency_save_path(&mayhem_id, &path.to_string_lossy())
-                    .is_ok()
+                let path = player_dir
+                    .as_ref()
+                    .map(|dir| dir.join(format!("{mayhem_id}.currency")))
+                    .unwrap_or_default();
+                if !path.as_os_str().is_empty()
+                    && state
+                        .db
+                        .update_currency_save_path(&mayhem_id, &path.to_string_lossy())
+                        .is_ok()
                 {
                     repaired.push("currencySavePath");
                 }
@@ -1416,7 +1430,7 @@ pub(super) fn currency_path(state: &AppState, user: &UserRecord) -> Option<PathB
     match user.currency_save_path.as_deref().filter(|p| !p.is_empty()) {
         Some(path) => Some(PathBuf::from(path)),
         None => {
-            let path = user_dir(state, mayhem_id).join(format!("{mayhem_id}.currency"));
+            let path = user_dir(state, mayhem_id)?.join(format!("{mayhem_id}.currency"));
             let _ = state
                 .db
                 .update_currency_save_path(mayhem_id, &path.to_string_lossy());
@@ -1430,7 +1444,7 @@ pub(super) fn land_path(state: &AppState, user: &UserRecord) -> Option<PathBuf> 
     match user.land_save_path.as_deref().filter(|p| !p.is_empty()) {
         Some(path) => Some(PathBuf::from(path)),
         None => {
-            let path = user_dir(state, mayhem_id).join(format!("{mayhem_id}.land"));
+            let path = user_dir(state, mayhem_id)?.join(format!("{mayhem_id}.land"));
             let _ = state
                 .db
                 .update_land_save_path(mayhem_id, &path.to_string_lossy());
@@ -2637,7 +2651,9 @@ async fn savefiles_delete(
         return (StatusCode::INTERNAL_SERVER_ERROR, "Land not found").into_response();
     };
     blocking(move || {
-        let dir = user_dir(&state, &mayhem_id);
+        let Some(dir) = user_dir(&state, &mayhem_id) else {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "Land not found").into_response();
+        };
         if !dir.exists() {
             return (StatusCode::INTERNAL_SERVER_ERROR, "Land not found").into_response();
         }
@@ -4383,7 +4399,9 @@ pub(super) fn town_viewer_summary(
 ) -> Value {
     let path = match land_save_path.filter(|p| !p.is_empty()) {
         Some(path) => PathBuf::from(path),
-        None => user_dir(state, mayhem_id).join(format!("{mayhem_id}.land")),
+        None => user_dir(state, mayhem_id)
+            .map(|dir| dir.join(format!("{mayhem_id}.land")))
+            .unwrap_or_default(),
     };
     // Stav a úroveň se cachují podle mtime+velikosti souboru:
     // seznam přátel pak při nezměněných městech nic nečte

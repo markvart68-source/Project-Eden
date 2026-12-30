@@ -60,6 +60,14 @@ fn describe() {
         "Town saves rejected by validation"
     );
     metrics::describe_counter!("emails_sent_total", "Verification e-mails sent via SMTP");
+    metrics::describe_counter!(
+        "unknown_routes_total",
+        "Requests to unknown routes by method and normalized path (no IDs, no query)"
+    );
+    metrics::describe_counter!(
+        "telemetry_requests_total",
+        "Telemetry requests by endpoint and coarse kind (no body content)"
+    );
     metrics::describe_counter!("dlc_requests_total", "DLC file requests by result");
     metrics::describe_counter!(
         "town_viewer_layout_cache_hits_total",
@@ -90,6 +98,24 @@ pub fn record_http(method: &str, route: &str, status: u16, duration_ms: f64, con
     metrics::counter!("http_requests_total", &labels).increment(1);
     metrics::histogram!("http_request_duration_ms", &labels).record(duration_ms);
     metrics::gauge!("connected_users").set(connected as f64);
+}
+
+/// Neznámá cesta (normalizovaná, bez ID a query; viz
+/// `diagnostics::Diagnostics::record_unknown`).
+pub fn record_unknown_route(method: &str, normalized_path: &str) {
+    handle();
+    let labels = [
+        ("method", method.to_owned()),
+        ("path", normalized_path.to_owned()),
+    ];
+    metrics::counter!("unknown_routes_total", &labels).increment(1);
+}
+
+/// Telemetrie podle pevného endpointu a hrubého typu.
+pub fn record_telemetry(endpoint: &str, kind: &str) {
+    handle();
+    let labels = [("endpoint", endpoint.to_owned()), ("kind", kind.to_owned())];
+    metrics::counter!("telemetry_requests_total", &labels).increment(1);
 }
 
 pub fn render(uptime_secs: u64) -> String {

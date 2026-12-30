@@ -33,15 +33,18 @@ pub fn router() -> Router<AppState> {
         )
 }
 
-pub fn events_path(data_directory: &Path, mayhem_id: &str) -> PathBuf {
-    data_directory
-        .join(mayhem_id)
-        .join(format!("{mayhem_id}.events"))
+/// Cesta k `.events` souboru, jen pro platné MayhemId
+/// (jedna validace v [`crate::mayhem_id`], ochrana proti
+/// path traversal z URL i z těla eventu).
+pub fn events_path(data_directory: &Path, mayhem_id: &str) -> Option<PathBuf> {
+    crate::mayhem_id::player_file(data_directory, mayhem_id, "events")
 }
 
 /// Smaže `.events` soubor po uložení města (clearEventsFile originálu).
 pub fn clear_events_file(data_directory: &Path, mayhem_id: &str) {
-    let path = events_path(data_directory, mayhem_id);
+    let Some(path) = events_path(data_directory, mayhem_id) else {
+        return;
+    };
     match std::fs::remove_file(&path) {
         Ok(()) => tracing::info!(mayhem_id, "events soubor po uložení města smazán"),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -60,7 +63,12 @@ async fn get_events(
     AxumPath(friend_id): AxumPath<String>,
 ) -> Response {
     blocking(move || {
-        let path = events_path(&state.config.data_directory, &friend_id);
+        let Some(path) = events_path(&state.config.data_directory, &friend_id) else {
+            // Neplatné MayhemId (vč. pokusu o traversal):
+            // prázdné eventy, žádný přístup na disk.
+            tracing::warn!("eventy: neplatné MayhemId v cestě, vracím prázdné");
+            return empty_events();
+        };
         match std::fs::read(&path) {
             Ok(bytes) => match data::EventsMessage::decode(bytes.as_slice()) {
                 Ok(decoded) => {
@@ -126,12 +134,22 @@ async fn post_event(
         event_data.display_name_len = Some(visitor_name.chars().count() as i32);
         event_data.display_name = Some(visitor_name);
 
-        let player_dir = state.config.data_directory.join(&owner_id);
+        let Some(player_dir) =
+            crate::mayhem_id::player_dir(&state.config.data_directory, &owner_id)
+        else {
+            // Cíl eventu z těla/URL není platné MayhemId
+            // (vč. pokusu o path traversal): nic nezapisovat,
+            // klientovi tiše úspěch jako u nedekódovatelného těla.
+            tracing::warn!("event: neplatné MayhemId cíle, zahazuji bez zápisu");
+            return xml_response(LAND_UPDATE_RESPONSE);
+        };
         if let Err(err) = std::fs::create_dir_all(&player_dir) {
             tracing::error!(%err, dir = %player_dir.display(), "nelze vytvořit adresář hráče");
             return super::common::internal_error();
         }
-        let path = events_path(&state.config.data_directory, &owner_id);
+        let Some(path) = events_path(&state.config.data_directory, &owner_id) else {
+            return xml_response(LAND_UPDATE_RESPONSE);
+        };
         let mut events = std::fs::read(&path)
             .ok()
             .and_then(|bytes| data::EventsMessage::decode(bytes.as_slice()).ok())

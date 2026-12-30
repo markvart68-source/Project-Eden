@@ -968,3 +968,211 @@ async fn gzip_town_save_trackinglog_and_clienttelemetry() {
         assert!(body.is_empty(), "{uri}");
     }
 }
+
+/// Dávka 1 z analýzy klienta: stub link, trailing-slash
+/// aliasy, clamp stránkování přátel, hledání personas,
+/// ochrana eventů proti traversal, agregace neznámých
+/// cest, počítadla telemetrie a varování v dashboardu.
+#[tokio::test]
+async fn batch1_link_stub_slashes_paging_personas_events_diagnostics() {
+    let fx = fixture();
+
+    // 1) Stub POST /mh/link/{mayhemId}/users: XML OK,
+    //    bez změny stavu (žádný nový uživatel).
+    let users_before = fx.state.db.user_count().unwrap();
+    for uri in ["/mh/link/111/users", "/mh/link/111/users/"] {
+        let (status, body) = call(&fx.app, "POST", uri, None, Body::from("{}")).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert!(text(&body).contains("<URI>OK</URI>"), "{uri}");
+    }
+    assert_eq!(fx.state.db.user_count().unwrap(), users_before);
+
+    // 3) Trailing-slash aliasy podle živého logu.
+    for (method, uri) in [
+        ("GET", "/mh/games/lobby/time/"),
+        (
+            "GET",
+            "/director/api/android/getDirectionByPackage/?packageId=com.ea.game.simpsons4_row",
+        ),
+        ("GET", "/proxy/identity/geoagerequirements/"),
+        ("GET", "/proxy/identity/personas/?displayName=Homer"),
+        ("GET", "/friends/111/friends/"),
+        ("GET", "/mh/games/111/friends/"),
+        ("GET", "/2/users/111/friends/"),
+        ("GET", "/friends/111/invitations/inbound/"),
+        ("POST", "/mh/games/bg_gameserver_plugin/friendData/"),
+        ("GET", "/mh/games/bg_gameserver_plugin/friendData/origin/"),
+    ] {
+        let (status, _) = call(&fx.app, method, uri, Some("token-a"), Body::empty()).await;
+        assert_eq!(status, StatusCode::OK, "{method} {uri}");
+    }
+    // connect aliasy (auth bez sig vrací chybu, ale ne 404).
+    let (status, _) = call(&fx.app, "GET", "/connect/auth/", None, Body::empty()).await;
+    assert_ne!(status, StatusCode::NOT_FOUND);
+    let (status, _) = call(&fx.app, "GET", "/connect/tokeninfo/", None, Body::empty()).await;
+    assert_ne!(status, StatusCode::NOT_FOUND);
+
+    // 4) Clamp stránkování přátel: záporné/obří hodnoty.
+    for uri in [
+        "/friends/111/friends?start=-5&count=-1",
+        "/friends/111/friends?start=999999999&count=999999",
+        "/friends/111/friends?start=abc&count=xyz",
+    ] {
+        let (status, body) = call(&fx.app, "GET", uri, None, Body::empty()).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        let json: serde_json::Value = serde_json::from_str(&text(&body)).unwrap();
+        let offset = json["pagingInfo"]["offset"].as_i64().unwrap();
+        assert!((0..=1_000_000).contains(&offset), "{uri}: {json}");
+        assert!(json["entries"].as_array().unwrap().len() <= 100, "{uri}");
+    }
+    assert_eq!(
+        super::friends::clamp_friends_paging(Some(-1), Some(0)),
+        (0, 1)
+    );
+    assert_eq!(
+        super::friends::clamp_friends_paging(Some(9_999_999), Some(9_999)),
+        (1_000_000, 100)
+    );
+    assert_eq!(super::friends::clamp_friends_paging(None, None), (0, 100));
+
+    // 4) Personas: e-mail se nevrací jako displayName,
+    //    LIKE znaky se escapují, samotné * se odmítne.
+    let mut mail_user = user("444", 1004, "homer@example.cz", "token-d");
+    mail_user.user_email = Some("homer@example.cz".to_owned());
+    fx.state.db.insert_user(&mail_user).unwrap();
+    let (status, body) = call(
+        &fx.app,
+        "GET",
+        "/proxy/identity/personas?displayName=homer%40example.cz",
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body = text(&body);
+    assert!(!body.contains("homer@example.cz"), "{body}");
+    assert!(body.contains("\"displayName\":\"user\""), "{body}");
+    // % není zástupný znak: nic nenajde (dřív výpis všech).
+    let (status, body) = call(
+        &fx.app,
+        "GET",
+        "/proxy/identity/personas?displayName=%25*",
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let json: serde_json::Value = serde_json::from_str(&text(&body)).unwrap();
+    assert_eq!(json["personas"]["persona"].as_array().unwrap().len(), 0);
+    let (status, _) = call(
+        &fx.app,
+        "GET",
+        "/proxy/identity/personas?displayName=*",
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Wildcard hledání podle jména dál funguje.
+    let (status, body) = call(
+        &fx.app,
+        "GET",
+        "/proxy/identity/personas?displayName=Hom*",
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(text(&body).contains("Homer"));
+
+    // 5) Eventy: traversal v URL i v těle nic nezapíše
+    //    mimo datový adresář a vrátí prázdné/úspěch.
+    let (status, body) = call(
+        &fx.app,
+        "GET",
+        "/mh/games/bg_gameserver_plugin/event/..%2F..%2Fsecret/protoland/",
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.is_empty() || data::EventsMessage::decode(body.as_slice()).is_ok());
+    let evil = data::EventMessage {
+        to_player_id: Some("../../evil".to_owned()),
+        from_player_id: Some("111".to_owned()),
+        ..Default::default()
+    }
+    .encode_to_vec();
+    let (status, _) = call(
+        &fx.app,
+        "POST",
+        "/mh/games/bg_gameserver_plugin/event/111/protoland/",
+        Some("token-a"),
+        Body::from(evil),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!fx.dir.join("evil.events").exists());
+    assert!(!fx.state.config.data_directory.join("evil").exists());
+
+    // 2+6+7) Neznámé cesty, telemetrie a varování
+    // v dashboard API (General statistiky).
+    let (status, _) = call(
+        &fx.app,
+        "GET",
+        "/neznamy/3042000000000000/cesta?token=tajny",
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = call(&fx.app, "POST", "/pinEvents", None, Body::from("{}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(
+        &fx.app,
+        "POST",
+        "/games/48302/devices",
+        None,
+        Body::from("{}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = call_admin(
+        &fx.app,
+        "GET",
+        "/dashboard/api/general/statistics",
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let json: serde_json::Value = serde_json::from_str(&text(&body)).unwrap();
+    let unknown = json["unknownRoutes"].as_array().unwrap();
+    assert!(
+        unknown.iter().any(|row| row["method"] == "GET"
+            && row["path"] == "/neznamy/{id}/cesta"
+            && row["count"].as_u64().unwrap() >= 1),
+        "{json}"
+    );
+    assert!(!text(&body).contains("tajny"), "query nesmí do agregace");
+    let telemetry = json["telemetry"].as_array().unwrap();
+    assert!(
+        telemetry
+            .iter()
+            .any(|row| row["endpoint"] == "pinEvents" && row["count"].as_u64().unwrap() >= 1),
+        "{json}"
+    );
+    assert!(
+        telemetry
+            .iter()
+            .any(|row| row["endpoint"] == "devices" && row["count"].as_u64().unwrap() >= 1),
+        "{json}"
+    );
+    let warnings = json["configWarnings"].as_array().unwrap();
+    let codes: Vec<&str> = warnings.iter().filter_map(|w| w["code"].as_str()).collect();
+    assert!(
+        codes.contains(&"verification_code_not_checked"),
+        "{codes:?}"
+    );
+    assert!(codes.contains(&"dashboard_http"), "{codes:?}");
+}

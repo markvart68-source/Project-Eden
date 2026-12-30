@@ -17,25 +17,40 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use serde_json::{Value, json};
 
-use super::common::{blocking, decode_request_body, internal_error, iso8601_utc, now_ms, now_secs};
+use super::common::{
+    blocking, decode_request_body, internal_error, iso8601_utc, now_ms, now_secs, safe_display_name,
+};
 use crate::app::AppState;
 use crate::db::UserRecord;
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/pids//personas", get(no_mediator))
+        .route("/pids//personas/", get(no_mediator))
         .route("/pids/{who}/personas", get(personas_by_pid))
+        .route("/pids/{who}/personas/", get(personas_by_pid))
         .route("/pids/me/personas/{who}", get(persona_me))
+        .route("/pids/me/personas/{who}/", get(persona_me))
         .route("/personas", get(search_personas))
+        .route("/personas/", get(search_personas))
         .route("/geoagerequirements", get(geo_age_requirements))
+        .route("/geoagerequirements/", get(geo_age_requirements))
         .route("/progreg/code", post(progreg_code))
+        .route("/progreg/code/", post(progreg_code))
         .route("/links", get(links))
+        .route("/links/", get(links))
         .route("/invitations/inbound", get(invitations_inbound))
+        .route("/invitations/inbound/", get(invitations_inbound))
         .route("/invitations/outbound", get(invitations_outbound))
+        .route("/invitations/outbound/", get(invitations_outbound))
         .route("/invitations", post(send_invitation))
+        .route("/invitations/", post(send_invitation))
         .route("/friends/inviteFriend", post(invite_friend))
+        .route("/friends/inviteFriend/", post(invite_friend))
         .route("/friends/confirmInvitation", post(confirm_invitation))
+        .route("/friends/confirmInvitation/", post(confirm_invitation))
         .route("/friends/deleteFriend", post(delete_friend))
+        .route("/friends/deleteFriend/", post(delete_friend))
         .route("/friends/{*rest}", any(unknown_friend_endpoint))
 }
 
@@ -74,7 +89,8 @@ fn invitation_token(headers: &HeaderMap) -> Option<String> {
 }
 
 fn persona_json(user: &UserRecord, anonymous: bool) -> Value {
-    let name = user.user_name.clone().unwrap_or_else(|| "user".to_owned());
+    // E-mail se jako displayName nikdy nevrací.
+    let name = safe_display_name(user.user_name.as_deref()).unwrap_or_else(|| "user".to_owned());
     let mut persona = json!({
         "dateCreated": "2024-12-12T15:42Z",
         "displayName": name,
@@ -168,13 +184,18 @@ async fn search_personas(
         let Some(display_name) = query.get("displayName").filter(|v| !v.is_empty()) else {
             return message(StatusCode::BAD_REQUEST, "Missing displayName");
         };
+        if display_name.chars().count() > 128 {
+            return message(StatusCode::BAD_REQUEST, "displayName too long");
+        }
         let wildcard = display_name.contains('*');
-        let value = if wildcard {
-            display_name.replace('*', "%")
-        } else {
-            display_name.clone()
-        };
-        let users = match state.db.search_personas(&value, wildcard) {
+        // Samotné `*` (nebo jen zástupné znaky) by vypsalo
+        // hráče bez hledaného textu – odmítnout.
+        if wildcard && display_name.trim_matches('*').trim().is_empty() {
+            return message(StatusCode::BAD_REQUEST, "Missing displayName");
+        }
+        // Escapování LIKE (%/_/\\) a limit 50 řeší DB vrstva;
+        // `*` je jediný zástupný znak.
+        let users = match state.db.search_personas(display_name, wildcard) {
             Ok(users) => users,
             Err(err) => {
                 tracing::error!(%err, "hledání person selhalo");
@@ -186,10 +207,9 @@ async fn search_personas(
             .map(|user| {
                 let user_id = user.user_id.map(|id| id.to_string()).unwrap_or_default();
                 let mayhem_id = user.mayhem_id.clone().unwrap_or_else(|| user_id.clone());
-                let name = user
-                    .user_name
-                    .clone()
-                    .or_else(|| user.user_email.clone());
+                // Nikdy e-mail jako displayName.
+                let name = safe_display_name(user.user_name.as_deref())
+                    .unwrap_or_else(|| "user".to_owned());
                 json!({
                     "dateCreated": iso8601_utc(now_secs()),
                     "displayName": name,
@@ -421,9 +441,9 @@ fn invitations_response(entries: Vec<crate::db::FriendEntry>) -> Response {
                 "dateTime": iso8601_utc(entry.created_at),
                 "inviteTags": { "invite_surface": "unknown" },
                 "userType": "NUCLEUS_USER",
-                "displayName": entry.user_name,
+                "displayName": safe_display_name(entry.user_name.as_deref()),
                 "personaId": entry.mayhem_id,
-                "nickName": entry.user_name,
+                "nickName": safe_display_name(entry.user_name.as_deref()),
             })
         })
         .collect();

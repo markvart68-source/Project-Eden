@@ -285,20 +285,17 @@ fn visitor_friend_list(
     state: &AppState,
     owner_mayhem_id: &str,
 ) -> Vec<data::land_message::FriendListData> {
-    let path = state
-        .config
-        .data_directory
-        .join(owner_mayhem_id)
-        .join(format!("{owner_mayhem_id}.events"));
-    let events = match std::fs::read(&path) {
-        Ok(bytes) => match data::EventsMessage::decode(&bytes[..]) {
+    let path =
+        crate::mayhem_id::player_file(&state.config.data_directory, owner_mayhem_id, "events");
+    let events = match path.as_deref().map(std::fs::read) {
+        Some(Ok(bytes)) => match data::EventsMessage::decode(&bytes[..]) {
             Ok(events) => events,
             Err(err) => {
-                tracing::warn!(%err, path = %path.display(), "events soubor nelze dekódovat");
+                tracing::warn!(%err, "events soubor nelze dekódovat");
                 data::EventsMessage::default()
             }
         },
-        Err(_) => data::EventsMessage::default(),
+        _ => data::EventsMessage::default(),
     };
     let mut visitors: Vec<String> = Vec::new();
     // Návštěvníci z FriendVisits (modul 20) i z .events souboru.
@@ -355,11 +352,11 @@ async fn save_land(
         let save_path: PathBuf = match user.land_save_path.filter(|p| !p.is_empty()) {
             Some(path) => PathBuf::from(path),
             None => {
-                let path = state
-                    .config
-                    .data_directory
-                    .join(&land_id)
-                    .join(format!("{land_id}.land"));
+                let Some(path) =
+                    crate::mayhem_id::player_file(&state.config.data_directory, &land_id, "land")
+                else {
+                    return not_found_mayhem();
+                };
                 if let Err(err) = state
                     .db
                     .update_land_save_path(&land_id, &path.to_string_lossy())
@@ -373,7 +370,10 @@ async fn save_land(
 
         // Originál vytváří adresář hráče bez recursive; tady recursive,
         // aby čerstvá instalace bez data/ nespadla (vědomá odchylka).
-        let player_dir = state.config.data_directory.join(&land_id);
+        let Some(player_dir) = crate::mayhem_id::player_dir(&state.config.data_directory, &land_id)
+        else {
+            return not_found_mayhem();
+        };
         if let Err(err) = std::fs::create_dir_all(&player_dir) {
             tracing::error!(%err, dir = %player_dir.display(), "nelze vytvořit adresář hráče");
             return internal_error();
@@ -442,9 +442,8 @@ async fn save_land(
     .await
 }
 
-/// Cesta k land souboru hráče podle konvence originálu.
-pub fn default_land_path(data_directory: &Path, mayhem_id: &str) -> PathBuf {
-    data_directory
-        .join(mayhem_id)
-        .join(format!("{mayhem_id}.land"))
+/// Cesta k land souboru hráče podle konvence originálu,
+/// jen pro platné MayhemId.
+pub fn default_land_path(data_directory: &Path, mayhem_id: &str) -> Option<PathBuf> {
+    crate::mayhem_id::player_file(data_directory, mayhem_id, "land")
 }

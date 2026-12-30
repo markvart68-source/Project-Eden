@@ -36,18 +36,12 @@ fn currency_path(state: &AppState, user: &UserRecord) -> Option<PathBuf> {
     if let Some(path) = user.currency_save_path.as_deref().filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(path));
     }
-    let safe = mayhem_id
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    if !safe {
-        tracing::warn!(mayhem_id, "odměna: podezřelé MayhemId, přeskakuji");
+    let Some(path) =
+        crate::mayhem_id::player_file(&state.config.data_directory, mayhem_id, "currency")
+    else {
+        tracing::warn!("odměna: neplatné MayhemId, přeskakuji");
         return None;
-    }
-    let path = state
-        .config
-        .data_directory
-        .join(mayhem_id)
-        .join(format!("{mayhem_id}.currency"));
+    };
     if let Err(err) = state
         .db
         .update_currency_save_path(mayhem_id, &path.to_string_lossy())

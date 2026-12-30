@@ -22,14 +22,25 @@ pub fn director_router() -> Router<AppState> {
             "/{platform}/getDirectionByPackage",
             get(direction_by_package),
         )
+        .route(
+            "/{platform}/getDirectionByPackage/",
+            get(direction_by_package),
+        )
         .route("/{platform}/getDirectionByBundle", get(direction_by_bundle))
+        .route(
+            "/{platform}/getDirectionByBundle/",
+            get(direction_by_bundle),
+        )
 }
 
 pub fn user_router() -> Router<AppState> {
     Router::new()
         .route("/{platform}/getDeviceID", get(get_device_id))
+        .route("/{platform}/getDeviceID/", get(get_device_id))
         .route("/{platform}/validateDeviceID", get(validate_device_id))
+        .route("/{platform}/validateDeviceID/", get(validate_device_id))
         .route("/{platform}/getAnonUid", get(get_anon_uid))
+        .route("/{platform}/getAnonUid/", get(get_anon_uid))
 }
 
 async fn direction_by_package(

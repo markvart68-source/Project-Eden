@@ -1051,19 +1051,7 @@ fn cmd_user_ban(
 }
 
 fn town_path(config: &Config, mayhem_id: &str) -> Option<PathBuf> {
-    if mayhem_id.is_empty()
-        || !mayhem_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
-        return None;
-    }
-    Some(
-        config
-            .data_directory
-            .join(mayhem_id)
-            .join(format!("{mayhem_id}.land")),
-    )
+    crate::mayhem_id::player_file(&config.data_directory, mayhem_id, "land")
 }
 
 fn cmd_town_export(

@@ -112,8 +112,16 @@ pub fn client_ip(headers: &HeaderMap, connect_info: Option<&ConnectInfo<SocketAd
 /// Dashboard, userdash, DLC, health ani metriky sem nepatří.
 /// Odesílání ověřovacích kódů má vlastní přísnější limit.
 pub fn is_game_api_path(path: &str) -> bool {
-    if path == "/proxy/identity/progreg/code" {
+    if path == "/proxy/identity/progreg/code" || path == "/proxy/identity/progreg/code/" {
         return false;
+    }
+    // Telemetrie klienta mimo /mh: pinEvents a registrace
+    // zařízení mají stejný limit jako herní API.
+    if path == "/pinEvents"
+        || path.starts_with("/pinEvents/")
+        || (path.starts_with("/games/") && path.contains("/devices"))
+    {
+        return true;
     }
     const PREFIXES: [&str; 10] = [
         "/mh/",
@@ -134,7 +142,10 @@ pub fn is_game_api_path(path: &str) -> bool {
 pub fn is_code_send_path(path: &str) -> bool {
     matches!(
         path,
-        "/proxy/identity/progreg/code" | "/userdash/api/sendCode" | "/userdash/api/signup"
+        "/proxy/identity/progreg/code"
+            | "/proxy/identity/progreg/code/"
+            | "/userdash/api/sendCode"
+            | "/userdash/api/signup"
     )
 }
 
@@ -221,6 +232,11 @@ mod tests {
             "/connect/token",
             "/proxy/identity/personas",
             "/probe",
+            "/pinEvents",
+            "/pinEvents/",
+            "/games/48302/devices",
+            "/games/48302/devices/",
+            "/mh/link/111/users",
         ] {
             assert!(is_game_api_path(path), "{path}");
         }
