@@ -17,14 +17,14 @@ const MODS_TEXT = document.documentElement.lang === 'en' ? {
   empty: 'No mods found. Put each mod in its own subfolder of the mods folder with a mod.toml manifest and override files under dlc/.',
   directory: 'Mods folder', on: 'on', off: 'off', invalid: 'invalid',
   priority: 'priority', overrides: 'Overrides', active: 'Serving',
-  invalidFiles: 'Ignored files', conflicts: 'Conflicts',
+  invalidFiles: 'Ignored files', conflicts: 'Conflicts', warnings: 'Warnings', preview: 'Change preview', blocked: 'Not serving', targets: 'Targets', dependencies: 'Dependencies',
   wins: 'wins over', enable: 'Enable', disable: 'Disable', builtin: 'built-in, part of enabled mods',
   reloaded: 'Mod index reloaded.', saved: 'Saved.'
 } : {
   empty: 'Žádné mody. Každý mod patří do vlastní podsložky mods složky s manifestem mod.toml a override soubory pod dlc/.',
   directory: 'Složka modů', on: 'zapnutý', off: 'vypnutý', invalid: 'neplatný',
   priority: 'priorita', overrides: 'Přepisuje', active: 'Servíruje se',
-  invalidFiles: 'Ignorované soubory', conflicts: 'Konflikty',
+  invalidFiles: 'Ignorované soubory', conflicts: 'Konflikty', warnings: 'Varování', preview: 'Náhled změn', blocked: 'Neservíruje se', targets: 'Cíle', dependencies: 'Závislosti',
   wins: 'vyhrává nad', enable: 'Zapnout', disable: 'Vypnout', builtin: 'vestavěný, součást zapnutých mods',
   reloaded: 'Index modů obnoven.', saved: 'Uloženo.'
 };
@@ -47,6 +47,11 @@ function renderMods(data) {
         + (mod.overrides.length ? '<br>' + esc(MODS_TEXT.overrides) + ': ' + mod.overrides.map(esc).join(', ') : '')
         + (mod.active_overrides.length ? '<br>' + esc(MODS_TEXT.active) + ': ' + mod.active_overrides.map(esc).join(', ') : '')
         + (mod.invalid_files.length ? '<br>' + esc(MODS_TEXT.invalidFiles) + ': ' + mod.invalid_files.map(esc).join(', ') : '')
+        + (mod.blocked_reason ? '<br><strong>' + esc(MODS_TEXT.blocked) + ':</strong> ' + esc(mod.blocked_reason) : '')
+        + ((mod.targets || []).length ? '<br>' + esc(MODS_TEXT.targets) + ': ' + mod.targets.map(esc).join(', ') : '')
+        + ((mod.dependencies || []).length ? '<br>' + esc(MODS_TEXT.dependencies) + ': ' + mod.dependencies.map(esc).join(', ') : '')
+        + ((mod.warnings || []).length ? '<br>' + esc(MODS_TEXT.warnings) + ':<br>' + mod.warnings.map(esc).join('<br>') : '')
+        + ((mod.preview || []).length ? '<br>' + esc(MODS_TEXT.preview) + ':<br>' + mod.preview.map(esc).join('<br>') : '')
         + '</td><td>' + (mod.valid
           ? '<button onclick="toggleMod(\'' + esc(mod.folder) + '\',' + (!mod.enabled) + ')">'
             + esc(mod.enabled ? MODS_TEXT.disable : MODS_TEXT.enable) + '</button>'

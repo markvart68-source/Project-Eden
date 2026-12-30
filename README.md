@@ -296,7 +296,9 @@ původní DLC měnilo. Mody jsou výchozí vypnuté
 DLC. Vyšší `priority` vyhrává, při shodě abecední pořadí složky.
 V admin dashboardu v sekci **Mody** (jen plný admin) je seznam
 modů, konflikty, přepínání jednotlivých modů i celku a obnova
-indexu bez restartu. Mod nesmí přepsat config, data, databázi,
+indexu bez restartu, včetně varování linteru menu, náhledu
+změn a důvodu blokování (závislosti/revize/nejednoznačný
+SystemMenus z DLC indexu). Mod nesmí přepsat config, data, databázi,
 města, tokeny ani spustitelné soubory. Detail:
 [docs/mods.md](docs/mods.md).
 
@@ -306,7 +308,7 @@ Server má příkazy pro terminál i bez běžícího serveru:
 `project-eden-server --help`, `status`, `doctor`,
 `config validate|show`, `backup create|list|verify`,
 `user list|search|ban|unban`, `town export|import|analyze`, `import`,
-`dlc check|index|build`, `update check`, `logs tail`,
+`dlc check|index|build`, `mods preview`, `rgb check|encode|decode`, `update check`, `logs tail`,
 `crash list|show|dump`, `event list|schedule` a `db …`.
 Autocomplete pro bash, zsh, fish a PowerShell nainstaluje
 `project-eden-server completions install <shell>`. Stejná

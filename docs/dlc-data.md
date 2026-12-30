@@ -43,6 +43,30 @@ python3 tools/generate_game_data.py <cesta>/Main/gamescripts
   ohlásí. Exit kód CLI 0 = DLC úplné, 1 = nálezy/chybí
   manifest, 2 = chyba použití.
 
+- **Validátor balíčků** (rozšíření `dlc check`, dashboard
+  *DLC* i CLI): BGrm index (položka `0`, magic `BGrm`),
+  vnořený ZIP (položka `1`, musí jít otevřít), shoda
+  názvů index ↔ disk včetně složky z `LocalDir`,
+  duplicity (v indexu, názvů balíčků ve víc složkách
+  i položek včetně přesných duplicit z centrálního
+  adresáře), velikosti (`FileSize` i
+  `UncompressedFileSize` vs. vnořený ZIP), jazyk
+  textpoolů, verze verzovaných indexů a počáteční
+  balíčky (SystemMenus/gamescripts/textpool, případně
+  označené `initial`). **Jen hlášení** (chyby/varování/
+  informace v reportu), nikdy automatické opravy;
+  význam `ok` (úplnost proti manifestu) a exit kódu
+  se nemění.
+- **Pozorovatelnost stahování DLC**: dokončená
+  a přerušená stažení (stream pozná nedoslaný zbytek),
+  `404` na verzované indexy podle názvu a detekce
+  smyčky opakovaného stahování (5 plných stažení téhož
+  balíčku za 10 minut = klient balíček pravděpodobně
+  odmítá kvůli velikosti/CRC a stahuje dokola).
+  Agreguje se jen podle názvu souboru, **bez IP**;
+  souhrn je v admin dashboardu *General* a v `/metrics`
+  (`dlc_downloads_total`, `dlc_download_loops_total`).
+
 ### Servírování DLC a cache hlavičky
 
 Soubory z `dlc/` server servíruje pod `/dlc/...` (případně

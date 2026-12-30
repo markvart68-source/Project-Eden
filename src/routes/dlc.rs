@@ -44,6 +44,15 @@
 //! pokračovat přes hlavní index. Hlavní index se proto
 //! servíruje jen pod svým vlastním názvem a indexy mají
 //! `no-cache`, aby špatná odpověď nezůstávala v cache.
+//!
+//! Pozorovatelnost (dávka 2): dokončená/přerušená stažení,
+//! `404` na verzované indexy a smyčky opakovaného
+//! stahování téhož balíčku agreguje
+//! [`crate::diagnostics::Diagnostics`] jen podle názvu
+//! souboru (bez IP) pro dashboard a `/metrics`
+//! (`dlc_downloads_total`, `dlc_download_loops_total`).
+//! Přerušení pozná stream souboru: drop s nedoslaným
+//! zbytkem = klient stažení nedokončil.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -532,10 +541,20 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 /// Obslouží lokální soubor streamovaně s cache hlavičkami,
 /// případně `304` / `206` / `416`. `None`, když soubor
 /// neexistuje / není soubor.
+fn dlc_kind(name: &str) -> &'static str {
+    if is_index_name(name) {
+        "index"
+    } else {
+        "package"
+    }
+}
+
 async fn serve_local_file(
     path: &Path,
     headers: &HeaderMap,
     cache_control: &'static str,
+    diagnostics: &std::sync::Arc<crate::diagnostics::Diagnostics>,
+    name: &str,
 ) -> Option<Response> {
     let mut file = tokio::fs::File::open(path).await.ok()?;
     let metadata = file.metadata().await.ok()?;
@@ -544,6 +563,7 @@ async fn serve_local_file(
     }
     let validators = Validators::from_metadata(&metadata, cache_control);
     if is_not_modified(headers, &validators) {
+        diagnostics.record_dlc("not_modified", dlc_kind(name), name);
         return Some(validators.not_modified_response());
     }
     let len = metadata.len();
@@ -575,6 +595,10 @@ async fn serve_local_file(
         file,
         buf: vec![0u8; 64 * 1024],
         remaining: length,
+        diagnostics: diagnostics.clone(),
+        name: name.to_owned(),
+        is_range: matches!(range, RangeRequest::Satisfiable(..)),
+        finished: false,
     };
     let status = if matches!(range, RangeRequest::Satisfiable(..)) {
         StatusCode::PARTIAL_CONTENT
@@ -607,6 +631,7 @@ async fn serve_dlc(
     headers: HeaderMap,
 ) -> Response {
     let Some(relative) = safe_relative(&path) else {
+        state.diagnostics.record_dlc("not_found", "package", &path);
         return not_found_response();
     };
     let root = dlc_dir(&state);
@@ -622,8 +647,14 @@ async fn serve_dlc(
     // klient ani proxy nesmí držet starou verzi balíčku,
     // revalidace přes ETag vrátí levné 304.
     if let Some(override_path) = state.mods.override_path(&relative)
-        && let Some(response) =
-            serve_local_file(&override_path, &headers, INDEX_CACHE_CONTROL).await
+        && let Some(response) = serve_local_file(
+            &override_path,
+            &headers,
+            INDEX_CACHE_CONTROL,
+            &state.diagnostics,
+            file_name(&relative),
+        )
+        .await
     {
         metrics::counter!("dlc_requests_total", "result" => "mod_override").increment(1);
         return response;
@@ -634,7 +665,14 @@ async fn serve_dlc(
     // DLC. Zkusí se upstream, jinak chyba místo části.
     let cache_incomplete = local_package_incomplete(&root, &relative, &local_path);
     if !cache_incomplete
-        && let Some(response) = serve_local_file(&local_path, &headers, cache_control).await
+        && let Some(response) = serve_local_file(
+            &local_path,
+            &headers,
+            cache_control,
+            &state.diagnostics,
+            file_name(&relative),
+        )
+        .await
     {
         return response;
     }
@@ -646,8 +684,18 @@ async fn serve_dlc(
     if upstream.is_empty() || !(upstream.starts_with("https://") || upstream.starts_with("http://"))
     {
         if cache_incomplete {
+            state.diagnostics.record_dlc(
+                "upstream_error",
+                dlc_kind(file_name(&relative)),
+                file_name(&relative),
+            );
             return (StatusCode::BAD_GATEWAY, "DLC package incomplete").into_response();
         }
+        state.diagnostics.record_dlc(
+            "not_found",
+            dlc_kind(file_name(&relative)),
+            file_name(&relative),
+        );
         return not_found_response();
     }
 
@@ -662,6 +710,11 @@ async fn serve_dlc(
                 _ => Validators::from_bytes(&bytes, cache_control),
             };
             if is_not_modified(&headers, &validators) {
+                state.diagnostics.record_dlc(
+                    "not_modified",
+                    dlc_kind(file_name(&relative)),
+                    file_name(&relative),
+                );
                 return validators.not_modified_response();
             }
             bytes_response(bytes, content_type(&local_path), &headers, &validators)
@@ -772,6 +825,11 @@ async fn fetch_upstream(
         Ok(response) if response.status().is_success() => response,
         Ok(response) => {
             tracing::warn!(%url, status = %response.status(), "DLC upstream vrátil chybu");
+            state.diagnostics.record_dlc(
+                "not_found",
+                dlc_kind(file_name(relative)),
+                file_name(relative),
+            );
             return Err((StatusCode::NOT_FOUND, "Do'h! Error 404").into_response());
         }
         Err(err) => {
@@ -828,6 +886,11 @@ async fn fetch_upstream(
         tokio::fs::remove_file(&tmp_path).await.ok();
     }
     metrics::counter!("dlc_requests_total", "result" => "downloaded").increment(1);
+    state.diagnostics.record_dlc(
+        "downloaded",
+        dlc_kind(file_name(relative)),
+        file_name(relative),
+    );
     tracing::info!(%url, size = bytes.len(), "DLC staženo do cache");
     Ok(bytes)
 }
@@ -838,6 +901,29 @@ struct FileStream {
     buf: Vec<u8>,
     /// Kolik bajtů ještě smí odejít (deklarovaná délka).
     remaining: u64,
+    /// Agregace dokončených/přerušených stažení (bez IP).
+    diagnostics: std::sync::Arc<crate::diagnostics::Diagnostics>,
+    name: String,
+    is_range: bool,
+    finished: bool,
+}
+
+impl Drop for FileStream {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        // Doslaný celý rozsah = dokončené stažení (plné
+        // vstupuje do detekce smyčky); nedoslaný zbytek =
+        // klient stažení přerušil.
+        let result = if self.remaining == 0 {
+            if self.is_range { "range" } else { "completed" }
+        } else {
+            "interrupted"
+        };
+        self.diagnostics
+            .record_dlc(result, dlc_kind(&self.name), &self.name);
+    }
 }
 
 impl futures_core::Stream for FileStream {

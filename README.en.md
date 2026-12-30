@@ -312,7 +312,7 @@ The server has terminal commands that also work without a
 running server: `project-eden-server --help`, `status`,
 `doctor`, `config validate|show`, `backup create|list|verify`,
 `user list|search|ban|unban`, `town export|import|analyze`, `import`,
-`dlc check|index|build`, `update check`, `logs tail`,
+`dlc check|index|build`, `mods preview`, `rgb check|encode|decode`, `update check`, `logs tail`,
 `crash list|show|dump`, `event list|schedule` and `db …`.
 Install bash, zsh, fish or PowerShell completions with
 `project-eden-server completions install <shell>`. The same

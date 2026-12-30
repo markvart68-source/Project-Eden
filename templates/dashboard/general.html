@@ -47,6 +47,9 @@
 <h2>{{ ui.t.telemetry_title }}</h2>
 <p class="dash-msg">{{ ui.t.telemetry_intro }}</p>
 <ul id="telemetry-counts"><li>{{ ui.t.loading }}</li></ul>
+<h2>{{ ui.t.dlc_downloads_title }}</h2>
+<p class="dash-msg">{{ ui.t.dlc_downloads_intro }}</p>
+<ul id="dlc-downloads"><li>{{ ui.t.loading }}</li></ul>
 <h2>{{ ui.t.updates }}</h2>
 <div class="stats-grid">
   <div class="stat-card"><div class="stat-content">
@@ -104,6 +107,33 @@ async function loadStats(){
     const li = document.createElement('li');
     li.textContent = row.endpoint + ' / ' + row.kind + ' × ' + row.count;
     telemetry.appendChild(li);
+  }
+  const dlc = document.getElementById('dlc-downloads');
+  dlc.textContent = '';
+  const dlcData = r.data.dlcDownloads || {};
+  const dlcRows = [];
+  if (dlcData.completed || dlcData.interrupted || dlcData.not_found || dlcData.range || dlcData.not_modified) {
+    dlcRows.push('completed × ' + (dlcData.completed || 0)
+      + ', interrupted × ' + (dlcData.interrupted || 0)
+      + ', range × ' + (dlcData.range || 0)
+      + ', 304 × ' + (dlcData.not_modified || 0)
+      + ', 404 × ' + (dlcData.not_found || 0));
+  }
+  for (const row of (dlcData.versioned_index_not_found || [])) {
+    dlcRows.push('404 ' + row.path + ' × ' + row.count);
+  }
+  for (const row of (dlcData.loops || [])) {
+    dlcRows.push('loop ' + row.path + ' × ' + row.count);
+  }
+  if (!dlcRows.length) {
+    const li = document.createElement('li');
+    li.textContent = '{{ ui.t.dlc_downloads_empty }}';
+    dlc.appendChild(li);
+  }
+  for (const row of dlcRows) {
+    const li = document.createElement('li');
+    li.textContent = row;
+    dlc.appendChild(li);
   }
 }
 async function setRunning(start){

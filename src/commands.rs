@@ -253,8 +253,8 @@ pub const COMMANDS: &[CommandSpec] = &[
         "DLC",
         ["dlc", "check"],
         "dlc check [--config <config.toml>]",
-        "Porovná DLC složku proti manifestu DLCIndex-Main.xml, jen čtení.",
-        "Compare the DLC folder against the DLCIndex-Main.xml manifest, read-only.",
+        "Porovná DLC složku proti manifestu DLCIndex-Main.xml a zvaliduje balíčky (BGrm, vnořený ZIP, názvy, duplicity, velikosti, jazyk, verze, počáteční balíčky), jen čtení a hlášení.",
+        "Compare the DLC folder against the DLCIndex-Main.xml manifest and validate packages (BGrm, nested ZIP, names, duplicates, sizes, language, versions, initial packages), read-only report.",
         "project-eden-server dlc check"
     ),
     cmd!(
@@ -283,6 +283,42 @@ pub const COMMANDS: &[CommandSpec] = &[
         "Nainstaluje ukázkový mod title screenu Project Eden (pozadí a logo jako .rgb ve variantách pro zařízení, titlescreen.mnt/.mns a override balíček SystemMenus) do mods složky. Mod je zapnutý a při zapnutí mods_enabled se nainstaluje i sám; příkaz je jen předinstalace.",
         "Install the example Project Eden title screen mod (background and logo as .rgb in device variants, titlescreen.mnt/.mns and a SystemMenus override package) into the mods folder. The mod is enabled and also installs itself when mods_enabled is turned on; this command is only a pre-install.",
         "project-eden-server mods install-title-screen"
+    ),
+    cmd!(
+        "Mody",
+        "Mods",
+        ["mods", "preview"],
+        "mods preview <název> [--mods-dir <cesta>] [--config <config.toml>]",
+        "Náhled změn modu na výslovnou žádost: override balíčky proti DLC a override indexy, které by se vygenerovaly. Nic nezapisuje ani nezapíná.",
+        "Preview a mod's changes on explicit request: override packages vs. the DLC and the index overrides that would be generated. Writes and enables nothing.",
+        "project-eden-server mods preview muj-mod"
+    ),
+    cmd!(
+        "DLC",
+        "DLC",
+        ["rgb", "check"],
+        "rgb check <cesta> [--txt <cesta>]",
+        "Zvaliduje DLC .rgb grafiku: hlavička, formát RGBA4444/8888, velikost a logická velikost ze sidecaru .txt. Jen hlášení.",
+        "Validate DLC .rgb artwork: header, RGBA4444/8888 format, size and logical size from the .txt sidecar. Report only.",
+        "project-eden-server rgb check pozadi.rgb"
+    ),
+    cmd!(
+        "DLC",
+        "DLC",
+        ["rgb", "encode"],
+        "rgb encode <cesta> <cesta> [--kind menu|sprite|photo|auto] [--format auto|4444|8888]",
+        "Převede PNG na DLC .rgb + sidecar .txt; formát se volí podle typu grafiky (menu RGBA4444, sprite/foto RGBA8888).",
+        "Convert a PNG to DLC .rgb plus a .txt sidecar; the format follows the artwork kind (menu RGBA4444, sprite/photo RGBA8888).",
+        "project-eden-server rgb encode pozadi.png pozadi.rgb --kind menu"
+    ),
+    cmd!(
+        "DLC",
+        "DLC",
+        ["rgb", "decode"],
+        "rgb decode <cesta> <cesta>",
+        "Převede DLC .rgb grafiku na PNG.",
+        "Convert DLC .rgb artwork to PNG.",
+        "project-eden-server rgb decode pozadi.rgb pozadi.png"
     ),
     cmd!(
         "Eventy",

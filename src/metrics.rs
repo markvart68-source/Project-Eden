@@ -70,6 +70,14 @@ fn describe() {
     );
     metrics::describe_counter!("dlc_requests_total", "DLC file requests by result");
     metrics::describe_counter!(
+        "dlc_downloads_total",
+        "DLC downloads by result and kind (index/package), aggregated without IPs"
+    );
+    metrics::describe_counter!(
+        "dlc_download_loops_total",
+        "Detected DLC re-download loops by package name (no IPs)"
+    );
+    metrics::describe_counter!(
         "town_viewer_layout_cache_hits_total",
         "Town viewer layout cache hits"
     );
@@ -116,6 +124,20 @@ pub fn record_telemetry(endpoint: &str, kind: &str) {
     handle();
     let labels = [("endpoint", endpoint.to_owned()), ("kind", kind.to_owned())];
     metrics::counter!("telemetry_requests_total", &labels).increment(1);
+}
+
+/// Výsledek DLC stažení (pevný výčet + druh index/package).
+pub fn record_dlc_download(result: &str, kind: &str) {
+    handle();
+    let labels = [("result", result.to_owned()), ("kind", kind.to_owned())];
+    metrics::counter!("dlc_downloads_total", &labels).increment(1);
+}
+
+/// Detekovaná smyčka opakovaného stahování balíčku.
+pub fn record_dlc_loop(package: &str) {
+    handle();
+    let labels = [("package", package.to_owned())];
+    metrics::counter!("dlc_download_loops_total", &labels).increment(1);
 }
 
 pub fn render(uptime_secs: u64) -> String {

@@ -72,7 +72,8 @@ tlačítkem **Obnovit index modů** (nové/změněné soubory na disku).
 
 Povolené jsou jen bezpečné relativní cesty a přípony herních DLC
 komponent: `zip`, `xml`, `txt`, `json`, `rgb`, `bcell`, `bsv2`,
-`bsv3`, `png`, `jpg`, `jpeg`, `webp`, `mnt`, `mns`, `svg`.
+`bsv3`, `png`, `jpg`, `jpeg`, `webp`, `mnt`, `mns`, `svg`, `mno`, `btp`, `bga` a `wav`
+(nejvýš 64 MiB a musí začínat RIFF/WAVE hlavičkou).
 Zakázané jsou mimo jiné:
 
 - cesty do `config/`, `configs/`, `data/`, `directions/`,
@@ -123,12 +124,74 @@ převezme. Když původní balíček v DLC chybí, použije se
 fallback jen s title screen komponentami a zaloguje se
 varování. Zároveň se vygenerují override DLC indexů,
 které balíček uvádějí (kořen DLC a `dlc/dlc/`), s novou
-velikostí a CRC32, aby klient override přijal místo
-opakovaného stahování; hlavní MasterDLCIndex se nikdy
+velikostí v kilobajtech (index velikosti v bajtech
+neuvádí) a zvýšenou `Version` záznamu, aby si klient
+s cache balíček stáhl znovu; `IndexFileCRC`
+a `IndexFileSig` zůstávají původní, jejich přepsání
+klient odmítne a balíček nestáhne; hlavní MasterDLCIndex se nikdy
 nepřepisuje pod cizím názvem. Override odpovědi mají
 `Cache-Control: no-cache`, takže po zapnutí/vypnutí
 modu klient revaliduje přes ETag. Detail:
 `examples/mods/project-eden-title-screen/README.md`.
+
+## Manifest v2, linter a .rgb validace
+
+Manifest verze 2 (`manifest_version = 2`) přidává:
+
+```toml
+manifest_version = 2
+targets = ["**/SystemMenus-*.zip"]  # jen tyto balíčky smí mod přepsat
+dlc_revision_min = 400000           # rozsah revizí DLC (-rNNNNN z indexu)
+dlc_revision_max = 600000
+dependencies = ["jiny-mod"]         # složka/název; musí být zapnutý a platný
+generate_index_overrides = true     # generovat override indexů + náhled
+```
+
+Soubor mimo `targets` se neservíruje a ohlásí se jako
+varování. Chybějící/vypnutá/blokovaná závislost nebo
+revize DLC mimo rozsah mod blokuje (důvod v dashboardu,
+neservíruje se); když index provozovatele revizi
+neuvádí, rozsah se jen varovně neověří.
+`generate_index_overrides = true` je výslovná volba
+provozovatele: pro každý override balíček se vygenerují
+override DLC indexů, které balíček uvádějí (nová
+velikost v KB a `Version` +1, CRC a podpis původní,
+do `mods/.generated/`), a dashboard ukáže
+náhled změn proti původnímu DLC. Bez volby se nic
+negeneruje; náhled bez generování dá příkaz
+`project-eden-server mods preview <složka-modu>`.
+
+Menu definice (`.mnt`/`.mns`/`.mno`, volné i uvnitř
+balíčků) procházejí **varovným linterem**: vyváženost
+`StartGroup`/`EndGroup`, známá klíčová slova, odkazy na
+grafiku dostupnou v modu a fonty (`eFont_*`). Varování
+je vidět v dashboardu a logu, mod kvůli němu dál funguje
+(grafika může být v původním DLC).
+
+`.rgb` grafika se validuje včetně **obou sidecarů**
+(volný `.txt` vedle `.rgb` i `.txt` uvnitř balíčku):
+logická velikost ze sidecaru vs. hlavičková velikost,
+měřítko 2× (retina) se ohlásí zvlášť. Nástroj:
+
+```sh
+project-eden-server rgb check pozadi.rgb
+project-eden-server rgb encode pozadi.png pozadi.rgb --kind menu
+project-eden-server rgb decode pozadi.rgb pozadi.png
+```
+
+Formát se volí podle typu grafiky: menu/title screen
+RGBA4444, sprite/ikona a foto RGBA8888, `--kind auto`
+rozhodne podle počtu barev a úrovní alfy; `--format
+4444|8888` volbu přepíše. Encode zapíše i sidecar `.txt`.
+
+Cesta SystemMenus balíčku vestavěného title screen modu
+se hledá **dynamicky z DLC indexů provozovatele**
+(složka i revize), ne natvrdo. Když indexy uvádějí víc
+různých SystemMenus balíčků, mod se **nezapne** a důvod
+je v logu i dashboardu (blokovaný mod), dokud DLC není
+sjednocené na jednu revizi. Stará cesta je jen fallback
+pro DLC bez indexu i balíčku; zastaralé override
+balíčky/indexy se při obnově uklidí.
 
 ## Omezení
 
@@ -136,7 +199,8 @@ modu klient revaliduje přes ETag. Detail:
   města, měna ani účty se modem měnit nedají.
 - Klient si balíčky ověřuje proti DLC indexu (velikost/CRC).
   U vestavěného title screen modu server override indexů
-  s novou velikostí/CRC generuje sám; u vlastních modů
+  s novou velikostí v KB a zvýšenou `Version`
+  (CRC a podpis původní) generuje sám; u vlastních modů
   override balíček s jinou velikostí než v indexu může
   klient odmítnout nebo stahovat dokola, pak je potřeba
   přepsat i odpovídající index modem.
@@ -170,4 +234,16 @@ account creation menus are kept, entry `0` preserved),
 with a title-screen-only fallback and a warning when the
 original package is missing, and DLC index overrides with
 the new package size/CRC32 are generated so the client
-accepts the override.
+accepts the override. The SystemMenus path is found
+dynamically from the operator's DLC indexes; with
+several different SystemMenus packages the mod does not
+enable itself and reports the ambiguity. Manifest v2
+adds target packages, a DLC revision range, dependencies
+and opt-in index-override generation with a change
+preview (`mods preview` previews without generating).
+Menu definitions get a warning-only linter, `.rgb`
+artwork is validated with both sidecars, and
+`rgb check|encode|decode` converts artwork choosing
+RGBA4444 for menus and RGBA8888 for sprites/photos.
+The whitelist also allows `.mno`, `.btp`, `.bga` and
+`.wav` (max 64 MiB, RIFF/WAVE header).

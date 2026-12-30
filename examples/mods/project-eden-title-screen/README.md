@@ -35,8 +35,8 @@ mods/project-eden-title-screen/
       iphone/  ipad/  ipad3/  retina/
         BSE_EDEN_TitleBackground.rgb + .txt (rozměry)
         BSE_EDEN_TitleLogo.rgb + .txt (rozměry)
-    4_62_FoodWars_K7U9NJ6IH37B/
-      SystemMenus-r489034-ZQF3WHG4.zip   # override balíček
+    <složka-z-DLC-indexu>/
+      SystemMenus-<revize-z-indexu>.zip  # override balíček (dynamicky z indexu)
 ```
 
 Pozadí je návrh bez zapečených tlačítek, jména, levelu
@@ -53,8 +53,11 @@ Celý původní návrh se do repozitáře nebalí.
 
 ## Sloučení s DLC a omezení
 
-Override balíček SystemMenus se při instalaci/obnově
-sloučí s původním balíčkem z DLC složky: ostatní menu
+Cesta balíčku SystemMenus se hledá dynamicky z DLC
+indexů provozovatele (složka i revize); při víc různých
+SystemMenus balíčcích se mod nezapne a důvod se ohlásí
+v logu i dashboardu. Override balíček se při
+instalaci/obnově sloučí s původním balíčkem z DLC složky: ostatní menu
 (login, vytvoření účtu) zůstanou, nahradí se jen title
 screen komponenty a položka `0` (BGrm index) se
 převezme. Když původní balíček v DLC chybí, použije se

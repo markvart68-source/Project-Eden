@@ -33,6 +33,7 @@ const TOP_LEVEL: &[&str] = &[
     "event",
     "db",
     "mods",
+    "rgb",
     "help",
     "completions",
 ];
@@ -148,6 +149,10 @@ fn positional(args: &[String]) -> Vec<&str> {
                         | "--from"
                         | "--to"
                         | "--source"
+                        | "--format"
+                        | "--kind"
+                        | "--mods-dir"
+                        | "--txt"
                 )
             {
                 skip_next = true;
@@ -320,6 +325,132 @@ fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             run_command(&parsed, out, err)
         }
     }
+}
+
+/// `rgb check <soubor.rgb> [--txt <sidecar.txt>]`: validace
+/// hlavičky, formátu a logické velikosti ze sidecaru
+/// (výchozí sidecar je `<soubor>.txt` vedle `.rgb`).
+fn cmd_rgb_check(args: &[String], out: &mut dyn Write, err: &mut dyn Write, english: bool) -> i32 {
+    let Some(path) = positional(args).first().copied() else {
+        return usage(err, &["rgb", "check"], english);
+    };
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) => return fail(err, &format!("{path}: {e}")),
+    };
+    let sidecar_path = option(args, "--txt")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(path).with_extension("txt"));
+    let sidecar = std::fs::read_to_string(&sidecar_path).ok();
+    if sidecar.is_none() {
+        let _ = writeln!(
+            out,
+            "varování: chybí sidecar {} s rozměry",
+            sidecar_path.display()
+        );
+    }
+    let report = crate::dlc_tools::validate_rgb(&bytes, sidecar.as_deref());
+    let _ = writeln!(
+        out,
+        "{path}: {}x{} {} logická velikost {:?}",
+        report.width,
+        report.height,
+        report.format.map_or("neznámý formát", |f| f.label()),
+        report.logical
+    );
+    for warning in &report.warnings {
+        let _ = writeln!(out, "varování: {warning}");
+    }
+    for error in &report.errors {
+        let _ = writeln!(out, "CHYBA: {error}");
+    }
+    i32::from(!report.errors.is_empty())
+}
+
+/// `rgb encode <vstup.png> <výstup.rgb> [--format auto|4444|8888]
+/// [--kind menu|sprite|photo|auto]`: PNG (8bit RGB/RGBA)
+/// na DLC `.rgb` + sidecar `.txt` s rozměry. Formát se
+/// volí podle typu grafiky (menu 4444, sprite/foto 8888).
+fn cmd_rgb_encode(args: &[String], out: &mut dyn Write, err: &mut dyn Write, english: bool) -> i32 {
+    let positional = positional(args);
+    let (Some(input), Some(output)) = (positional.first(), positional.get(1)) else {
+        return usage(err, &["rgb", "encode"], english);
+    };
+    let png = match std::fs::read(input) {
+        Ok(bytes) => bytes,
+        Err(e) => return fail(err, &format!("{input}: {e}")),
+    };
+    let image = match crate::title_screen_mod::decode_png(&png) {
+        Ok(image) => image,
+        Err(message) => return fail(err, &message),
+    };
+    let kind = match option(args, "--kind").unwrap_or("auto") {
+        "menu" | "title" | "background" | "logo" => crate::dlc_tools::RgbKind::Menu,
+        "sprite" | "icon" => crate::dlc_tools::RgbKind::Sprite,
+        "photo" => crate::dlc_tools::RgbKind::Photo,
+        "auto" => crate::dlc_tools::RgbKind::Auto,
+        other => {
+            return fail(
+                err,
+                &format!("neznámý --kind {other} (menu|sprite|photo|auto)"),
+            );
+        }
+    };
+    let format = match option(args, "--format").unwrap_or("auto") {
+        "4444" => crate::dlc_tools::RgbFormat::Rgba4444,
+        "8888" => crate::dlc_tools::RgbFormat::Rgba8888,
+        "auto" => crate::dlc_tools::choose_rgb_format(&image, kind),
+        other => return fail(err, &format!("neznámý --format {other} (auto|4444|8888)")),
+    };
+    let rgb = match crate::dlc_tools::encode_rgb(&image, format) {
+        Ok(bytes) => bytes,
+        Err(message) => return fail(err, &message),
+    };
+    if let Err(e) = std::fs::write(output, &rgb) {
+        return fail(err, &format!("{output}: {e}"));
+    }
+    let sidecar = Path::new(output).with_extension("txt");
+    if let Err(e) = std::fs::write(&sidecar, format!("{},{}", image.width, image.height)) {
+        return fail(err, &format!("{}: {e}", sidecar.display()));
+    }
+    let _ = writeln!(
+        out,
+        "{output}: {}x{} {} ({} B) + sidecar {}",
+        image.width,
+        image.height,
+        format.label(),
+        rgb.len(),
+        sidecar.display()
+    );
+    0
+}
+
+/// `rgb decode <vstup.rgb> <výstup.png>`: DLC `.rgb` na PNG.
+fn cmd_rgb_decode(args: &[String], out: &mut dyn Write, err: &mut dyn Write, english: bool) -> i32 {
+    let positional = positional(args);
+    let (Some(input), Some(output)) = (positional.first(), positional.get(1)) else {
+        return usage(err, &["rgb", "decode"], english);
+    };
+    let bytes = match std::fs::read(input) {
+        Ok(bytes) => bytes,
+        Err(e) => return fail(err, &format!("{input}: {e}")),
+    };
+    let image = match crate::town_viewer_dlc::decode_rgb(&bytes) {
+        Ok(image) => image,
+        Err(message) => return fail(err, &message),
+    };
+    let png = crate::town_viewer_dlc::encode_png(&image);
+    if let Err(e) = std::fs::write(output, &png) {
+        return fail(err, &format!("{output}: {e}"));
+    }
+    let _ = writeln!(
+        out,
+        "{output}: {}x{} PNG ({} B)",
+        image.width,
+        image.height,
+        png.len()
+    );
+    0
 }
 
 fn cmd_completions(
@@ -574,7 +705,28 @@ fn run_command(parsed: &Parsed, out: &mut dyn Write, err: &mut dyn Write) -> i32
                 }
             }
         }
+        ("mods", "preview") => {
+            let Some(folder) = positional(rest).first().copied() else {
+                return usage(err, &["mods", "preview"], english);
+            };
+            let mods_dir = option(rest, "--mods-dir")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| config.mods_directory.clone());
+            match crate::mods::preview_mod(&mods_dir, &config.dlc_directory, folder) {
+                Ok(lines) => {
+                    for line in lines {
+                        let _ = writeln!(out, "{line}");
+                    }
+                    0
+                }
+                Err(message) => fail(err, &message),
+            }
+        }
         ("mods", _) => usage(err, &["mods"], english),
+        ("rgb", "check") => cmd_rgb_check(rest, out, err, english),
+        ("rgb", "encode") => cmd_rgb_encode(rest, out, err, english),
+        ("rgb", "decode") => cmd_rgb_decode(rest, out, err, english),
+        ("rgb", _) => usage(err, &["rgb"], english),
         ("update", "check") => cmd_update_check(&config, out, err),
         ("update", _) => usage(err, &["update"], english),
         ("logs", "tail") => {

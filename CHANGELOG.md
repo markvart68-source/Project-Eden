@@ -4,6 +4,42 @@
 
 ### Added
 
+- Client-analysis batch 2 (DLC and mods): the built-in
+  title screen mod now finds the SystemMenus package
+  dynamically from the operator's DLC indexes (folder and
+  revision) instead of the hardcoded old path; with
+  several different SystemMenus packages it does not
+  enable itself and reports the ambiguity in the log and
+  the dashboard (the old path is only a fallback when the
+  DLC has no index or package at all, and stale overrides
+  are cleaned up). `dlc check` gained a package validator
+  (BGrm index entry `0`, nested ZIP entry `1`, index/disk
+  name match, duplicates including exact duplicates from
+  the central directory, sizes, textpool language, index
+  versions, initial packages) that only reports and never
+  fixes anything. Mods: warning-only menu-definition
+  linter (`.mnt`/`.mns`/`.mno` group balance, known
+  keywords, graphic/font references, loose and inside
+  packages), `.rgb` validation of both sidecars (loose
+  `.txt` and inside packages, logical vs. header size,
+  2x scale note) with `rgb check|encode|decode` CLI
+  choosing RGBA4444 for menu artwork and RGBA8888 for
+  sprites/photos, whitelist extended with `.mno`, `.btp`,
+  `.bga` and `.wav` (max 64 MiB, RIFF/WAVE header), and
+  manifest v2 (`manifest_version = 2`): target packages,
+  DLC revision range, dependencies (missing/disabled/
+  blocked dependency or out-of-range revision blocks the
+  mod with a dashboard reason) and opt-in
+  `generate_index_overrides` generating index overrides
+  for any package plus a change preview (preview without
+  generating via `mods preview`). DLC download
+  observability: completed/interrupted downloads, 404s
+  on versioned indexes and re-download loop detection
+  (5 full downloads of one package in 10 minutes),
+  aggregated by file name only (no IPs) on the dashboard
+  General page and in `/metrics`
+  (`dlc_downloads_total`, `dlc_download_loops_total`).
+
 - Client-analysis batch 1 (cheap fixes): `POST
   /mh/link/{mayhemId}/users` stub returning the original
   XML `<URI>OK</URI>` with no state change; trailing-slash
@@ -23,6 +59,15 @@
   `pinEvents` and `/games/{id}/devices`.
 
 ### Fixed
+
+- DLC index override of the built-in title screen mod
+  now writes `FileSize`/`UncompressedFileSize` in
+  kilobytes like the original index (bytes made the
+  client see a package a thousand times larger, so it
+  never downloaded it) and keeps the original
+  `IndexFileCRC`/`IndexFileSig`. The package record
+  `Version` is bumped by 1 so a client with the old
+  package cached downloads it again.
 
 - Friends paging is clamped (`start` 0–1 000 000, `count`
   1–100, also in the DB layer so a negative SQLite LIMIT

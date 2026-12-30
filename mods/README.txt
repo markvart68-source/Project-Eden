@@ -1,5 +1,7 @@
 Sem patří mody: každá podsložka je jeden mod s manifestem mod.toml
-(name, version, description, priority, enabled) a soubory pod dlc/,
+(name, version, description, priority, enabled; manifest v2 navíc
+targets, dlc_revision_min/max, dependencies,
+generate_index_overrides) a soubory pod dlc/,
 které zrcadlí relativní cesty DLC a přepíšou je (menu/title screen
 balíčky, ikony, gamescripts). Původní DLC se nemění.
 Mody jsou výchozí vypnuté: zapni mods_enabled = true v config.toml
@@ -12,7 +14,9 @@ Detail: docs/mods.md. Tento soubor můžeš smazat.
 
 --- English ---
 Mods go here: each subfolder is one mod with a mod.toml manifest
-(name, version, description, priority, enabled) and files under dlc/
+(name, version, description, priority, enabled; manifest v2 also
+targets, dlc_revision_min/max, dependencies,
+generate_index_overrides) and files under dlc/
 that mirror DLC relative paths and override them (menu/title screen
 packages, icons, gamescripts). The original DLC is never changed.
 Mods are off by default: set mods_enabled = true in config.toml

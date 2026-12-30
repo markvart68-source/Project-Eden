@@ -9,6 +9,12 @@
 //! internetu nemohlo nafouknout paměť ani kardinalitu
 //! Prometheus labelů. Souhrny ukazuje admin dashboard
 //! (General) a `/metrics`.
+//!
+//! Dávka 2 přidává pozorovatelnost stahování DLC:
+//! dokončená a přerušená stažení, `404` na verzované
+//! indexy a detekci smyčky opakovaného stahování téhož
+//! balíčku. Agreguje se jen podle názvu balíčku/indexu,
+//! nikdy podle IP ani hráče.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -27,6 +33,44 @@ const UNKNOWN_SNAPSHOT_LIMIT: usize = 50;
 pub struct Diagnostics {
     unknown: Mutex<HashMap<(String, String), u64>>,
     telemetry: Mutex<HashMap<(&'static str, &'static str), u64>>,
+    dlc: Mutex<DlcDownloadStats>,
+}
+
+/// Agregace stahování DLC bez IP/hráčů: počty podle
+/// výsledku a druhu, `404` verzovaných indexů podle
+/// názvu a opakovaná plná stažení téhož balíčku
+/// (detekce smyčky, kdy klient balíček odmítá a stahuje
+/// dokola – typicky neshoda velikosti/CRC s indexem).
+#[derive(Debug, Default)]
+struct DlcDownloadStats {
+    /// (výsledek, druh index/package) -> počet.
+    counts: HashMap<(&'static str, &'static str), u64>,
+    /// Název verzovaného indexu -> počet 404.
+    versioned_index_404: HashMap<String, u64>,
+    /// Balíček -> časy dokončených plných stažení (unix s).
+    completed_full: HashMap<String, Vec<i64>>,
+    /// Balíčky, u kterých byla smyčka už ohlášena
+    /// (balíček -> čas posledního ohlášení).
+    loop_reported: HashMap<String, i64>,
+}
+
+/// Kolik plných stažení téhož balíčku v okně = smyčka.
+const DLC_LOOP_THRESHOLD: usize = 5;
+/// Okno detekce smyčky (sekundy).
+const DLC_LOOP_WINDOW_SECS: i64 = 600;
+/// Max. různých balíčků/indexů v agregaci DLC.
+const MAX_DLC_KEYS: usize = 200;
+
+/// Souhrn stahování DLC pro dashboard.
+#[derive(Debug, Clone, Serialize)]
+pub struct DlcDownloadSnapshot {
+    pub completed: u64,
+    pub interrupted: u64,
+    pub not_modified: u64,
+    pub range: u64,
+    pub not_found: u64,
+    pub versioned_index_not_found: Vec<UnknownRouteCount>,
+    pub loops: Vec<UnknownRouteCount>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -102,6 +146,108 @@ impl Diagnostics {
         crate::metrics::record_telemetry(endpoint, kind);
     }
 
+    /// Zaznamená výsledek DLC požadavku. `result` je
+    /// pevný výčet (completed/interrupted/not_modified/
+    /// range/not_found/downloaded/upstream_error),
+    /// `kind` je `index` nebo `package`, `name` jen název
+    /// souboru (bez cesty, IP ani hráče). Plné dokončené
+    /// stažení balíčku vstupuje do detekce smyčky.
+    pub fn record_dlc(&self, result: &'static str, kind: &'static str, name: &str) {
+        self.record_dlc_at(result, kind, name, unix_now());
+    }
+
+    fn record_dlc_at(&self, result: &'static str, kind: &'static str, name: &str, now: i64) {
+        crate::metrics::record_dlc_download(result, kind);
+        let mut dlc = self.dlc.lock().expect("diagnostics mutex je otrávený");
+        *dlc.counts.entry((result, kind)).or_default() += 1;
+        let name = name.rsplit('/').next().unwrap_or(name);
+        if result == "not_found" && kind == "index" && is_versioned_index_name(name) {
+            if dlc.versioned_index_404.contains_key(name)
+                || dlc.versioned_index_404.len() < MAX_DLC_KEYS
+            {
+                *dlc.versioned_index_404.entry(name.to_owned()).or_default() += 1;
+            } else {
+                *dlc.versioned_index_404
+                    .entry("{other}".to_owned())
+                    .or_default() += 1;
+            }
+        }
+        if result == "completed" && kind == "package" {
+            if !dlc.completed_full.contains_key(name) && dlc.completed_full.len() >= MAX_DLC_KEYS {
+                return;
+            }
+            let download_count = {
+                let times = dlc.completed_full.entry(name.to_owned()).or_default();
+                times.retain(|time| now - time <= DLC_LOOP_WINDOW_SECS);
+                times.push(now);
+                times.len()
+            };
+            if download_count >= DLC_LOOP_THRESHOLD {
+                let already = dlc
+                    .loop_reported
+                    .get(name)
+                    .is_some_and(|reported| now - reported <= DLC_LOOP_WINDOW_SECS);
+                if !already {
+                    dlc.loop_reported.insert(name.to_owned(), now);
+                    crate::metrics::record_dlc_loop(name);
+                    tracing::warn!(
+                        package = name,
+                        downloads = download_count,
+                        window_secs = DLC_LOOP_WINDOW_SECS,
+                        "smyčka opakovaného stahování DLC balíčku: klient ho pravděpodobně odmítá (velikost/CRC vs. index) a stahuje dokola"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Souhrn stahování DLC pro dashboard (bez IP).
+    pub fn dlc_snapshot(&self) -> DlcDownloadSnapshot {
+        let dlc = self.dlc.lock().expect("diagnostics mutex je otrávený");
+        let sum = |result: &str| {
+            dlc.counts
+                .iter()
+                .filter(|((r, _), _)| *r == result)
+                .map(|(_, count)| *count)
+                .sum()
+        };
+        let mut versioned: Vec<UnknownRouteCount> = dlc
+            .versioned_index_404
+            .iter()
+            .map(|(name, count)| UnknownRouteCount {
+                method: "404".to_owned(),
+                path: name.clone(),
+                count: *count,
+            })
+            .collect();
+        versioned.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.path.cmp(&b.path)));
+        versioned.truncate(UNKNOWN_SNAPSHOT_LIMIT);
+        let now = unix_now();
+        let mut loops: Vec<UnknownRouteCount> = dlc
+            .completed_full
+            .iter()
+            .map(|(name, times)| UnknownRouteCount {
+                method: "loop".to_owned(),
+                path: name.clone(),
+                count: times
+                    .iter()
+                    .filter(|time| now - *time <= DLC_LOOP_WINDOW_SECS)
+                    .count() as u64,
+            })
+            .filter(|row| row.count >= DLC_LOOP_THRESHOLD as u64)
+            .collect();
+        loops.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.path.cmp(&b.path)));
+        DlcDownloadSnapshot {
+            completed: sum("completed") + sum("downloaded"),
+            interrupted: sum("interrupted"),
+            not_modified: sum("not_modified"),
+            range: sum("range"),
+            not_found: sum("not_found"),
+            versioned_index_not_found: versioned,
+            loops,
+        }
+    }
+
     pub fn telemetry_snapshot(&self) -> Vec<TelemetryCount> {
         let telemetry = self
             .telemetry
@@ -118,6 +264,22 @@ impl Diagnostics {
         rows.sort_by(|a, b| a.endpoint.cmp(b.endpoint).then_with(|| a.kind.cmp(b.kind)));
         rows
     }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Verzovaný index klienta (`DLCIndex-v4-69-5-….zip`),
+/// ne hlavní `DLCIndex-Main.xml`.
+pub fn is_versioned_index_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("dlcindex")
+        && (lower.contains("-v") || lower.contains("_v"))
+        && lower.chars().any(|c| c.is_ascii_digit())
 }
 
 fn normalize_method(method: &str) -> String {
@@ -248,6 +410,41 @@ mod tests {
         assert_eq!(snapshot[0].method, "GET");
         assert_eq!(snapshot[0].path, "/mh/link/{id}/users");
         assert_eq!(snapshot[0].count, 2);
+    }
+
+    #[test]
+    fn dlc_download_aggregation_and_loop_detection() {
+        let diagnostics = Diagnostics::default();
+        // Dokončená plná stažení téhož balíčku v okně = smyčka.
+        for offset in 0..5 {
+            diagnostics.record_dlc_at(
+                "completed",
+                "package",
+                "a/SystemMenus-r1.zip",
+                1000 + offset,
+            );
+        }
+        diagnostics.record_dlc_at("completed", "package", "Other-r1.zip", 1000);
+        diagnostics.record_dlc_at("interrupted", "package", "SystemMenus-r1.zip", 1001);
+        diagnostics.record_dlc_at("not_found", "index", "DLCIndex-v4-69-5-abc.zip", 1002);
+        diagnostics.record_dlc_at("not_found", "index", "DLCIndex-v4-69-5-abc.zip", 1003);
+        diagnostics.record_dlc_at("not_found", "index", "DLCIndex-Main.xml", 1004);
+        diagnostics.record_dlc_at("range", "package", "SystemMenus-r1.zip", 1005);
+        let snapshot = diagnostics.dlc_snapshot();
+        assert_eq!(snapshot.completed, 6);
+        assert_eq!(snapshot.interrupted, 1);
+        assert_eq!(snapshot.range, 1);
+        assert_eq!(snapshot.not_found, 3);
+        assert_eq!(snapshot.versioned_index_not_found.len(), 1);
+        assert_eq!(snapshot.versioned_index_not_found[0].count, 2);
+        // Smyčka se počítá z časů v okně vůči "teď"; testovací
+        // časy jsou v minulosti, takže snapshot smyčku neukáže,
+        // ale záznam o ohlášení existuje.
+        assert!(snapshot.loops.is_empty());
+        let dlc = diagnostics.dlc.lock().unwrap();
+        assert!(dlc.loop_reported.contains_key("SystemMenus-r1.zip"));
+        assert!(is_versioned_index_name("DLCIndex-v4-69-5-abc.zip"));
+        assert!(!is_versioned_index_name("DLCIndex-Main.xml"));
     }
 
     #[test]

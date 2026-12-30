@@ -24,7 +24,11 @@ Použití:
       [--textpool-lang <lang>]
 
 Příkazy:
-  check   Porovná dlc/ proti manifestu DLCIndex-Main.xml (jen čtení)
+  check   Porovná dlc/ proti manifestu DLCIndex-Main.xml a
+          zvaliduje balíčky (BGrm index, vnořený ZIP, shoda
+          názvů, duplicity, velikosti, jazyk, verze indexů,
+          počáteční balíčky). Jen čtení a hlášení, nic se
+          neopravuje.
   build   Sestaví nové DLC: zkopíruje úplné DLC z --base, přes něj
           opravené gamescripty (do Main/gamescripts) a textpooly
           (do Main/textpools-<lang>, výchozí en), přegeneruje
@@ -95,6 +99,7 @@ fn run(args: &[String], config_path: PathBuf, out: &mut dyn Write, err: &mut dyn
                     "Manifest DLCIndex-Main.xml ve složce chybí – úplnost nelze ověřit."
                 );
                 let _ = writeln!(out, "Souborů ve složce: {}", report.scanned_files);
+                print_validation(out, &report.validation);
                 return 1;
             }
             let _ = writeln!(
@@ -125,6 +130,7 @@ fn run(args: &[String], config_path: PathBuf, out: &mut dyn Write, err: &mut dyn
                     report.extra_files.join(", ")
                 );
             }
+            print_validation(out, &report.validation);
             let _ = writeln!(
                 out,
                 "{}",
@@ -141,6 +147,27 @@ fn run(args: &[String], config_path: PathBuf, out: &mut dyn Write, err: &mut dyn
             let _ = write!(err, "{HELP}");
             2
         }
+    }
+}
+
+/// Výpis validátoru balíčků (jen hlášení).
+fn print_validation(out: &mut dyn Write, validation: &crate::dlc_tools::PackageValidationReport) {
+    let _ = writeln!(
+        out,
+        "Validátor balíčků: {} indexů, {} balíčků, {} chyb, {} varování",
+        validation.indexes_checked,
+        validation.packages_checked,
+        validation.errors.len(),
+        validation.warnings.len()
+    );
+    for error in &validation.errors {
+        let _ = writeln!(out, "  CHYBA {error}");
+    }
+    for warning in &validation.warnings {
+        let _ = writeln!(out, "  varování {warning}");
+    }
+    for info in &validation.infos {
+        let _ = writeln!(out, "  info {info}");
     }
 }
 
@@ -228,6 +255,7 @@ fn cmd_build(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                     check.extra_files_total
                 );
             }
+            print_validation(out, &check.validation);
             let _ = writeln!(
                 out,
                 "{}",

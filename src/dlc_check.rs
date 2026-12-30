@@ -1,6 +1,13 @@
 //! Kontrola úplnosti DLC složky proti manifestu
 //! `DLCIndex-Main.xml` (jen čtení).
 //!
+//! Dávka 2 přidává validátor balíčků
+//! ([`crate::dlc_tools::validate_dlc_packages`]): BGrm
+//! index, vnořený ZIP, shoda názvů, duplicity, velikosti,
+//! jazyk, verze indexů a počáteční balíčky. Jen hlášení
+//! v poli `validation`, nic se neopravuje a význam `ok`
+//! (úplnost proti manifestu) se nemění.
+//!
 //! Manifest obsahuje balíčky (`<Package>`) s názvem souboru
 //! (`Main:<soubor>`), velikostí a CRC32. Kontrola porovná
 //! složku `dlc/` s manifestem: chybějící soubory, rozdílné
@@ -48,6 +55,9 @@ pub struct DlcCheckReport {
     /// True, když manifest existuje a nejsou žádné nálezy
     /// (soubory navíc samy o sobě chybu nedělají).
     pub ok: bool,
+    /// Validátor balíčků (dávka 2): jen hlášení, `ok`
+    /// výše nemění.
+    pub validation: crate::dlc_tools::PackageValidationReport,
 }
 
 fn attr(tag: &str, name: &str) -> Option<String> {
@@ -187,6 +197,7 @@ pub fn check_dlc_directory(directory: &Path) -> DlcCheckReport {
         unverified: Vec::new(),
         scanned_files: scanned.len(),
         ok: false,
+        validation: crate::dlc_tools::validate_dlc_packages(directory),
     };
 
     let mut expected: HashSet<String> = HashSet::new();
