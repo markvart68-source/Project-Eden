@@ -44,7 +44,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p package/configs package/directions package/dlc package/data package/deploy package/assets/town-viewer
+          mkdir -p package/configs package/directions package/dlc package/data package/deploy package/assets/town-viewer package/mods
           cp target/release/project-eden-server package/
           chmod +x package/project-eden-server
           cp start-ubuntu.sh setup-ubuntu.sh package/
@@ -54,6 +54,7 @@ jobs:
           cp -r directions/. package/directions/
           cp dlc/README.txt package/dlc/
           cp data/README.txt package/data/
+          cp mods/README.txt package/mods/
           cp assets/town-viewer/README.txt package/assets/town-viewer/
           cp config.example.toml README.md CHANGELOG.md LICENSE package/
           tar -czf "Project-Eden-${TAG}-ubuntu-x64.tar.gz" -C package .
@@ -100,7 +101,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force package/configs, package/directions, package/dlc, package/data, package/assets/town-viewer | Out-Null
+          New-Item -ItemType Directory -Force package/configs, package/directions, package/dlc, package/data, package/assets/town-viewer, package/mods | Out-Null
           Copy-Item launcher/target/release/Project-Eden.exe package/
           Copy-Item target/release/project-eden-server.exe package/
           Copy-Item start-windows.bat package/
@@ -108,6 +109,7 @@ jobs:
           Copy-Item -Recurse directions/* package/directions/
           Copy-Item dlc/README.txt package/dlc/
           Copy-Item data/README.txt package/data/
+          Copy-Item mods/README.txt package/mods/
           Copy-Item assets/town-viewer/README.txt package/assets/town-viewer/
           Copy-Item config.example.toml, README.md, CHANGELOG.md, LICENSE package/
           Compress-Archive -Path package/* -DestinationPath "Project-Eden-$env:TAG-windows-x64.zip"
