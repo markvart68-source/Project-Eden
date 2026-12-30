@@ -23,10 +23,15 @@ python3 tools/generate_game_data.py <cesta>/Main/gamescripts
 - **Editor měn** u měny se stropem varuje a nastavení nad
   strop vyžaduje potvrzení navíc (API bez potvrzení odmítne
   s `needs_confirmation`).
-- **Katalog historických eventů** (146 eventů z DLC
-  gameconfig dat) je v sekci Event jako předvolby
-  plánování: výběr eventu předvyplní název plánu, herní čas
-  a délku okna podle původního eventu včetně aktů.
+- **Katalog historických eventů** (146 eventů) je v sekci
+  Event jako předvolby plánování: výběr eventu předvyplní
+  název plánu, herní čas a délku okna podle původního
+  eventu včetně aktů. Preset vzniká z více zdrojů
+  (gameconfig, dates, specialevents, menuconfig,
+  notifications) a začátek/konec/akty jsou **odhad**, ne
+  záruka chování klienta; u presetu je předkontrola, jestli
+  provozovatelovo DLC obsahuje stopy eventu
+  (`found`/`not-found`/`unknown`).
 - **Prohlížeč herních dat** (admin dashboard *Herní data*,
   v user dashboardu sekce *Prohlížeč herních dat*) umí
   vyhledávat budovy, postavy, joby, questy a měny podle ID

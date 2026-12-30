@@ -4,6 +4,36 @@
 
 ### Added
 
+- Client-analysis batch 3 (friends and events): friend
+  invitations in every path (game API, identity, legacy,
+  dashboard) now resolve MayhemId/UserId/personaId to
+  MayhemId in one place, reject a nonexistent target and
+  inviting yourself, and are created transactionally (a
+  mutual invitation is accepted both ways at once). The
+  `Friends` table is migrated on startup (deduplication,
+  self/empty rows removed, asymmetric accepted/pending
+  relationships repaired, a
+  `users.db.pre-friends-migration-*.bak` backup written
+  before any row is touched) and gains a unique index on
+  the player pair. Friend events (`.events`) are written
+  atomically under a per-player lock with caps (200 events
+  and 1 MiB per player, 64 KiB per event) and a 30-day
+  TTL; a corrupt file is quarantined as
+  `.events.corrupt-<time>` instead of being silently
+  dropped. Reading events requires the owner's token and
+  posting requires the sender's token matching
+  `fromPlayerId`. friendData is deterministic (oldest
+  relationships first, cap 50 kept), includes friends
+  without a land/friendData with minimal data, and the
+  friend-action count is now filled for the town owner
+  too; friend visits/actions in the DB are cleaned up
+  after 90 days. The historical event catalog now combines
+  gameconfig, dates, specialevents, menuconfig and
+  notifications per preset, labels its start/end/acts as
+  an estimate, and pre-checks whether the operator's DLC
+  contains traces of the event
+  (`found`/`not-found`/`unknown`).
+
 - Client-analysis batch 2 (DLC and mods): the built-in
   title screen mod now finds the SystemMenus package
   dynamically from the operator's DLC indexes (folder and

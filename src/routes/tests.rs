@@ -516,7 +516,12 @@ async fn events_roundtrip_and_clear_on_save() {
     assert_eq!(status, StatusCode::OK);
     assert!(text(&body).contains("<WholeLandUpdateResponse/>"));
 
-    let (status, body) = call(&fx.app, "GET", base, None, Body::empty()).await;
+    // GET eventů vyžaduje token vlastníka.
+    let (status, _) = call(&fx.app, "GET", base, None, Body::empty()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = call(&fx.app, "GET", base, Some("token-b"), Body::empty()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = call(&fx.app, "GET", base, Some("token-a"), Body::empty()).await;
     assert_eq!(status, StatusCode::OK);
     let events = data::EventsMessage::decode(body.as_slice()).unwrap();
     assert_eq!(events.event.len(), 1);
@@ -537,7 +542,7 @@ async fn events_roundtrip_and_clear_on_save() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (status, body) = call(&fx.app, "GET", base, None, Body::empty()).await;
+    let (status, body) = call(&fx.app, "GET", base, Some("token-a"), Body::empty()).await;
     assert_eq!(status, StatusCode::OK);
     let events = data::EventsMessage::decode(body.as_slice()).unwrap();
     assert!(events.event.is_empty());
@@ -1086,17 +1091,17 @@ async fn batch1_link_stub_slashes_paging_personas_events_diagnostics() {
     assert!(text(&body).contains("Homer"));
 
     // 5) Eventy: traversal v URL i v těle nic nezapíše
-    //    mimo datový adresář a vrátí prázdné/úspěch.
-    let (status, body) = call(
+    //    mimo datový adresář; GET bez tokenu vlastníka
+    //    (dávka 3) odmítne.
+    let (status, _) = call(
         &fx.app,
         "GET",
         "/mh/games/bg_gameserver_plugin/event/..%2F..%2Fsecret/protoland/",
-        None,
+        Some("token-a"),
         Body::empty(),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.is_empty() || data::EventsMessage::decode(body.as_slice()).is_ok());
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     let evil = data::EventMessage {
         to_player_id: Some("../../evil".to_owned()),
         from_player_id: Some("111".to_owned()),
@@ -1175,4 +1180,108 @@ async fn batch1_link_stub_slashes_paging_personas_events_diagnostics() {
         "{codes:?}"
     );
     assert!(codes.contains(&"dashboard_http"), "{codes:?}");
+}
+
+#[tokio::test]
+async fn batch3_friends_events_hardening() {
+    let fx = fixture();
+    // friendData GET: Marge (222) nemá land, přesto se vrátí
+    // s minimálními daty; řazení deterministické.
+    let (status, body) = call(
+        &fx.app,
+        "GET",
+        "/mh/games/bg_gameserver_plugin/friendData/origin",
+        Some("token-a"),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let response = data::GetFriendDataResponse::decode(body.as_slice()).unwrap();
+    assert_eq!(response.friend_data.len(), 1);
+    assert_eq!(response.friend_data[0].friend_id.as_deref(), Some("222"));
+    let friend_data = response.friend_data[0].friend_data.as_ref().unwrap();
+    assert_eq!(friend_data.name.as_deref(), Some("Marge"));
+    assert_eq!(friend_data.level, Some(1));
+
+    // Pozvánka přes UserId cíle (1003 = Bart) se uloží na MayhemId;
+    // sám sobě a neexistující cíl se odmítnou.
+    let (status, body) = call(
+        &fx.app,
+        "POST",
+        "/mh/games/bg_gameserver_plugin/friendData/origin",
+        Some("token-a"),
+        Body::from(r#"{"personaId":1003}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["status"], "pending");
+    assert_eq!(
+        fx.state.db.friend_status("111", "333").unwrap().as_deref(),
+        Some("pending")
+    );
+    let (status, _) = call(
+        &fx.app,
+        "POST",
+        "/mh/games/bg_gameserver_plugin/friendData/origin",
+        Some("token-a"),
+        Body::from(r#"{"toId":"1001"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = call(
+        &fx.app,
+        "POST",
+        "/mh/games/bg_gameserver_plugin/friendData/origin",
+        Some("token-a"),
+        Body::from(r#"{"toId":"9999"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(fx.state.db.friend_status("111", "9999").unwrap(), None);
+
+    // Event s cizím fromPlayerId (token Marge, tělo tvrdí Homer)
+    // se odmítne; se správným odesílatelem projde a vlastník
+    // vidí počet akcí i ve vlastním městě.
+    let base = "/mh/games/bg_gameserver_plugin/event/111/protoland/";
+    let spoofed = data::EventMessage {
+        from_player_id: Some("111".to_owned()),
+        to_player_id: Some("111".to_owned()),
+        ..Default::default()
+    };
+    let (status, _) = call(
+        &fx.app,
+        "POST",
+        base,
+        Some("token-b"),
+        Body::from(spoofed.encode_to_vec()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let legit = data::EventMessage {
+        from_player_id: Some("1002".to_owned()),
+        to_player_id: Some("1001".to_owned()),
+        ..Default::default()
+    };
+    let (status, _) = call(
+        &fx.app,
+        "POST",
+        base,
+        Some("token-b"),
+        Body::from(legit.encode_to_vec()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = call(
+        &fx.app,
+        "GET",
+        "/mh/games/bg_gameserver_plugin/protoland/111",
+        Some("token-a"),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let land = data::LandMessage::decode(body.as_slice()).unwrap();
+    let count = land.all_friend_actions_count.unwrap();
+    assert_eq!(count.count, Some(1));
 }

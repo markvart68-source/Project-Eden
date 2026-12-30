@@ -253,20 +253,20 @@ async fn get_land(
                 }
             }
             land.friend_list_data = visitor_friend_list(&state, &owner_mayhem_id);
-            // Souhrn akcí přátel z DB/.events (allFriendActionsCount).
-            let summary = crate::friend_visits::get_friend_actions_summary(
-                &state.db,
-                &state.config.data_directory,
-                &owner_mayhem_id,
-            );
-            if summary.total_actions > 0 {
-                land.all_friend_actions_count = Some(data::land_message::FriendActionCount {
-                    time: Some(summary.last_action_time),
-                    count: Some(summary.total_actions as i32),
-                    ..Default::default()
-                });
-            }
         }
+        // Souhrn akcí přátel z DB/.events (allFriendActionsCount)
+        // se plní i vlastníkovi při načtení vlastního města,
+        // ne jen návštěvě přítele.
+        let summary = crate::friend_visits::get_friend_actions_summary(
+            &state.db,
+            &state.config.data_directory,
+            &owner_mayhem_id,
+        );
+        land.all_friend_actions_count = Some(data::land_message::FriendActionCount {
+            time: Some(summary.last_action_time),
+            count: Some(summary.total_actions as i32),
+            ..Default::default()
+        });
         protobuf_response(&land)
     })
     .await
@@ -285,18 +285,11 @@ fn visitor_friend_list(
     state: &AppState,
     owner_mayhem_id: &str,
 ) -> Vec<data::land_message::FriendListData> {
-    let path =
-        crate::mayhem_id::player_file(&state.config.data_directory, owner_mayhem_id, "events");
-    let events = match path.as_deref().map(std::fs::read) {
-        Some(Ok(bytes)) => match data::EventsMessage::decode(&bytes[..]) {
-            Ok(events) => events,
-            Err(err) => {
-                tracing::warn!(%err, "events soubor nelze dekódovat");
-                data::EventsMessage::default()
-            }
-        },
-        _ => data::EventsMessage::default(),
-    };
+    let events = crate::friend_events::load_events(
+        &state.config.data_directory,
+        owner_mayhem_id,
+        super::common::now_secs(),
+    );
     let mut visitors: Vec<String> = Vec::new();
     // Návštěvníci z FriendVisits (modul 20) i z .events souboru.
     for visit in crate::friend_visits::get_friend_visitors(&state.db, owner_mayhem_id, 50) {
@@ -304,7 +297,7 @@ fn visitor_friend_list(
             visitors.push(visit.visitor_mayhem_id);
         }
     }
-    for event in events.event {
+    for event in events {
         if let Some(from) = event.from_player_id
             && !visitors.contains(&from)
         {

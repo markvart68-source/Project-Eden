@@ -20,7 +20,7 @@ use super::common::{
     blocking, iso8601_utc, now_secs, protobuf_response, request_token, safe_display_name,
 };
 use crate::app::AppState;
-use crate::db::FriendEntry;
+use crate::db::{FriendEntry, InviteOutcome};
 use crate::proto::data;
 
 pub fn router() -> Router<AppState> {
@@ -112,42 +112,77 @@ async fn friends_list(
     .await
 }
 
-fn load_friend_data(
+/// FriendData přítele/vlastníka, deterministicky doplněná:
+/// z landu, když existuje; přítel bez landu nebo bez
+/// friendData v landu dostane minimální záznam (jméno
+/// z účtu, úroveň z userData landu jinak 1, poslední hraní
+/// z DB), aby ho klient v seznamu viděl místo tichého
+/// vynechání.
+fn friend_data_for(
     state: &AppState,
     mayhem_id: &str,
     land_save_path: Option<&str>,
-) -> Option<data::land_message::FriendData> {
-    let path = land_save_path.filter(|p| !p.is_empty())?;
-    let bytes = state
-        .town_cache
-        .read(mayhem_id, std::path::Path::new(path))
-        .ok()?;
-    data::LandMessage::decode(&bytes[..]).ok()?.friend_data
+    user_name: Option<&str>,
+    last_played_time: Option<i64>,
+) -> data::land_message::FriendData {
+    let land = land_save_path
+        .filter(|path| !path.is_empty())
+        .and_then(|path| {
+            state
+                .town_cache
+                .read(mayhem_id, std::path::Path::new(path))
+                .ok()
+        })
+        .and_then(|bytes| data::LandMessage::decode(&bytes[..]).ok());
+    let land_level = land
+        .as_ref()
+        .and_then(|land| land.user_data.as_ref())
+        .and_then(|user_data| user_data.level)
+        .filter(|level| *level > 0)
+        .map(|level| level as i32);
+    let mut friend_data = land.and_then(|land| land.friend_data).unwrap_or_default();
+    if friend_data
+        .name
+        .as_deref()
+        .is_none_or(|name| name.trim().is_empty())
+    {
+        friend_data.name = safe_display_name(user_name);
+    }
+    if friend_data.level.is_none_or(|level| level <= 0) {
+        friend_data.level = Some(land_level.unwrap_or(1));
+    }
+    if friend_data.last_played_time.is_none() {
+        friend_data.last_played_time = last_played_time;
+    }
+    friend_data
 }
 
-/// GET friendData/{service} – FriendData přijatých přátel z jejich landů.
+/// GET friendData/{service} – FriendData přijatých přátel
+/// (deterministické řazení a strop 50 v DB vrstvě, i přátelé
+/// bez landu/friendData).
 async fn friend_data_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
     blocking(move || {
         let mut pairs = Vec::new();
         if let Some(token) = request_token(&headers)
             && let Ok(Some(owner)) = state.db.user_by_access_token(&token)
-            && let Some(owner_id) = owner
-                .mayhem_id
-                .or_else(|| owner.user_id.map(|id| id.to_string()))
+            && let Some(owner_id) = owner.mayhem_id
             && let Ok(friends) = state.db.accepted_friends_with_land(&owner_id)
         {
-            for (friend_id, land_path) in friends {
-                if let Some(friend_data) =
-                    load_friend_data(&state, &friend_id, land_path.as_deref())
-                {
-                    pairs.push(data::get_friend_data_response::FriendDataPair {
-                        friend_id: Some(friend_id),
-                        friend_data: Some(friend_data),
-                        error: None,
-                        auth_service: Some(0),
-                        external_id: None,
-                    });
-                }
+            for friend in friends {
+                let friend_data = friend_data_for(
+                    &state,
+                    &friend.mayhem_id,
+                    friend.land_save_path.as_deref(),
+                    friend.user_name.as_deref(),
+                    friend.last_played_time,
+                );
+                pairs.push(data::get_friend_data_response::FriendDataPair {
+                    friend_id: Some(friend.mayhem_id),
+                    friend_data: Some(friend_data),
+                    error: None,
+                    auth_service: Some(0),
+                    external_id: None,
+                });
             }
             if !pairs.is_empty() {
                 tracing::info!(count = pairs.len(), "odesílám friendData klientovi (GET)");
@@ -176,19 +211,21 @@ async fn own_friend_data(State(state): State<AppState>, headers: HeaderMap) -> R
         let Ok(Some(owner)) = state.db.user_by_access_token(&token) else {
             return empty();
         };
-        let Some(owner_id) = owner
-            .mayhem_id
-            .clone()
-            .or_else(|| owner.user_id.map(|id| id.to_string()))
-        else {
+        let Some(owner_id) = owner.mayhem_id.clone() else {
             return empty();
         };
-        let friend_data = load_friend_data(&state, &owner_id, owner.land_save_path.as_deref());
+        let friend_data = friend_data_for(
+            &state,
+            &owner_id,
+            owner.land_save_path.as_deref(),
+            owner.user_name.as_deref(),
+            owner.last_played_time,
+        );
         tracing::info!(user_id = owner_id, "odesílám vlastní friendData (POST)");
         protobuf_response(&data::GetFriendDataResponse {
             friend_data: vec![data::get_friend_data_response::FriendDataPair {
                 friend_id: Some(owner_id),
-                friend_data,
+                friend_data: Some(friend_data),
                 error: None,
                 auth_service: Some(0),
                 external_id: None,
@@ -199,7 +236,9 @@ async fn own_friend_data(State(state): State<AppState>, headers: HeaderMap) -> R
     .await
 }
 
-/// POST friendData/{service} – odeslání žádosti o přátelství (JSON tělo).
+/// POST friendData/{service} – odeslání žádosti o přátelství
+/// (JSON tělo). Cíl se resolvuje z MayhemId/UserId/personaId
+/// na MayhemId; neexistující cíl i pozvánka sám sobě se odmítnou.
 async fn send_friend_invite(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -223,10 +262,7 @@ async fn send_friend_invite(
                     .into_response();
             }
         };
-        let Some(from_id) = owner
-            .mayhem_id
-            .or_else(|| owner.user_id.map(|id| id.to_string()))
-        else {
+        let Some(from_id) = owner.mayhem_id else {
             return (
                 StatusCode::UNAUTHORIZED,
                 axum::Json(json!({"error": "Invalid token"})),
@@ -235,14 +271,20 @@ async fn send_friend_invite(
         };
 
         let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-        let to_id = ["toId", "friendMayhemId", "targetId", "recipientId"]
-            .iter()
-            .find_map(|key| parsed.get(key))
-            .and_then(|value| match value {
-                Value::String(text) => text.parse::<i64>().ok().map(|_| text.clone()),
-                Value::Number(number) => number.as_i64().map(|n| n.to_string()),
-                _ => None,
-            });
+        let to_id = [
+            "toId",
+            "friendMayhemId",
+            "targetId",
+            "personaId",
+            "recipientId",
+        ]
+        .iter()
+        .find_map(|key| parsed.get(key))
+        .and_then(|value| match value {
+            Value::String(text) if !text.trim().is_empty() => Some(text.clone()),
+            Value::Number(number) => number.as_i64().map(|n| n.to_string()),
+            _ => None,
+        });
         let Some(to_id) = to_id else {
             return (
                 StatusCode::BAD_REQUEST,
@@ -251,27 +293,32 @@ async fn send_friend_invite(
                 .into_response();
         };
 
-        match state.db.friend_status(&from_id, &to_id) {
-            Ok(Some(status)) => {
-                return axum::Json(json!({"success": true, "status": status})).into_response();
-            }
-            Ok(None) => {}
-            Err(err) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    axum::Json(json!({"error": err.to_string()})),
-                )
-                    .into_response();
-            }
-        }
         match state
             .db
-            .insert_friend(&from_id, &to_id, "pending", now_secs())
+            .create_pending_invitation(&from_id, &to_id, now_secs())
         {
-            Ok(()) => {
+            Ok(InviteOutcome::Created) => {
                 tracing::info!(from_id, to_id, "žádost o přátelství vytvořena");
                 axum::Json(json!({"success": true, "status": "pending"})).into_response()
             }
+            Ok(InviteOutcome::AlreadyExists(status)) => {
+                axum::Json(json!({"success": true, "status": status})).into_response()
+            }
+            Ok(InviteOutcome::SelfInvite) => (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error": "Cannot invite yourself"})),
+            )
+                .into_response(),
+            Ok(InviteOutcome::TargetNotFound) => (
+                StatusCode::NOT_FOUND,
+                axum::Json(json!({"error": "Target user not found"})),
+            )
+                .into_response(),
+            Ok(InviteOutcome::SenderNotFound) => (
+                StatusCode::UNAUTHORIZED,
+                axum::Json(json!({"error": "Invalid token"})),
+            )
+                .into_response(),
             Err(err) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 axum::Json(json!({"error": err.to_string()})),

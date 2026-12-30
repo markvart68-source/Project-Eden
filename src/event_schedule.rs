@@ -208,10 +208,23 @@ pub fn reconcile_throttled(state: &AppState) {
 /// kontroluje každých [`SCHEDULER_INTERVAL`].
 pub fn spawn_scheduler(state: AppState) {
     tokio::spawn(async move {
+        let mut last_friend_cleanup = 0_i64;
         loop {
             let state = state.clone();
-            if let Err(err) =
-                tokio::task::spawn_blocking(move || reconcile(&state, now_secs())).await
+            let now = now_secs();
+            // Úklid starých návštěv/akcí přátel jednou denně
+            // (poprvé hned po startu).
+            let cleanup = now - last_friend_cleanup >= 86_400;
+            if cleanup {
+                last_friend_cleanup = now;
+            }
+            if let Err(err) = tokio::task::spawn_blocking(move || {
+                reconcile(&state, now);
+                if cleanup {
+                    crate::friend_visits::cleanup_old_friend_visits(&state.db);
+                }
+            })
+            .await
             {
                 tracing::error!(%err, "plánovač eventů selhal");
             }

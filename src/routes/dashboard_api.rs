@@ -282,27 +282,43 @@ fn event_status_json(state: &AppState) -> Response {
 }
 
 /// GET /dashboard/api/event/presets – katalog historických
-/// eventů z DLC dat (předvolby plánování: název, herní čas
-/// začátku/konce a akty). Jen čtení, chování eventu ve hře
-/// se nemění.
+/// eventů z více zdrojů DLC dat (gameconfig, dates,
+/// specialevents, menuconfig, notifications). Začátek/konec
+/// jsou odhad (`semantics: "estimate"`); `dlcContent` je
+/// předkontrola, jestli provozovatelovo DLC obsahuje stopy
+/// eventu (found/not-found/unknown), ne záruka běhu ve hře.
 async fn event_presets(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if !is_admin(&state, &headers) {
         return admin_unauthorized();
     }
-    axum::Json(json!({
-        "presets": crate::game_data::EVENT_PRESETS.iter().map(|preset| json!({
-            "key": preset.key,
-            "name": preset.name,
-            "internalName": preset.internal_name,
-            "start": preset.start,
-            "end": preset.end,
-            "acts": preset.acts.iter().map(|(name, start)| json!({
-                "name": name,
-                "start": start,
+    blocking(move || {
+        let statuses = crate::event_catalog::preset_dlc_statuses(
+            &state.config.dlc_directory,
+            crate::game_data::EVENT_PRESETS,
+        );
+        axum::Json(json!({
+            "semantics": "estimate",
+            "presets": crate::game_data::EVENT_PRESETS.iter().zip(statuses).map(|(preset, status)| json!({
+                "key": preset.key,
+                "name": preset.name,
+                "internalName": preset.internal_name,
+                "start": preset.start,
+                "end": preset.end,
+                "acts": preset.acts.iter().map(|(name, start)| json!({
+                    "name": name,
+                    "start": start,
+                })).collect::<Vec<_>>(),
+                "sources": preset.sources,
+                "dateCount": preset.date_count,
+                "specialEventCount": preset.special_event_count,
+                "hasMenuConfig": preset.has_menu_config,
+                "notificationCount": preset.notification_count,
+                "dlcContent": status.as_str(),
             })).collect::<Vec<_>>(),
-        })).collect::<Vec<_>>(),
-    }))
-    .into_response()
+        }))
+        .into_response()
+    })
+    .await
 }
 
 async fn event_get(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -3420,20 +3436,28 @@ async fn friends_send_request(
             return axum::Json(json!({"success": false, "message": "Missing targetMayhemId"}))
                 .into_response();
         };
-        if let Ok(Some(status)) = state.db.friend_status(&my_mayhem, &target) {
-            return axum::Json(json!({
+        match state
+            .db
+            .create_pending_invitation(&my_mayhem, &target, now_secs())
+        {
+            Ok(crate::db::InviteOutcome::Created) => axum::Json(json!({
+                "success": true,
+                "message": "Friend request sent",
+            }))
+            .into_response(),
+            Ok(crate::db::InviteOutcome::AlreadyExists(status)) => axum::Json(json!({
                 "success": false,
                 "message": format!("Already {status}"),
             }))
-            .into_response();
-        }
-        match state
-            .db
-            .insert_friend(&my_mayhem, &target, "pending", now_secs())
-        {
-            Ok(()) => axum::Json(json!({
-                "success": true,
-                "message": "Friend request sent",
+            .into_response(),
+            Ok(crate::db::InviteOutcome::SelfInvite) => axum::Json(json!({
+                "success": false,
+                "message": "Cannot invite yourself",
+            }))
+            .into_response(),
+            Ok(_) => axum::Json(json!({
+                "success": false,
+                "message": "User not found",
             }))
             .into_response(),
             Err(err) => {
@@ -3468,10 +3492,19 @@ async fn friends_accept_request(
             return axum::Json(json!({"success": false, "message": "Missing fromMayhemId"}))
                 .into_response();
         };
-        let _ = state.db.accept_invitation(&from, &my_mayhem);
-        let _ = state
-            .db
-            .insert_friend_ignore(&my_mayhem, &from, "accepted", now_secs());
+        let accepted = matches!(
+            state
+                .db
+                .accept_invitation_resolved(&from, &my_mayhem, now_secs()),
+            Ok(crate::db::AcceptOutcome::Accepted)
+        );
+        if !accepted {
+            return axum::Json(json!({
+                "success": false,
+                "message": "Friend request not found",
+            }))
+            .into_response();
+        }
         axum::Json(json!({
             "success": true,
             "message": "Friend request accepted",
@@ -3500,7 +3533,9 @@ async fn friends_reject_request(
             return axum::Json(json!({"success": false, "message": "Missing fromMayhemId"}))
                 .into_response();
         };
-        let _ = state.db.delete_friend(&from, &my_mayhem, "pending");
+        let _ = state
+            .db
+            .delete_friend_resolved(&from, &my_mayhem, Some("pending"));
         axum::Json(json!({
             "success": true,
             "message": "Friend request rejected",
@@ -3593,7 +3628,7 @@ async fn friends_remove(
             return axum::Json(json!({"success": false, "message": "Missing friendMayhemId"}))
                 .into_response();
         };
-        let _ = state.db.delete_friend_both_ways(&my_mayhem, &friend);
+        let _ = state.db.delete_friend_resolved(&my_mayhem, &friend, None);
         axum::Json(json!({
             "success": true,
             "message": "Friend removed",

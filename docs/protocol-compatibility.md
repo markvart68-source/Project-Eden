@@ -83,3 +83,21 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
   MayhemId do cest k souborům (hlavně eventy přátel) prochází
   jednou validací (`src/mayhem_id.rs`), takže vstup z URL
   ani z těla eventu nemůže uniknout z datového adresáře.
+- Dávka 3 z analýzy klienta (přátelé a eventy): pozvánky
+  ve všech cestách (herní API, identity, legacy, dashboard)
+  jednotně resolvují MayhemId/UserId/personaId na MayhemId,
+  odmítají neexistující cíl i pozvánku sám sobě a vznikají
+  transakčně; vzájemná pozvánka se rovnou přijme. Tabulka
+  `Friends` má po migraci (deduplikace, oprava asymetrických
+  vztahů, před úpravou záloha `users.db.pre-friends-migration-*.bak`)
+  unique index na dvojici hráčů. Eventy přátel (`.events`)
+  se zapisují atomicky pod zámkem hráče, se stropem
+  200 eventů / 1 MiB na hráče, 64 KiB na event a TTL
+  30 dní; poškozený soubor jde do karantény
+  `.events.corrupt-<čas>`. GET eventů vyžaduje token
+  vlastníka a POST token odesílatele shodného
+  s `fromPlayerId`. friendData je deterministická
+  (nejstarší vztahy první, strop 50), vrací i přátele bez
+  landu/friendData s minimálními daty a počet akcí přátel
+  (`allFriendActionsCount`) se plní i vlastníkovi; návštěvy
+  a akce v DB se po 90 dnech uklízejí.

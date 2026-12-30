@@ -98,6 +98,46 @@ class ExtractTest(unittest.TestCase):
         # Inconsistent end falls back to a two-week window.
         self.assertEqual(bad["end"] - bad["start"], 14 * 86400)
 
+    def test_event_catalog_multi_source(self):
+        root = self.root_with({
+            "multi_gameconfig.xml": (
+                "<Attributes><Dates>"
+                '<Attribute name="Multi_Start" value="2020-01-01 8:00" />'
+                '<Attribute name="Multi_End" value="2020-01-15 8:00" />'
+                "</Dates></Attributes>"
+            ),
+            "multi_dates.xml": (
+                "<Dates>"
+                '<Date name="Multi_Start" date="__x__" />'
+                '<Date name="Multi_End" date="__x__" />'
+                "</Dates>"
+            ),
+            "multi_specialevents.xml": (
+                "<SpecialEvents>"
+                '<SpecialEvent id="1" name="Multi_Event" />'
+                '<SpecialEvent id="2" name="Multi_Event_Week1" />'
+                "</SpecialEvents>"
+            ),
+            "multi_menuconfig.xml": "<Attributes />",
+            "multi_notifications.xml": (
+                "<Attributes><Notifications>"
+                '<Notification name="MaxVisitors" />'
+                "</Notifications></Attributes>"
+            ),
+        })
+        events = gen.extract_events(root)
+        self.assertEqual(len(events), 1)
+        event = events[0]
+        self.assertEqual(
+            event["sources"],
+            ["gameconfig", "dates", "specialevents",
+             "menuconfig", "notifications"],
+        )
+        self.assertEqual(event["date_count"], 2)
+        self.assertEqual(event["special_event_count"], 2)
+        self.assertTrue(event["has_menu_config"])
+        self.assertEqual(event["notification_count"], 1)
+
     def test_duration_and_date_parsing(self):
         self.assertEqual(gen.duration_secs("6"), 6)
         self.assertEqual(gen.duration_secs("30m"), 1800)

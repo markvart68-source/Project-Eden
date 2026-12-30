@@ -1,8 +1,12 @@
 //! Modul 11 · Eventy (akce přátel uložené v `.events` souboru).
 //!
 //! Náhrada za `src/routes/mhRoutes/games/event.controller.js`.
-//! Druhá GET registrace originálu (`?events=1`) je nedosažitelná,
-//! protože první handler vždy odpoví – v Rustu proto není.
+//! Dávka 3: token se ověřuje proti DB (GET jen vlastník,
+//! POST jen odesílatel shodný s tokenem), zápis je atomický
+//! pod zámkem hráče se stropy počtu/velikosti a TTL
+//! (viz [`crate::friend_events`]). Druhá GET registrace
+//! originálu (`?events=1`) je nedosažitelná, protože první
+//! handler vždy odpoví – v Rustu proto není.
 
 use std::path::{Path, PathBuf};
 
@@ -15,10 +19,11 @@ use axum::routing::get;
 use prost::Message;
 
 use super::common::{
-    LAND_UPDATE_RESPONSE, blocking, decode_request_body, missing_token, protobuf_response,
-    request_token, xml_response,
+    LAND_UPDATE_RESPONSE, bad_token, blocking, decode_request_body, missing_token, now_ms,
+    now_secs, protobuf_response, request_token, safe_display_name, xml_response,
 };
 use crate::app::AppState;
+use crate::friend_events::{self, AppendOutcome};
 use crate::proto::data;
 
 pub fn router() -> Router<AppState> {
@@ -33,61 +38,53 @@ pub fn router() -> Router<AppState> {
         )
 }
 
-/// Cesta k `.events` souboru, jen pro platné MayhemId
-/// (jedna validace v [`crate::mayhem_id`], ochrana proti
-/// path traversal z URL i z těla eventu).
+/// Cesta k `.events` souboru, jen pro platné MayhemId.
 pub fn events_path(data_directory: &Path, mayhem_id: &str) -> Option<PathBuf> {
-    crate::mayhem_id::player_file(data_directory, mayhem_id, "events")
+    friend_events::events_path(data_directory, mayhem_id)
 }
 
 /// Smaže `.events` soubor po uložení města (clearEventsFile originálu).
 pub fn clear_events_file(data_directory: &Path, mayhem_id: &str) {
-    let Some(path) = events_path(data_directory, mayhem_id) else {
-        return;
-    };
-    match std::fs::remove_file(&path) {
-        Ok(()) => tracing::info!(mayhem_id, "events soubor po uložení města smazán"),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => tracing::error!(%err, path = %path.display(), "mazání events souboru selhalo"),
-    }
+    friend_events::clear_events(data_directory, mayhem_id);
 }
 
-fn empty_events() -> Response {
-    protobuf_response(&data::EventsMessage { event: Vec::new() })
-}
-
-/// GET event protoland – čekající eventy vlastníka. Bez autentizace
-/// (jako originál); poškozený/chybějící soubor → prázdné eventy.
+/// GET event protoland – čekající eventy vlastníka.
+/// Token musí patřit vlastníkovi (dřív bez autentizace).
 async fn get_events(
     State(state): State<AppState>,
     AxumPath(friend_id): AxumPath<String>,
+    headers: HeaderMap,
 ) -> Response {
     blocking(move || {
-        let Some(path) = events_path(&state.config.data_directory, &friend_id) else {
-            // Neplatné MayhemId (vč. pokusu o traversal):
-            // prázdné eventy, žádný přístup na disk.
-            tracing::warn!("eventy: neplatné MayhemId v cestě, vracím prázdné");
-            return empty_events();
+        let Some(token) = request_token(&headers) else {
+            return missing_token();
         };
-        match std::fs::read(&path) {
-            Ok(bytes) => match data::EventsMessage::decode(bytes.as_slice()) {
-                Ok(decoded) => {
-                    tracing::info!(friend_id, count = decoded.event.len(), "eventy načteny");
-                    super::common::protobuf_bytes(bytes)
-                }
-                Err(err) => {
-                    tracing::warn!(%err, friend_id, "events soubor je poškozený");
-                    empty_events()
-                }
-            },
-            Err(_) => empty_events(),
+        let owner = match state.db.user_by_access_token(&token) {
+            Ok(Some(owner)) => owner,
+            _ => return bad_token(),
+        };
+        let Some(owner_id) = owner.mayhem_id else {
+            return bad_token();
+        };
+        // URL může nést MayhemId i UserId; po resolvování
+        // musí jít o vlastníka tokenu.
+        match state.db.resolve_mayhem_id(&friend_id) {
+            Ok(Some(requested)) if requested == owner_id => {}
+            _ => return bad_token(),
         }
+        let events =
+            friend_events::load_events(&state.config.data_directory, &owner_id, now_secs());
+        tracing::info!(owner = owner_id, count = events.len(), "eventy načteny");
+        protobuf_response(&data::EventsMessage { event: events })
     })
     .await
 }
 
-/// POST event protoland – uloží akci přítele do `.events` vlastníka.
-/// Token hlavička musí existovat, ale originál ji neověřuje proti DB.
+/// POST event protoland – uloží akci přítele do `.events`
+/// vlastníka. Token určuje odesílatele: `fromPlayerId`
+/// v těle (MayhemId i UserId) se po resolvování musí
+/// shodovat s účtem tokenu, cíl musí existovat a nesmí
+/// to být odesílatel sám.
 async fn post_event(
     State(state): State<AppState>,
     AxumPath(to_player_id): AxumPath<String>,
@@ -95,11 +92,18 @@ async fn post_event(
     body: Bytes,
 ) -> Response {
     blocking(move || {
-        if request_token(&headers).is_none() {
+        let Some(token) = request_token(&headers) else {
             return missing_token();
-        }
-        let body =
-            decode_request_body(&headers, &body, 5 * 1024 * 1024).unwrap_or_else(|_| body.to_vec());
+        };
+        let sender = match state.db.user_by_access_token(&token) {
+            Ok(Some(sender)) => sender,
+            _ => return bad_token(),
+        };
+        let Some(sender_id) = sender.mayhem_id.clone() else {
+            return bad_token();
+        };
+        let body = decode_request_body(&headers, &body, friend_events::MAX_FRIEND_EVENT_BYTES * 4)
+            .unwrap_or_else(|_| body.to_vec());
         let mut event = match data::EventMessage::decode(body.as_slice()) {
             Ok(event) => event,
             Err(err) => {
@@ -109,85 +113,110 @@ async fn post_event(
             }
         };
 
-        // Cíl i odesílatel z těla mají přednost před URL (jako originál).
-        let owner_id = event
-            .to_player_id
-            .clone()
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| to_player_id.clone());
-        let visitor_id = event
+        // Odesílatel z těla se musí shodovat s tokenem.
+        if let Some(from_raw) = event
             .from_player_id
             .clone()
-            .filter(|v| !v.is_empty())
+            .filter(|value| !value.trim().is_empty())
+        {
+            match state.db.resolve_mayhem_id(&from_raw) {
+                Ok(Some(from_id)) if from_id == sender_id => {}
+                _ => {
+                    tracing::warn!(
+                        sender = sender_id,
+                        "event: fromPlayerId neodpovídá tokenu, odmítám"
+                    );
+                    return bad_token();
+                }
+            }
+        }
+        // Cíl z těla má přednost před URL (jako originál),
+        // ale musí existovat a resolvuje se na MayhemId.
+        let owner_raw = event
+            .to_player_id
+            .clone()
+            .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| to_player_id.clone());
-        let visitor_name = event
-            .event_data
-            .as_ref()
-            .and_then(|d| d.display_name.clone())
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| "Visitor".to_owned());
+        let owner_id = match state.db.resolve_mayhem_id(&owner_raw) {
+            Ok(Some(owner_id)) => owner_id,
+            _ => {
+                // Neexistující/neplatný cíl (vč. traversal):
+                // nic nezapisovat, klientovi tiše úspěch.
+                tracing::warn!("event: cíl neexistuje nebo je neplatný, zahazuji");
+                return xml_response(LAND_UPDATE_RESPONSE);
+            }
+        };
+        if owner_id == sender_id {
+            tracing::warn!(sender = sender_id, "event sám sobě, zahazuji");
+            return xml_response(LAND_UPDATE_RESPONSE);
+        }
 
+        let visitor_name = safe_display_name(sender.user_name.as_deref())
+            .or_else(|| {
+                event
+                    .event_data
+                    .as_ref()
+                    .and_then(|data| data.display_name.clone())
+                    .filter(|name| !name.trim().is_empty())
+            })
+            .unwrap_or_else(|| "Visitor".to_owned());
+        let now = now_ms();
         event.id = Some(uuid::Uuid::new_v4().to_string());
-        event.from_player_id = Some(visitor_id);
+        event.from_player_id = Some(sender_id.clone());
         event.to_player_id = Some(owner_id.clone());
+        event.created_at = Some(now);
+        event.updated_at = Some(now);
         let event_data = event.event_data.get_or_insert_with(Default::default);
         event_data.display_name_len = Some(visitor_name.chars().count() as i32);
         event_data.display_name = Some(visitor_name);
 
-        let Some(player_dir) =
-            crate::mayhem_id::player_dir(&state.config.data_directory, &owner_id)
-        else {
-            // Cíl eventu z těla/URL není platné MayhemId
-            // (vč. pokusu o path traversal): nic nezapisovat,
-            // klientovi tiše úspěch jako u nedekódovatelného těla.
-            tracing::warn!("event: neplatné MayhemId cíle, zahazuji bez zápisu");
-            return xml_response(LAND_UPDATE_RESPONSE);
-        };
-        if let Err(err) = std::fs::create_dir_all(&player_dir) {
-            tracing::error!(%err, dir = %player_dir.display(), "nelze vytvořit adresář hráče");
-            return super::common::internal_error();
-        }
-        let Some(path) = events_path(&state.config.data_directory, &owner_id) else {
-            return xml_response(LAND_UPDATE_RESPONSE);
-        };
-        let mut events = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| data::EventsMessage::decode(bytes.as_slice()).ok())
-            .unwrap_or_default();
         // Údaje pro tracking akce přítele (modul 20) před přesunem.
         let building_instance = i64::from(
             event
                 .event_data
                 .as_ref()
-                .and_then(|d| d.building_instance_id)
+                .and_then(|data| data.building_instance_id)
                 .unwrap_or(0),
         );
         let action_type = event
             .event_type
             .clone()
             .unwrap_or_else(|| "event".to_owned());
-        let action_visitor = event.from_player_id.clone().unwrap_or_default();
         let action_visitor_name = event
             .event_data
             .as_ref()
-            .and_then(|d| d.display_name.clone())
+            .and_then(|data| data.display_name.clone())
             .unwrap_or_else(|| "Visitor".to_owned());
-        events.event.push(event);
-        if let Err(err) = std::fs::write(&path, events.encode_to_vec()) {
-            tracing::error!(%err, path = %path.display(), "zápis events souboru selhal");
-            return super::common::internal_error();
-        }
-        crate::friend_visits::record_friend_action(
-            &state.db,
-            &action_visitor,
-            &action_visitor_name,
+
+        match friend_events::append_event(
+            &state.config.data_directory,
             &owner_id,
-            building_instance,
-            &action_type,
-            true,
-        );
-        tracing::info!(owner = owner_id, count = events.event.len(), "event uložen");
-        xml_response(LAND_UPDATE_RESPONSE)
+            event,
+            now_secs(),
+        ) {
+            Ok(AppendOutcome::Stored { total }) => {
+                crate::friend_visits::record_friend_action(
+                    &state.db,
+                    &sender_id,
+                    &action_visitor_name,
+                    &owner_id,
+                    building_instance,
+                    &action_type,
+                    true,
+                );
+                tracing::info!(owner = owner_id, count = total, "event uložen");
+                xml_response(LAND_UPDATE_RESPONSE)
+            }
+            Ok(AppendOutcome::TooLarge) => {
+                tracing::warn!(sender = sender_id, "event je příliš velký, zahazuji");
+                xml_response(LAND_UPDATE_RESPONSE)
+            }
+            Ok(AppendOutcome::InvalidOwner) => xml_response(LAND_UPDATE_RESPONSE),
+            Err(err) => {
+                tracing::error!(%err, owner = owner_id, "zápis eventu selhal");
+                super::common::internal_error()
+            }
+        }
     })
     .await
 }

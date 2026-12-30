@@ -1505,6 +1505,29 @@ async fn event_schedules_auto_on_off_and_manual_restore() {
         presets.iter().any(|p| p["key"] == "abartfuture"
             && p["acts"].as_array().is_some_and(|acts| acts.len() == 4))
     );
+    // Dávka 3: sémantika je odhad, zdroje z více souborů
+    // a předkontrola obsahu v DLC (fixture DLC je prázdné
+    // nebo bez balíčků, takže unknown/not-found).
+    assert_eq!(response.json()["semantics"], "estimate");
+    let abart = presets
+        .iter()
+        .find(|p| p["key"] == "abartfuture")
+        .unwrap()
+        .clone();
+    let sources: Vec<&str> = abart["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(sources.contains(&"gameconfig"), "{sources:?}");
+    assert!(sources.contains(&"dates"), "{sources:?}");
+    assert!(sources.contains(&"specialevents"), "{sources:?}");
+    assert!(abart["specialEventCount"].as_i64().unwrap() > 0);
+    assert!(matches!(
+        abart["dlcContent"].as_str(),
+        Some("found" | "not-found" | "unknown")
+    ));
 
     // Ruční event jako dosud.
     let manual = 1_700_000_000i64;
