@@ -11,38 +11,40 @@ Technická a vývojová dokumentace je v [`docs/`](docs/README.md).
 GitHub Wiki je rozcestník pro provozovatele, hráče i vývojáře a odkazuje
 do `docs/`, kde je zdroj pravdy verzovaný spolu s kódem.
 
-## Alpha release v0.1.0-alpha.23
+## Alpha release v0.1.0-alpha.24
 
 Aktuální alpha verze (30. 12. 2026) je zkompilovaná a zabalená pro Windows
 i Ubuntu, bez nutnosti instalovat Rust:
 
-- `Project-Eden-v0.1.0-alpha.23-windows-x64.zip` – rozbal a dvojklik
+- `Project-Eden-v0.1.0-alpha.24-windows-x64.zip` – rozbal a dvojklik
   na `Project-Eden.exe`, dashboard se otevře v prohlížeči.
-- `Project-Eden-v0.1.0-alpha.23-ubuntu-x64.tar.gz` – rozbal a spusť
+- `Project-Eden-v0.1.0-alpha.24-ubuntu-x64.tar.gz` – rozbal a spusť
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – kontrolní součty balíčků.
 - `sbom-server.cdx.json` a `sbom-launcher.cdx.json` – SBOM;
   balíčky i SBOM mají GitHub atestaci původu.
 
 Balíčky jsou v sekci Releases:
-[v0.1.0-alpha.23](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.23).
+[v0.1.0-alpha.24](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.24).
 Změny a známá omezení popisuje [CHANGELOG.md](CHANGELOG.md).
 
-Novinky alpha.23: registrace ve hře i v userdashi
-se společnou cestou ověřovacích kódů. Registrace ve hře
-deduplikuje podle e-mailu a převádí anonymní účet
-včetně města místo vytvoření druhého účtu; userdash
-signup má krok zadání kódu a inicializuje město. Kódy
-se posílají přes TSTO API nebo SMTP, ukládají se jen
-jako hash s expirací a limitem pokusů a jsou
-jednorázové. Pro testování a výpadek služeb lze nastavit
-fallback kód z konfigurace (výchozí prázdný/vypnutý).
+Novinky alpha.24: mody a vestavěný title screen.
+Volitelné mody (`mods_enabled`, výchozí vypnuté) přepisují
+vybrané DLC komponenty z `mods/` složky bez změny
+původního DLC, s prioritou, konflikty a přepínáním
+v admin dashboardu bez restartu. Stačí zapnout mods a
+vestavěný title screen mod PROJECT EDEN TSO SERVER se
+sám nainstaluje a zapne (samostatné vypnutí v dashboardu
+se pamatuje); login a vytvoření účtu zůstanou funkční.
+Opravené je i `progreg/code`, které reálnému klientovi
+vracelo 400 při registraci s anonymním tokenem.
 Samostatná CLI binárka patcheru v balíčcích není, staví se
 přes cargo (viz `docs/apk-patcher.md`).
 
 > Reálný klient 4.69.5 byl ověřený živě: asi 12 minut hraní,
-> město opakovaně načtené i uložené. Doručení ověřovacích
-> kódů přes SMTP/TSTO zatím není ověřené živě.
+> město opakovaně načtené i uložené. Zobrazení title screen
+> modu v klientovi a doručení ověřovacích kódů přes
+> SMTP/TSTO zatím nejsou ověřené živě.
 
 ## Ukázky
 

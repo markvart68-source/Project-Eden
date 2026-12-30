@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.0-alpha.24 — 2026-12-30
+
 ### Fixed
 
 - `progreg/code` no longer rejects the real client's
@@ -19,6 +21,14 @@
   `invalid_code_type`, `missing_email`, `invalid_email`,
   `invalid_token`, `unknown_email`, `token_email_mismatch`)
   without token, e-mail or code values.
+
+- Docker build fixed: the builder stage now copies the
+  built-in title screen artwork
+  (`examples/mods/project-eden-title-screen/source/*.b64`)
+  that `src/title_screen_mod.rs` embeds with `include_str!`;
+  without it the CI docker job failed to compile since the
+  title screen mod landed. Release packages now also ship
+  `mods/README.txt` and the package verifier expects it.
 
 ### Added
 

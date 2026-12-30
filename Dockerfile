@@ -23,6 +23,10 @@ COPY assets ./assets
 COPY launcher/assets/donut.ico.b64 ./launcher/assets/donut.ico.b64
 COPY configs ./configs
 COPY directions ./directions
+# Vestavěný title screen mod: src/title_screen_mod.rs vkládá zdrojový
+# artwork přes include_str! z examples/, bez něj docker build selže.
+COPY examples/mods/project-eden-title-screen/source/background.png.b64 ./examples/mods/project-eden-title-screen/source/background.png.b64
+COPY examples/mods/project-eden-title-screen/source/logo.png.b64 ./examples/mods/project-eden-title-screen/source/logo.png.b64
 # Sdílená knihovna APK patcheru (path závislost serveru).
 COPY tools/apk-patcher/Cargo.toml ./tools/apk-patcher/Cargo.toml
 COPY tools/apk-patcher/src ./tools/apk-patcher/src

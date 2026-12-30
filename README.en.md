@@ -11,39 +11,40 @@ Technical and developer documentation lives in [`docs/`](docs/README.md).
 The GitHub Wiki is a landing page for operators, players and developers
 and links into `docs/`, the versioned source of truth.
 
-## Alpha release v0.1.0-alpha.23
+## Alpha release v0.1.0-alpha.24
 
 The current alpha (30 Dec 2026) is compiled and packaged for Windows and
 Ubuntu, with no need to install Rust:
 
-- `Project-Eden-v0.1.0-alpha.23-windows-x64.zip` – unzip and double-click
+- `Project-Eden-v0.1.0-alpha.24-windows-x64.zip` – unzip and double-click
   `Project-Eden.exe`; the dashboard opens in your browser.
-- `Project-Eden-v0.1.0-alpha.23-ubuntu-x64.tar.gz` – unzip and run
+- `Project-Eden-v0.1.0-alpha.24-ubuntu-x64.tar.gz` – unzip and run
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – package checksums.
 - `sbom-server.cdx.json` and `sbom-launcher.cdx.json` – SBOM files;
   packages and SBOMs carry GitHub build-provenance attestation.
 
 Packages are in Releases:
-[v0.1.0-alpha.23](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.23).
+[v0.1.0-alpha.24](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.24).
 Changes and known limitations are in [CHANGELOG.md](CHANGELOG.md).
 
-New in alpha.23: registration in the game and the user
-dashboard sharing one verification-code path. In-game
-registration deduplicates by e-mail and converts the
-anonymous account, keeping its town, instead of creating
-a second account; user-dashboard signup gained a code
-step and initializes the town. Codes are sent via the
-TSTO API or SMTP, stored only as a hash with expiry and
-a wrong-attempt limit, and are single-use. For testing
-and service outages, a fallback code can be set in the
-config (empty/off by default). The standalone patcher CLI
-binary is not in the packages; build it with cargo (see
-`docs/apk-patcher.md`).
+New in alpha.24: mods and a built-in title screen.
+Optional mods (`mods_enabled`, off by default) override
+selected DLC components from a `mods/` folder without
+changing the original DLC, with priorities, conflicts and
+live toggling in the admin dashboard. Just enabling mods
+installs and enables the built-in PROJECT EDEN TSO SERVER
+title screen mod (disabling it separately in the dashboard
+is remembered); login and account creation keep working.
+`progreg/code` no longer returns 400 to the real client
+registering with an anonymous token. The standalone
+patcher CLI binary is not in the packages; build it with
+cargo (see `docs/apk-patcher.md`).
 
 > The real 4.69.5 client was verified live: about 12 minutes
-> of gameplay, town repeatedly loaded and saved. Delivering
-> verification codes via SMTP/TSTO has not been verified live yet.
+> of gameplay, town repeatedly loaded and saved. The title
+> screen mod in the client and delivering verification codes
+> via SMTP/TSTO have not been verified live yet.
 
 ## Screenshots
 

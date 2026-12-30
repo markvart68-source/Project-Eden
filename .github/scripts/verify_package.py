@@ -7,7 +7,7 @@ Použití:
 Kontroluje:
   * archiv obsahuje všechny očekávané soubory (server, na Windows i
     launcher Project-Eden.exe, start skripty, configs/, directions/,
-    dlc/README.txt, data/README.txt,
+    dlc/README.txt, data/README.txt, mods/README.txt,
     assets/town-viewer/README.txt, config.example.toml, README.md,
     CHANGELOG.md, LICENSE; na Ubuntu i deploy/project-eden.service),
   * žádné dvě položky se neliší jen velikostí písmen (na Windows by se
@@ -48,6 +48,7 @@ EXPECTED_COMMON = [
     "directions/com.ea.game.simpsons4_row.json",
     "dlc/README.txt",
     "data/README.txt",
+    "mods/README.txt",
     "assets/town-viewer/README.txt",
     "config.example.toml",
     "README.md",
@@ -289,6 +290,12 @@ def self_test() -> int:
     check(
         "chybějící data/README.txt",
         [e for e in EXPECTED["ubuntu"] if e != "data/README.txt"],
+        "ubuntu",
+        False,
+    )
+    check(
+        "chybějící mods/README.txt",
+        [e for e in EXPECTED["ubuntu"] if e != "mods/README.txt"],
         "ubuntu",
         False,
     )
