@@ -273,7 +273,9 @@ async fn links(
 }
 
 /// POST /progreg/code – ověřovací kód e-mailem (TSTO API / SMTP).
-/// Bez zapnutého odesílání jen validuje a vrací 200 jako originál.
+/// Token musí patřit účtu se stejným e-mailem, nebo anonymnímu
+/// účtu, který se právě registroval; cizí e-mail se odmítne.
+/// Bez nastavené služby jasná 503 místo prázdného 200.
 async fn progreg_code(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     let Some(token) = bearer_token(&headers) else {
         return message(StatusCode::BAD_REQUEST, "No Authorization Header");
@@ -285,34 +287,38 @@ async fn progreg_code(State(state): State<AppState>, headers: HeaderMap, body: B
     if parsed.get("codeType").and_then(Value::as_str) != Some("EMAIL") {
         return message(StatusCode::BAD_REQUEST, "Invalid codeType");
     }
-    let Some(email) = parsed
+    let Some(raw_email) = parsed
         .get("email")
         .and_then(Value::as_str)
-        .filter(|v| !v.is_empty())
+        .filter(|v| !v.trim().is_empty())
         .map(str::to_owned)
     else {
         return message(StatusCode::BAD_REQUEST, "Missing Field: email");
     };
-
-    // Validace tokenu a e-mailu v DB (blokující).
-    let check_state = state.clone();
-    let check_email = email.clone();
-    let valid = tokio::task::spawn_blocking(move || {
-        let token_ok = matches!(check_state.db.user_by_access_token(&token), Ok(Some(_)));
-        let email_ok = matches!(check_state.db.user_by_email(&check_email), Ok(Some(_)));
-        (token_ok, email_ok)
-    })
-    .await
-    .unwrap_or((false, false));
-    if !valid.0 {
-        return message(StatusCode::BAD_REQUEST, "Invalid token");
-    }
-    if !valid.1 {
+    let email = crate::verification::normalize_email(&raw_email);
+    if !crate::verification::valid_email(&email) {
         return message(StatusCode::BAD_REQUEST, "Invalid email");
     }
 
-    // Přísný limit odesílání kódů na e-mail (IP limit řeší
-    // middleware); chrání před spamem kódů na cizí adresu.
+    let check_state = state.clone();
+    let check_email = email.clone();
+    let checked = tokio::task::spawn_blocking(move || {
+        let token_user = check_state.db.user_by_access_token(&token).ok().flatten();
+        let email_user = check_state.db.user_by_email(&check_email).ok().flatten();
+        (token_user, email_user)
+    })
+    .await
+    .unwrap_or((None, None));
+    let Some(token_user) = checked.0 else {
+        return message(StatusCode::BAD_REQUEST, "Invalid token");
+    };
+    let Some(email_user) = checked.1 else {
+        return message(StatusCode::BAD_REQUEST, "Invalid email");
+    };
+    if token_user.mayhem_id != email_user.mayhem_id {
+        return message(StatusCode::BAD_REQUEST, "Invalid email");
+    }
+
     if let Some(retry_after) = crate::rate_limit::check_code_email_limit(&state, &email) {
         tracing::warn!("rate limit ověřovacích kódů pro e-mail překročen (progreg/code)");
         return (
@@ -326,32 +332,41 @@ async fn progreg_code(State(state): State<AppState>, headers: HeaderMap, body: B
             .into_response();
     }
 
-    if state.config.use_tsto_api {
-        send_code_via_tsto(&state, &email).await;
-    } else if state.config.use_smtp {
-        send_code_via_smtp(&state, &email).await;
+    match crate::verification::send_code(&state, &email).await {
+        Ok(delivery) => {
+            crate::verification::audit(
+                &state,
+                "verification_code_send",
+                "progreg",
+                email_user.mayhem_id.as_deref(),
+                delivery.audit_result(),
+            );
+            (StatusCode::OK, "").into_response()
+        }
+        Err(crate::verification::VerificationError::Unconfigured) => {
+            crate::verification::audit(
+                &state,
+                "verification_code_send",
+                "progreg",
+                email_user.mayhem_id.as_deref(),
+                "unconfigured",
+            );
+            message(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Verification code delivery is not configured",
+            )
+        }
+        Err(err) => {
+            crate::verification::audit(
+                &state,
+                "verification_code_send",
+                "progreg",
+                email_user.mayhem_id.as_deref(),
+                "failed",
+            );
+            message(StatusCode::BAD_GATEWAY, &err.to_string())
+        }
     }
-    (StatusCode::OK, "").into_response()
-}
-
-pub(crate) async fn send_code_via_tsto(state: &AppState, email: &str) {
-    crate::tsto::send_code(state, email).await;
-}
-
-pub(crate) async fn send_code_via_smtp(state: &AppState, email: &str) {
-    let code = crate::email::generate_code();
-    // Originál ukládal kód ještě před odesláním.
-    {
-        let db = state.db.clone();
-        let email_owned = email.to_owned();
-        let _ = tokio::task::spawn_blocking(move || {
-            if let Err(err) = db.update_cred_by_email(&email_owned, code) {
-                tracing::error!(%err, "uložení ověřovacího kódu selhalo");
-            }
-        })
-        .await;
-    }
-    crate::email::send_verification_code(&state.config, email, code).await;
 }
 
 /// Vlastník podle tokenu pozvánkových endpointů.

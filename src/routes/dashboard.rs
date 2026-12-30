@@ -1189,6 +1189,15 @@ fn email_setup(config: &crate::config::Config, lang: Lang) -> (bool, String) {
             lang.pick("TSTO API je zapnuté.", "The TSTO API is enabled.")
                 .to_owned(),
         )
+    } else if !config.verification_fallback_code.trim().is_empty() {
+        (
+            false,
+            lang.pick(
+                "Varování: SMTP ani TSTO API není nastavené, ověřování používá fallback kód z konfigurace (verification_fallback_code) pro testování/výpadek. Je to sdílené tajemství všech hráčů – pro veřejný provoz zapni SMTP, nebo TSTO API.",
+                "Warning: neither SMTP nor the TSTO API is configured, verification uses the fallback code from the configuration (verification_fallback_code) for testing/outages. It is a secret shared by all players – enable SMTP or the TSTO API for public operation.",
+            )
+            .to_owned(),
+        )
     } else if config.use_smtp {
         (
             false,

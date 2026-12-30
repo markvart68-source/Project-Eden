@@ -859,8 +859,11 @@ async fn user_dashboard_account_and_town_flow() {
         json!({"email": "lisa@example.test"}),
     )
     .await;
-    assert_eq!(response.status, StatusCode::OK);
-    assert_eq!(response.text(), "Sendt code");
+    assert_eq!(response.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        response.text(),
+        "Verification code delivery is not configured"
+    );
 
     let cookie = user_cookie(&fx.app, "lisa@example.test").await;
     let auth = [("cookie", cookie.as_str())];

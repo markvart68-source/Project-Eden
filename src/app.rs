@@ -23,7 +23,7 @@ use tower_http::compression::CompressionLayer;
 use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
 use tower_http::cors::CorsLayer;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
-use tower_http::trace::TraceLayer;
+use tower_http::trace::{MakeSpan, TraceLayer};
 
 use crate::backup::BackupManager;
 use crate::config::Config;
@@ -200,6 +200,22 @@ impl AppState {
     }
 }
 
+/// Span HTTP požadavku bez citlivých query parametrů
+/// (e-mail/datum narození z registrace, sig, tokeny).
+#[derive(Clone, Copy)]
+struct RedactedMakeSpan;
+
+impl<B> MakeSpan<B> for RedactedMakeSpan {
+    fn make_span(&mut self, request: &axum::http::Request<B>) -> tracing::Span {
+        tracing::info_span!(
+            "request",
+            method = %request.method(),
+            uri = %crate::logging::redacted_uri(request.uri()),
+            version = ?request.version(),
+        )
+    }
+}
+
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(root))
@@ -232,7 +248,7 @@ pub fn router(state: AppState) -> Router {
         .layer(CorsLayer::permissive())
         .layer(PropagateRequestIdLayer::x_request_id())
         .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
-        .layer(TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http().make_span_with(RedactedMakeSpan))
         .with_state(state)
 }
 
@@ -691,7 +707,7 @@ async fn normalize_double_slash(mut request: Request, next: Next) -> Response {
             None => normalized,
         };
         if let Ok(uri) = new_uri.parse::<Uri>() {
-            tracing::debug!(original = %request.uri(), normalized = %uri, "normalizována URL");
+            tracing::debug!(original = %crate::logging::redacted_uri(request.uri()), normalized = %crate::logging::redacted_uri(&uri), "normalizována URL");
             *request.uri_mut() = uri;
         }
     }

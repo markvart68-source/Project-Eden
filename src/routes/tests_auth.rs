@@ -30,11 +30,15 @@ impl Drop for Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_with(|_| {})
+}
+
+fn fixture_with(configure: impl FnOnce(&mut Config)) -> Fixture {
     let dir = std::env::temp_dir().join(format!("gsr-auth-{}", uuid::Uuid::new_v4()));
     let data_dir = dir.join("data");
     std::fs::create_dir_all(&data_dir).unwrap();
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let config = Config {
+    let mut config = Config {
         ip: "127.0.0.1".to_owned(),
         data_directory: data_dir,
         configs_directory: manifest.join("configs"),
@@ -43,6 +47,7 @@ fn fixture() -> Fixture {
         starting_mid: "2000".to_owned(),
         ..Config::default()
     };
+    configure(&mut config);
     let state = AppState::new(
         config,
         Database::open_in_memory().unwrap(),
@@ -387,7 +392,7 @@ async fn identity_personas_geo_links_and_progreg() {
         1001
     );
 
-    // progreg/code bez SMTP/TSTO: validace a prázdné 200.
+    // progreg/code bez SMTP/TSTO/fallbacku: jasná 503.
     let (status, body) = call(
         &fx.app,
         "POST",
@@ -396,8 +401,11 @@ async fn identity_personas_geo_links_and_progreg() {
         Body::from(r#"{"codeType":"EMAIL","email":"Homer@example.cz"}"#),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.is_empty());
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        json(&body)["message"],
+        "Verification code delivery is not configured"
+    );
     let (status, body) = call(
         &fx.app,
         "POST",
@@ -561,4 +569,507 @@ async fn friend_land_visit_is_recorded() {
     let visitors = crate::friend_visits::get_friend_visitors(&fx.state.db, "111", 50);
     assert_eq!(visitors.len(), 1);
     assert_eq!(visitors[0].visitor_mayhem_id, "222");
+}
+
+async fn tsto_mock(code: i64) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = Arc::clone(&requests);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let captured = Arc::clone(&captured);
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut buf = vec![0_u8; 8192];
+                let read = socket.read(&mut buf).await.unwrap_or(0);
+                captured
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf[..read]).into_owned());
+                let body = format!(
+                    "{{\"status\":200,\"message\":\"Authentication code sent successfully\",\"target\":\"email\",\"code\":\"{code}\"}}"
+                );
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    (format!("http://{addr}"), requests)
+}
+
+fn tsto_fixture(base_url: String) -> Fixture {
+    fixture_with(move |config| {
+        config.use_tsto_api = true;
+        config.tsto_api_key = "test-key".to_owned();
+        config.tsto_api_team = "Project Eden Test".to_owned();
+        config.tsto_api_base_url = base_url;
+    })
+}
+
+#[tokio::test]
+async fn game_registration_dedupes_converts_anonymous_and_code_is_one_time() {
+    let (base_url, requests) = tsto_mock(24680).await;
+    let fx = tsto_fixture(base_url);
+
+    // Anonymní účet zařízení a jeho město.
+    let anon_uri = format!(
+        "/connect/auth?response_type=code%20lnglv_token&authenticator_login_type=mobile_anonymous&sig={}",
+        sig(r#"{"advertisingId":"device-reg"}"#)
+    );
+    let (status, body) = call(&fx.app, "GET", &anon_uri, &[], Body::empty()).await;
+    assert_eq!(status, StatusCode::OK);
+    let anon = json(&body);
+    let anon_user = fx
+        .state
+        .db
+        .user_by_advertising_id("device-reg")
+        .unwrap()
+        .unwrap();
+    let mayhem_id = anon_user.mayhem_id.clone().unwrap();
+    let land_path = PathBuf::from(anon_user.land_save_path.clone().unwrap());
+    std::fs::write(&land_path, b"anonymous-town-marker").unwrap();
+
+    // Registrace ve hře převede anonymní účet, město i tokeny zůstanou.
+    let register_uri = format!(
+        "/connect/auth?response_type=code%20lnglv_token&prog_reg=true&email=Homer%40Example.cz&dob=1980-01-01&sig={}",
+        sig(r#"{"advertisingId":"device-reg"}"#)
+    );
+    let (status, body) = call(&fx.app, "GET", &register_uri, &[], Body::empty()).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(json(&body), anon);
+    assert_eq!(fx.state.db.user_count().unwrap(), 1);
+    let registered = fx
+        .state
+        .db
+        .user_by_email("homer@example.cz")
+        .unwrap()
+        .unwrap();
+    assert_eq!(registered.mayhem_id.as_deref(), Some(mayhem_id.as_str()));
+    assert_eq!(std::fs::read(&land_path).unwrap(), b"anonymous-town-marker");
+    assert!(registered.user_cred.is_none(), "kód nesmí být v DB čitelně");
+    assert!(
+        fx.state
+            .db
+            .verification_code_state("homer@example.cz")
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert!(requests.lock().unwrap()[0].contains("/api/auth/sendCode?"));
+    assert!(requests.lock().unwrap()[0].contains("emailAddress=homer%40example.cz"));
+
+    // Opakovaná registrace se stejnou vazbou nevytvoří účet,
+    // bez vazby tokeny existujícího účtu nevydá.
+    let (status, _) = call(&fx.app, "GET", &register_uri, &[], Body::empty()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fx.state.db.user_count().unwrap(), 1);
+    let (status, body) = call(
+        &fx.app,
+        "GET",
+        "/connect/auth?response_type=code&prog_reg=true&email=homer@example.cz",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json(&body)["message"], "Email already in use");
+    assert_eq!(fx.state.db.user_count().unwrap(), 1);
+
+    // Špatný kód neprojde, správný jen jednou.
+    for (cred, expected) in [
+        (11111, StatusCode::BAD_REQUEST),
+        (24680, StatusCode::OK),
+        (24680, StatusCode::BAD_REQUEST),
+    ] {
+        let uri = format!(
+            "/connect/auth?response_type=code%20lnglv_token&authenticator_login_type=mobile_ea_account&sig={}",
+            sig(&format!(
+                r#"{{"email":"homer@example.cz","cred":{cred},"advertisingId":"device-reg"}}"#
+            ))
+        );
+        let (status, _) = call(&fx.app, "GET", &uri, &[], Body::empty()).await;
+        assert_eq!(status, expected, "cred={cred}");
+    }
+
+    // Audit bez e-mailu a kódu.
+    let audit = fx.state.db.list_audit_log(20).unwrap();
+    assert!(audit.iter().any(|e| e.action == "registration"));
+    assert!(
+        audit
+            .iter()
+            .all(|e| !e.detail.contains("homer@example.cz") && !e.detail.contains("24680"))
+    );
+}
+
+#[tokio::test]
+async fn userdash_registration_and_login_code_flow() {
+    let (base_url, _requests) = tsto_mock(13579).await;
+    let fx = tsto_fixture(base_url);
+
+    let (status, body) = call(
+        &fx.app,
+        "POST",
+        "/userdash/api/signup",
+        &[("content-type", "application/json")],
+        Body::from(r#"{"email":"not-an-email"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(String::from_utf8(body).unwrap(), "Invalid email");
+
+    let (status, body) = call(
+        &fx.app,
+        "POST",
+        "/userdash/api/signup",
+        &[("content-type", "application/json")],
+        Body::from(r#"{"email":"Marge@Example.cz"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let user = fx
+        .state
+        .db
+        .user_by_email("marge@example.cz")
+        .unwrap()
+        .unwrap();
+    assert!(user.land_save_path.is_some());
+    assert!(user.user_cred.is_none());
+
+    // Duplicita i s jinou velikostí písmen.
+    let (status, _) = call(
+        &fx.app,
+        "POST",
+        "/userdash/api/signup",
+        &[("content-type", "application/json")],
+        Body::from(r#"{"email":"MARGE@example.cz"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(fx.state.db.user_count().unwrap(), 1);
+
+    // Špatný kód, správný kód, opakované použití správného.
+    for (code, expected) in [
+        ("99999", StatusCode::BAD_REQUEST),
+        ("13579", StatusCode::OK),
+        ("13579", StatusCode::BAD_REQUEST),
+    ] {
+        let (status, _) = call(
+            &fx.app,
+            "POST",
+            "/userdash/api/login",
+            &[("content-type", "application/json")],
+            Body::from(format!(r#"{{"email":"marge@example.cz","code":"{code}"}}"#)),
+        )
+        .await;
+        assert_eq!(status, expected, "code={code}");
+    }
+
+    // Formulář registrace má krok s kódem česky i anglicky.
+    let (status, body) = call(&fx.app, "GET", "/userdash/signup", &[], Body::empty()).await;
+    assert_eq!(status, StatusCode::OK);
+    let html = String::from_utf8(body).unwrap();
+    assert!(html.contains("Ověřit a přihlásit se"), "{html}");
+    let (status, body) = call(
+        &fx.app,
+        "GET",
+        "/userdash/signup",
+        &[("cookie", "dash_lang=en; dash_theme=dark")],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let html = String::from_utf8(body).unwrap();
+    assert!(html.contains("Verify and log in"), "{html}");
+    assert!(html.contains("data-theme=\"dark\""), "{html}");
+}
+
+#[tokio::test]
+async fn progreg_code_requires_matching_token() {
+    let (base_url, _requests) = tsto_mock(11223).await;
+    let fx = tsto_fixture(base_url);
+    seed_user(&fx, "111", 1001, "Homer", "token-a");
+    seed_user(&fx, "222", 1002, "Marge", "token-b");
+
+    // Token jiného účtu nesmí poslat kód na cizí e-mail.
+    let (status, body) = call(
+        &fx.app,
+        "POST",
+        "/proxy/identity/progreg/code",
+        &[("authorization", "Bearer token-b")],
+        Body::from(r#"{"codeType":"EMAIL","email":"Homer@example.cz"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json(&body)["message"], "Invalid email");
+
+    // Vlastní token + vlastní e-mail projde.
+    let (status, body) = call(
+        &fx.app,
+        "POST",
+        "/proxy/identity/progreg/code",
+        &[("authorization", "Bearer token-a")],
+        Body::from(r#"{"codeType":"EMAIL","email":"homer@example.cz"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    assert!(body.is_empty());
+}
+
+#[tokio::test]
+async fn verification_code_attempt_limit_and_expiry() {
+    let (base_url, _requests) = tsto_mock(99887).await;
+    let fx = fixture_with(move |config| {
+        config.use_tsto_api = true;
+        config.tsto_api_key = "test-key".to_owned();
+        config.tsto_api_team = "Project Eden Test".to_owned();
+        config.tsto_api_base_url = base_url;
+        config.verification_code_max_attempts = 2;
+        config.verification_code_ttl_secs = 1;
+    });
+    let (status, _) = call(
+        &fx.app,
+        "POST",
+        "/userdash/api/signup",
+        &[("content-type", "application/json")],
+        Body::from(r#"{"email":"bart@example.cz"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Dva špatné pokusy kód zneplatní, správný už neprojde.
+    for expected in [StatusCode::BAD_REQUEST, StatusCode::TOO_MANY_REQUESTS] {
+        let (status, _) = call(
+            &fx.app,
+            "POST",
+            "/userdash/api/login",
+            &[("content-type", "application/json")],
+            Body::from(r#"{"email":"bart@example.cz","code":"11111"}"#),
+        )
+        .await;
+        assert_eq!(status, expected);
+    }
+    let (status, _) = call(
+        &fx.app,
+        "POST",
+        "/userdash/api/login",
+        &[("content-type", "application/json")],
+        Body::from(r#"{"email":"bart@example.cz","code":"99887"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Nový kód po expiraci neprojde.
+    let (status, _) = call(
+        &fx.app,
+        "POST",
+        "/userdash/api/sendCode",
+        &[("content-type", "application/json")],
+        Body::from(r#"{"email":"bart@example.cz"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+    let (status, body) = call(
+        &fx.app,
+        "POST",
+        "/userdash/api/login",
+        &[("content-type", "application/json")],
+        Body::from(r#"{"email":"bart@example.cz","code":"99887"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(String::from_utf8(body).unwrap(), "Code expired");
+}
+
+#[tokio::test]
+async fn smtp_mock_registration_code_flow() {
+    use std::io::{BufRead, BufReader, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let captured = Arc::new(std::sync::Mutex::new(String::new()));
+    let captured_thread = Arc::clone(&captured);
+    std::thread::spawn(move || {
+        let Ok((stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        let _ = writer.write_all(b"220 localhost SMTP mock\r\n");
+        let mut in_data = false;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                break;
+            }
+            captured_thread.lock().unwrap().push_str(&line);
+            let upper = line.to_uppercase();
+            if in_data {
+                if line.trim() == "." {
+                    in_data = false;
+                    let _ = writer.write_all(b"250 queued\r\n");
+                }
+            } else if upper.starts_with("EHLO") || upper.starts_with("HELO") {
+                let _ = writer.write_all(b"250-localhost\r\n250 AUTH PLAIN LOGIN\r\n");
+            } else if upper.starts_with("AUTH") {
+                let _ = writer.write_all(b"235 authenticated\r\n");
+            } else if upper.starts_with("DATA") {
+                in_data = true;
+                let _ = writer.write_all(b"354 end with .\r\n");
+            } else if upper.starts_with("QUIT") {
+                let _ = writer.write_all(b"221 bye\r\n");
+                break;
+            } else {
+                let _ = writer.write_all(b"250 ok\r\n");
+            }
+        }
+    });
+
+    let fx = fixture_with(move |config| {
+        config.use_smtp = true;
+        config.smtp_host = "127.0.0.1".to_owned();
+        config.smtp_port = port;
+        config.smtp_secure = false;
+        config.smtp_plaintext_localhost = true;
+        config.smtp_user = "server@example.cz".to_owned();
+        config.smtp_pass = "test-pass".to_owned();
+    });
+    let (status, body) = call(
+        &fx.app,
+        "POST",
+        "/userdash/api/signup",
+        &[("content-type", "application/json")],
+        Body::from(r#"{"email":"lisa@example.cz"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+
+    let mail = captured.lock().unwrap().clone();
+    let code = mail
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Your Code: "))
+        .expect("SMTP mock musí zachytit kód")
+        .trim()
+        .to_owned();
+    assert_eq!(code.len(), 5, "{mail}");
+    let user = fx
+        .state
+        .db
+        .user_by_email("lisa@example.cz")
+        .unwrap()
+        .unwrap();
+    assert!(user.user_cred.is_none());
+
+    let (status, _) = call(
+        &fx.app,
+        "POST",
+        "/userdash/api/login",
+        &[("content-type", "application/json")],
+        Body::from(format!(r#"{{"email":"lisa@example.cz","code":"{code}"}}"#)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn fallback_code_registration_game_and_userdash() {
+    // Bez SMTP/TSTO, jen fallback kód z konfigurace.
+    let fx = fixture_with(|config| {
+        config.verification_fallback_code = "86420".to_owned();
+    });
+    assert!(crate::verification::configured(&fx.state));
+
+    // Hra: prog_reg + ověření fallback kódem, jen jednou.
+    let (status, _) = call(
+        &fx.app,
+        "GET",
+        "/connect/auth?response_type=code%20lnglv_token&prog_reg=true&email=homer@example.cz",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    for (cred, expected) in [(86420, StatusCode::OK), (86420, StatusCode::BAD_REQUEST)] {
+        let uri = format!(
+            "/connect/auth?response_type=code&authenticator_login_type=mobile_ea_account&sig={}",
+            sig(&format!(r#"{{"email":"homer@example.cz","cred":{cred}}}"#))
+        );
+        let (status, _) = call(&fx.app, "GET", &uri, &[], Body::empty()).await;
+        assert_eq!(status, expected);
+    }
+
+    // Userdash: signup + login fallback kódem.
+    let (status, _) = call(
+        &fx.app,
+        "POST",
+        "/userdash/api/signup",
+        &[("content-type", "application/json")],
+        Body::from(r#"{"email":"marge@example.cz"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(
+        &fx.app,
+        "POST",
+        "/userdash/api/login",
+        &[("content-type", "application/json")],
+        Body::from(r#"{"email":"marge@example.cz","code":"86420"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Audit zaznamená fallback, nikdy hodnotu kódu ani e-mail.
+    let audit = fx.state.db.list_audit_log(20).unwrap();
+    assert!(
+        audit
+            .iter()
+            .any(|e| e.action == "verification_code_send" && e.detail.contains("sent_fallback"))
+    );
+    assert!(audit.iter().all(|e| !e.detail.contains("86420")));
+    assert!(audit.iter().all(|e| !e.detail.contains("@example.cz")));
+}
+
+#[tokio::test]
+async fn fallback_code_used_when_tsto_delivery_fails() {
+    // TSTO mock vrací chybu (zavřený port), fallback zachrání registraci.
+    let fx = fixture_with(|config| {
+        config.use_tsto_api = true;
+        config.tsto_api_key = "test-key".to_owned();
+        config.tsto_api_team = "Project Eden Test".to_owned();
+        config.tsto_api_base_url = "http://127.0.0.1:9".to_owned();
+        config.verification_fallback_code = "97531".to_owned();
+    });
+    let (status, body) = call(
+        &fx.app,
+        "POST",
+        "/userdash/api/signup",
+        &[("content-type", "application/json")],
+        Body::from(r#"{"email":"lisa@example.cz"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let (status, _) = call(
+        &fx.app,
+        "POST",
+        "/userdash/api/login",
+        &[("content-type", "application/json")],
+        Body::from(r#"{"email":"lisa@example.cz","code":"97531"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let audit = fx.state.db.list_audit_log(20).unwrap();
+    assert!(
+        audit
+            .iter()
+            .any(|e| e.action == "verification_code_send" && e.detail.contains("sent_fallback"))
+    );
+    assert!(audit.iter().all(|e| !e.detail.contains("97531")));
 }

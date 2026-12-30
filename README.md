@@ -141,9 +141,17 @@ klienta; neznámou verzi patcher odmítne. Po spuštění serveru ověř:
 - DLC soubory jsou ve složce `dlc/` a kontrola DLC v dashboardu je
   hlásí jako úplné.
 
-Hráč se registruje a přihlašuje v user dashboardu e-mailem a ověřovacím
-kódem. Pro veřejný provoz zapni SMTP nebo TSTO API, jinak se kód
-neposílá ani nekontroluje. iOS klient může blokovat prosté HTTP kvůli
+Hráč se registruje e-mailem a ověřovacím kódem přímo ve hře i v user
+dashboardu; stejný účet funguje na obou místech a anonymní město se při
+registraci ve hře převede na registrovaný účet. Kód posílá TSTO API
+(`use_tsto_api`) nebo SMTP (`use_smtp`), platí omezenou dobu
+(`verification_code_ttl_secs`), jde použít jen jednou a po limitu
+špatných pokusů (`verification_code_max_attempts`) se zneplatní; v DB je
+jen jeho hash. Pro testování a výpadek služeb jde nastavit
+`verification_fallback_code` (výchozí prázdný/vypnutý): když není
+nastavené SMTP ani TSTO, nebo odeslání selže, přijme se tento kód.
+Je to sdílené tajemství všech hráčů, pro veřejný provoz zapni SMTP
+nebo TSTO API. iOS klient může blokovat prosté HTTP kvůli
 ATS; pro něj počítej s volitelným HTTPS nebo reverzní proxy.
 
 ## Konfigurace
@@ -158,7 +166,7 @@ Hlavní nastavení je v `config.toml`, ukázka s komentáři v
 | `data_directory = "data"` | databáze a data hráčů |
 | `dlc_directory = "dlc"` | úplné DLC pro klienta a town viewer |
 | `starting_donuts`, `welcome_donuts`, `daily_reward_donuts` | donuty pro nové a vracející se hráče |
-| `use_smtp`, `use_tsto_api` | odesílání ověřovacích kódů |
+| `use_smtp`, `use_tsto_api`, `verification_fallback_code` | odesílání ověřovacích kódů a fallback kód pro testování/výpadek |
 | `https_enabled`, `https_port` | volitelné HTTPS vedle HTTP |
 | `auto_update`, `update_channel` | kontrola a instalace aktualizací |
 | `town_viewer_assets_dir`, `town_viewer_dlc_enabled` | sprity town vieweru |

@@ -171,6 +171,10 @@ pub struct Config {
     pub geo_min_legal_contact_age: u32,
     pub geo_min_legal_reg_age: u32,
     pub use_tsto_api: bool,
+    /// Základní URL TSTO API. Výchozí https://tsto.app podle
+    /// dokumentace; jiná hodnota je pro testy/mock a musí být
+    /// HTTPS (HTTP jen localhost), jinak se klíč neodešle.
+    pub tsto_api_base_url: String,
     pub tsto_api_key: String,
     pub tsto_api_team: String,
     /// Při smazání hráčského účtu poslat přes TSTO API
@@ -182,6 +186,22 @@ pub struct Config {
     pub smtp_secure: bool,
     pub smtp_user: String,
     pub smtp_pass: String,
+    /// Plaintext SMTP jen pro localhost (lokální relay/mock
+    /// v testech). Výchozí false; pro jiný host se ignoruje,
+    /// aby heslo ani kód nešly otevřeně přes síť.
+    pub smtp_plaintext_localhost: bool,
+    /// Platnost ověřovacího kódu v sekundách (výchozí 900).
+    pub verification_code_ttl_secs: u64,
+    /// Max. špatných pokusů o ověření kódu (výchozí 5).
+    pub verification_code_max_attempts: u32,
+    /// Fallback ověřovací kód pro testování a výpadek služeb:
+    /// když není nastavené SMTP ani TSTO API, nebo jejich
+    /// odeslání selže, registrace ve hře i userdashi přijme
+    /// tento kód. Výchozí prázdný = vypnuto. Platný tvar je
+    /// 4–12 číslic; platí stejná expirace, limit pokusů, rate
+    /// limit a audit bez hodnoty kódu. Je to sdílené tajemství
+    /// všech hráčů, v dashboardu se maskuje.
+    pub verification_fallback_code: String,
     pub serve_dlcs_locally: bool,
     pub local_dlc_folder: String,
     /// Adresář na disku s DLC soubory (originál: `"." +
@@ -471,6 +491,7 @@ impl std::fmt::Debug for Config {
             .field("tsto_api_key", &"<redacted>")
             .field("smtp_pass", &"<redacted>")
             .field("backup_remote_password", &"<redacted>")
+            .field("verification_fallback_code", &"<redacted>")
             .finish_non_exhaustive()
     }
 }
@@ -503,6 +524,7 @@ impl Default for Config {
             geo_min_legal_contact_age: 13,
             geo_min_legal_reg_age: 13,
             use_tsto_api: false,
+            tsto_api_base_url: "https://tsto.app".to_owned(),
             tsto_api_key: String::new(),
             tsto_api_team: String::new(),
             tsto_wipe_notice_enabled: true,
@@ -512,6 +534,10 @@ impl Default for Config {
             smtp_secure: true,
             smtp_user: "user".to_owned(),
             smtp_pass: "pass".to_owned(),
+            smtp_plaintext_localhost: false,
+            verification_code_ttl_secs: 900,
+            verification_code_max_attempts: 5,
+            verification_fallback_code: String::new(),
             serve_dlcs_locally: true,
             local_dlc_folder: "/dlc".to_owned(),
             dlc_directory: PathBuf::from("dlc"),
@@ -696,6 +722,20 @@ impl Config {
         if self.use_smtp && self.smtp_host.trim().is_empty() {
             issues.push("use_smtp je zapnuté, ale smtp_host je prázdný".to_owned());
         }
+        if self.verification_code_ttl_secs == 0 {
+            issues.push("verification_code_ttl_secs nesmí být 0".to_owned());
+        }
+        if self.verification_code_max_attempts == 0 {
+            issues.push("verification_code_max_attempts nesmí být 0".to_owned());
+        }
+        let fallback = self.verification_fallback_code.trim();
+        if !fallback.is_empty()
+            && !(fallback.len() >= 4
+                && fallback.len() <= 12
+                && fallback.chars().all(|c| c.is_ascii_digit()))
+        {
+            issues.push("verification_fallback_code musí být prázdný, nebo 4–12 číslic".to_owned());
+        }
         if self.use_tsto_api
             && (self.tsto_api_key.trim().is_empty() || self.tsto_api_team.trim().is_empty())
         {
@@ -737,6 +777,7 @@ impl Config {
                 "tsto_api_key",
                 "smtp_pass",
                 "backup_remote_password",
+                "verification_fallback_code",
             ] {
                 if object.contains_key(field) {
                     object.insert(field.to_owned(), serde_json::json!("<redacted>"));
@@ -808,6 +849,19 @@ impl Config {
         }
         if let Ok(v) = std::env::var("GSR_USE_SMTP") {
             self.use_smtp = parse_env("GSR_USE_SMTP", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TSTO_API_BASE_URL") {
+            self.tsto_api_base_url = v;
+        }
+        if let Ok(v) = std::env::var("GSR_VERIFICATION_CODE_TTL_SECS") {
+            self.verification_code_ttl_secs = parse_env("GSR_VERIFICATION_CODE_TTL_SECS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_VERIFICATION_CODE_MAX_ATTEMPTS") {
+            self.verification_code_max_attempts =
+                parse_env("GSR_VERIFICATION_CODE_MAX_ATTEMPTS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_VERIFICATION_FALLBACK_CODE") {
+            self.verification_fallback_code = v;
         }
         if let Ok(v) = std::env::var("GSR_BACKUP_DIRECTORY") {
             self.backup_directory = PathBuf::from(v);

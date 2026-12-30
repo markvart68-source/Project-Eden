@@ -90,7 +90,10 @@ fn sig_string(sig: &Value, key: &str) -> Option<String> {
 /// land zkopírovaný z prvního nalezeného template, donuty
 /// inicializované přes currency_store (donuts.txt + .currency).
 /// Vrací (landSavePath, currencySavePath) jako posix cesty.
-fn initialize_player_data(state: &AppState, mayhem_id: &str) -> Option<(String, String)> {
+pub(crate) fn initialize_player_data(
+    state: &AppState,
+    mayhem_id: &str,
+) -> Option<(String, String)> {
     let data_dir = &state.config.data_directory;
     let player_dir = data_dir.join(mayhem_id);
     let land_path = player_dir.join(format!("{mayhem_id}.land"));
@@ -336,6 +339,176 @@ fn auth_response(response_types: &[&str], user: &UserRecord) -> Response {
     (StatusCode::OK, axum::Json(Value::Object(response))).into_response()
 }
 
+fn generated_username(email: &str) -> String {
+    let local = email.split('@').next().unwrap_or("user");
+    let suffix: [u8; 2] = rand::rng().random();
+    format!(
+        "{local}_{}",
+        suffix
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    )
+}
+
+fn advertising_id_from(headers: &HeaderMap, query: &HashMap<String, String>) -> Option<String> {
+    query
+        .get("sig")
+        .and_then(|sig| parse_sig(sig))
+        .and_then(|parsed| sig_string(&parsed, "advertisingId"))
+        .or_else(|| query.get("device_id").cloned())
+        .or_else(|| query.get("advertising_id").cloned())
+        .or_else(|| {
+            headers
+                .get("x-device-id")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        })
+        .or_else(|| {
+            headers
+                .get("device-id")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        })
+        .filter(|v| !v.trim().is_empty())
+}
+
+/// Vazba registrace na existující (anonymní) session: token
+/// z hlaviček/query, access code, nebo advertisingId zařízení.
+/// AdvertisingId má stejnou důvěru jako anonymní přihlášení
+/// originálu, které podle něj účet rovnou vrací.
+fn registration_binding(
+    state: &AppState,
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+) -> Option<UserRecord> {
+    let mut tokens: Vec<String> = Vec::new();
+    if let Some(value) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    {
+        tokens.push(
+            value
+                .strip_prefix("Bearer ")
+                .unwrap_or(value)
+                .trim()
+                .to_owned(),
+        );
+    }
+    for name in ["access_token", "nucleus_token", "x-auth-token"] {
+        if let Some(value) = headers.get(name).and_then(|v| v.to_str().ok()) {
+            tokens.push(value.trim().to_owned());
+        }
+    }
+    for name in ["access_token", "lnglv_token"] {
+        if let Some(value) = query.get(name) {
+            tokens.push(value.trim().to_owned());
+        }
+    }
+    for token in tokens.iter().filter(|v| !v.is_empty()) {
+        if let Ok(Some(user)) = state.db.user_by_access_token(token) {
+            return Some(user);
+        }
+    }
+    if let Some(code) = query.get("code").filter(|v| !v.is_empty())
+        && let Ok(Some(user)) = state.db.user_by_access_code(code)
+    {
+        return Some(user);
+    }
+    if let Some(advertising_id) = advertising_id_from(headers, query)
+        && let Ok(Some(user)) = state.db.user_by_advertising_id(&advertising_id)
+    {
+        return Some(user);
+    }
+    None
+}
+
+/// Registrace e-mailu ze hry bez duplicit: existující účet se
+/// vrátí jen při vazbě na něj, anonymní účet se převede na
+/// registrovaný se zachováním města, jinak vznikne nový.
+/// Bez vazby se tokeny existujícího účtu nikdy nevydají.
+fn register_email_account(
+    state: &AppState,
+    email: &str,
+    binding: Option<UserRecord>,
+    advertising_id: Option<String>,
+) -> Result<(UserRecord, &'static str), Response> {
+    let existing = match state.db.user_by_email(email) {
+        Ok(existing) => existing,
+        Err(err) => {
+            tracing::error!(%err, "dotaz na existující registraci selhal");
+            return Err(internal_error());
+        }
+    };
+    if let Some(existing) = existing {
+        let bound_to_existing = binding
+            .as_ref()
+            .is_some_and(|bound| bound.mayhem_id == existing.mayhem_id);
+        if bound_to_existing {
+            return Ok((existing, "existing"));
+        }
+        crate::verification::audit(
+            state,
+            "registration",
+            "game",
+            existing.mayhem_id.as_deref(),
+            "email_in_use",
+        );
+        return Err(message(StatusCode::CONFLICT, "Email already in use"));
+    }
+    if let Some(bound) = binding {
+        let bound_email = bound
+            .user_email
+            .as_deref()
+            .map(crate::verification::normalize_email)
+            .filter(|v| !v.is_empty());
+        if bound_email.is_some() {
+            return Err(message(
+                StatusCode::CONFLICT,
+                "Account already registered with another email",
+            ));
+        }
+        let Some(mayhem_id) = bound.mayhem_id.clone() else {
+            return Err(internal_error());
+        };
+        let user_name = bound
+            .user_name
+            .clone()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| generated_username(email));
+        match state.db.convert_anonymous_account(
+            &mayhem_id,
+            email,
+            Some(&user_name),
+            advertising_id.as_deref(),
+        ) {
+            Ok(true) => {
+                let user = state
+                    .db
+                    .user_by_mayhem_id(&mayhem_id)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(bound);
+                return Ok((user, "converted_anonymous"));
+            }
+            Ok(false) => {
+                return Err(message(StatusCode::CONFLICT, "Email already in use"));
+            }
+            Err(err) => {
+                tracing::error!(%err, mayhem_id, "převod anonymního účtu selhal");
+                return Err(internal_error());
+            }
+        }
+    }
+    create_account(
+        state,
+        Some(email.to_owned()),
+        Some(generated_username(email)),
+        advertising_id,
+    )
+    .map(|user| (user, "created"))
+}
+
 /// GET /connect/auth – OAuth-like vydání code/lnglv_token.
 async fn auth(
     State(state): State<AppState>,
@@ -344,68 +517,108 @@ async fn auth(
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     let ip = client_ip(&headers, connect_info.as_ref().map(|ext| &ext.0));
-    blocking(move || {
-        let Some(response_type) = query.get("response_type") else {
-            // Originál na chybějícím response_type spadl (500).
-            return message(StatusCode::BAD_REQUEST, "Missing field: response_type");
-        };
-        let response_types: Vec<&str> = response_type.split(' ').collect();
+    let Some(response_type) = query.get("response_type").cloned() else {
+        return message(StatusCode::BAD_REQUEST, "Missing field: response_type");
+    };
+    let response_types: Vec<String> = response_type.split(' ').map(str::to_owned).collect();
+    let response_type_refs: Vec<&str> = response_types.iter().map(String::as_str).collect();
 
-        // Větev s e-mailem: vždy vytvoří nový účet (jako originál).
-        if let Some(email) = query.get("email").filter(|v| !v.is_empty()) {
-            let local_part = email.to_lowercase();
-            let local_part = local_part.split('@').next().unwrap_or("user");
-            let suffix: [u8; 2] = rand::rng().random();
-            let user_name = format!(
-                "{local_part}_{}",
-                suffix
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect::<String>()
-            );
-            return match create_account(&state, Some(email.clone()), Some(user_name), None) {
-                Ok(user) => match login_gate(&state, &headers, &ip, &user, "connect_auth") {
-                    Some(denied) => denied,
-                    None => auth_response(&response_types, &user),
-                },
-                Err(response) => response,
-            };
+    // Registrace e-mailem (včetně prog_reg=true z klienta):
+    // deduplikace, převod anonymního města a odeslání kódu.
+    if let Some(raw_email) = query.get("email").filter(|v| !v.trim().is_empty()).cloned() {
+        let email = crate::verification::normalize_email(&raw_email);
+        if !crate::verification::valid_email(&email) {
+            return message(StatusCode::BAD_REQUEST, "Invalid email");
         }
+        let register_state = state.clone();
+        let register_headers = headers.clone();
+        let register_query = query.clone();
+        let register_email = email.clone();
+        let registered = tokio::task::spawn_blocking(move || {
+            let binding = registration_binding(&register_state, &register_headers, &register_query);
+            let advertising_id = advertising_id_from(&register_headers, &register_query);
+            register_email_account(&register_state, &register_email, binding, advertising_id)
+        })
+        .await
+        .unwrap_or_else(|_| Err(internal_error()));
+        let (user, outcome) = match registered {
+            Ok(result) => result,
+            Err(response) => return response,
+        };
+        if let Some(denied) = login_gate(&state, &headers, &ip, &user, "connect_auth") {
+            return denied;
+        }
+        crate::verification::audit(
+            &state,
+            "registration",
+            "game",
+            user.mayhem_id.as_deref(),
+            outcome,
+        );
+        if crate::verification::configured(&state) {
+            if let Some(retry_after) = crate::rate_limit::check_code_email_limit(&state, &email) {
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [(
+                        header::RETRY_AFTER,
+                        retry_after.as_secs().max(1).to_string(),
+                    )],
+                    axum::Json(json!({ "message": "Too many requests" })),
+                )
+                    .into_response();
+            }
+            match crate::verification::send_code(&state, &email).await {
+                Ok(delivery) => {
+                    crate::verification::audit(
+                        &state,
+                        "verification_code_send",
+                        "game",
+                        user.mayhem_id.as_deref(),
+                        delivery.audit_result(),
+                    );
+                }
+                Err(err) => {
+                    crate::verification::audit(
+                        &state,
+                        "verification_code_send",
+                        "game",
+                        user.mayhem_id.as_deref(),
+                        "failed",
+                    );
+                    return message(StatusCode::BAD_GATEWAY, &err.to_string());
+                }
+            }
+        } else {
+            crate::verification::audit(
+                &state,
+                "verification_code_send",
+                "game",
+                user.mayhem_id.as_deref(),
+                "unconfigured",
+            );
+        }
+        return auth_response(&response_type_refs, &user);
+    }
 
-        match query.get("authenticator_login_type").map(String::as_str) {
-            Some("mobile_anonymous") => {
-                let advertising_id = query
-                    .get("sig")
-                    .and_then(|sig| parse_sig(sig))
-                    .and_then(|parsed| sig_string(&parsed, "advertisingId"))
-                    .or_else(|| query.get("device_id").cloned())
-                    .or_else(|| {
-                        headers
-                            .get("x-device-id")
-                            .and_then(|v| v.to_str().ok())
-                            .map(str::to_owned)
-                    })
-                    .or_else(|| {
-                        headers
-                            .get("device-id")
-                            .and_then(|v| v.to_str().ok())
-                            .map(str::to_owned)
-                    })
-                    .filter(|v| !v.is_empty());
-
+    match query.get("authenticator_login_type").map(String::as_str) {
+        Some("mobile_anonymous") => {
+            let state2 = state.clone();
+            let headers2 = headers.clone();
+            let query2 = query.clone();
+            let ip2 = ip.clone();
+            let response_types2 = response_types.clone();
+            blocking(move || {
+                let refs: Vec<&str> = response_types2.iter().map(String::as_str).collect();
+                let advertising_id = advertising_id_from(&headers2, &query2);
                 if let Some(advertising_id) = &advertising_id {
-                    match state.db.user_by_advertising_id(advertising_id) {
+                    match state2.db.user_by_advertising_id(advertising_id) {
                         Ok(Some(existing)) => {
-                            tracing::info!(
-                                user_id = existing.user_id,
-                                "zařízení poznáno, vracím existující účet"
-                            );
                             if let Some(denied) =
-                                login_gate(&state, &headers, &ip, &existing, "connect_auth")
+                                login_gate(&state2, &headers2, &ip2, &existing, "connect_auth")
                             {
                                 return denied;
                             }
-                            return auth_response(&response_types, &existing);
+                            return auth_response(&refs, &existing);
                         }
                         Ok(None) => {}
                         Err(err) => {
@@ -414,64 +627,69 @@ async fn auth(
                         }
                     }
                 }
-                match create_account(&state, None, None, advertising_id) {
-                    Ok(user) => {
-                        tracing::info!(user_id = user.user_id, "nový anonymní účet vytvořen");
-                        match login_gate(&state, &headers, &ip, &user, "connect_auth") {
-                            Some(denied) => denied,
-                            None => auth_response(&response_types, &user),
-                        }
-                    }
+                match create_account(&state2, None, None, advertising_id) {
+                    Ok(user) => match login_gate(&state2, &headers2, &ip2, &user, "connect_auth") {
+                        Some(denied) => denied,
+                        None => auth_response(&refs, &user),
+                    },
                     Err(response) => response,
                 }
-            }
-            Some("mobile_ea_account") => {
-                let Some(sig) = query.get("sig") else {
-                    return message(StatusCode::BAD_REQUEST, "Missing field: sig");
-                };
-                let Some(parsed) = parse_sig(sig) else {
-                    return message(StatusCode::BAD_REQUEST, "Invalid sig");
-                };
-                let email = sig_string(&parsed, "email");
-                let cred = sig_string(&parsed, "cred");
-                let advertising_id = sig_string(&parsed, "advertisingId");
-                let Some(email) = email else {
-                    return message(StatusCode::NOT_FOUND, "No users found with that email");
-                };
-                let user = match state.db.user_by_email(&email) {
-                    Ok(Some(user)) => user,
-                    Ok(None) => {
-                        return message(StatusCode::NOT_FOUND, "No users found with that email");
-                    }
-                    Err(err) => {
-                        tracing::error!(%err, "dotaz na uživatele podle e-mailu selhal");
-                        return internal_error();
-                    }
-                };
-                // Originál porovnával striktně (číslo vs řetězec nikdy
-                // nesedělo); tady porovnáváme textově, viz README.
-                if state.config.use_smtp
-                    && user.user_cred.map(|c| c.to_string()).as_deref() != cred.as_deref()
-                {
-                    return message(StatusCode::BAD_REQUEST, "Invalid code");
-                }
-                if let Some(advertising_id) = &advertising_id
-                    && user.advertising_id.as_deref() != Some(advertising_id.as_str())
-                    && let Err(err) = state
-                        .db
-                        .update_advertising_id_by_email(&email, advertising_id)
-                {
-                    tracing::warn!(%err, "aktualizace AdvertisingId selhala");
-                }
-                if let Some(denied) = login_gate(&state, &headers, &ip, &user, "connect_auth") {
-                    return denied;
-                }
-                auth_response(&response_types, &user)
-            }
-            _ => message(StatusCode::BAD_REQUEST, "Unknown authenticator_login_type"),
+            })
+            .await
         }
-    })
-    .await
+        Some("mobile_ea_account") => {
+            let Some(sig) = query.get("sig") else {
+                return message(StatusCode::BAD_REQUEST, "Missing field: sig");
+            };
+            let Some(parsed) = parse_sig(sig) else {
+                return message(StatusCode::BAD_REQUEST, "Invalid sig");
+            };
+            let Some(raw_email) = sig_string(&parsed, "email") else {
+                return message(StatusCode::NOT_FOUND, "No users found with that email");
+            };
+            let email = crate::verification::normalize_email(&raw_email);
+            let cred = sig_string(&parsed, "cred");
+            let advertising_id = sig_string(&parsed, "advertisingId");
+            let user = match state.db.user_by_email(&email) {
+                Ok(Some(user)) => user,
+                Ok(None) => {
+                    return message(StatusCode::NOT_FOUND, "No users found with that email");
+                }
+                Err(err) => {
+                    tracing::error!(%err, "dotaz na uživatele podle e-mailu selhal");
+                    return internal_error();
+                }
+            };
+            if crate::verification::configured(&state) {
+                let Some(cred) = cred.as_deref().filter(|v| !v.trim().is_empty()) else {
+                    return message(StatusCode::BAD_REQUEST, "Invalid code");
+                };
+                match crate::verification::verify_code(&state, &email, cred).await {
+                    crate::db::VerificationCodeResult::Valid => {}
+                    crate::db::VerificationCodeResult::Expired => {
+                        return message(StatusCode::BAD_REQUEST, "Code expired");
+                    }
+                    crate::db::VerificationCodeResult::TooManyAttempts => {
+                        return message(StatusCode::TOO_MANY_REQUESTS, "Too many code attempts");
+                    }
+                    _ => return message(StatusCode::BAD_REQUEST, "Invalid code"),
+                }
+            }
+            if let Some(advertising_id) = &advertising_id
+                && user.advertising_id.as_deref() != Some(advertising_id.as_str())
+                && let Err(err) = state
+                    .db
+                    .update_advertising_id_by_email(&email, advertising_id)
+            {
+                tracing::warn!(%err, "aktualizace AdvertisingId selhala");
+            }
+            if let Some(denied) = login_gate(&state, &headers, &ip, &user, "connect_auth") {
+                return denied;
+            }
+            auth_response(&response_type_refs, &user)
+        }
+        _ => message(StatusCode::BAD_REQUEST, "Unknown authenticator_login_type"),
+    }
 }
 
 #[derive(Serialize)]

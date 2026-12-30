@@ -76,7 +76,9 @@ async fn tsto_handshake(State(state): State<AppState>, headers: HeaderMap) -> Re
         return axum::Json(json!({"enabled": true, "valid": valid, "cached": true,
             "message": if valid { "TSTO API klíč je platný." } else { "TSTO API klíč není platný." }})).into_response();
     }
-    match crate::tsto::handshake(&state.config.tsto_api_key).await {
+    match crate::tsto::handshake_at(&state.config.tsto_api_base_url, &state.config.tsto_api_key)
+        .await
+    {
         Ok(valid) => {
             if let Ok(mut guard) = cache.lock() {
                 *guard = Some((Instant::now(), valid));
@@ -3095,12 +3097,13 @@ async fn logs_clear(State(state): State<AppState>, headers: HeaderMap) -> Respon
 
 // --- Config ---
 
-const SECRET_CONFIG_FIELDS: [&str; 5] = [
+const SECRET_CONFIG_FIELDS: [&str; 6] = [
     "admin_key",
     "jwt_secret",
     "tsto_api_key",
     "smtp_pass",
     "backup_remote_password",
+    "verification_fallback_code",
 ];
 
 async fn config_get(State(state): State<AppState>, headers: HeaderMap) -> Response {

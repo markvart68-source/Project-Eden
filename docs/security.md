@@ -66,11 +66,20 @@ Admin a hráčské účty, oprávnění, rate limiting, audit a HTTPS.
   startu.
 - User dashboard používá cookie `userToken` s `UserAccessToken`
   hráče (HttpOnly, SameSite=Strict) jako originál. Ověřovací kód
-  se při loginu kontroluje, když je zapnuté SMTP **nebo** TSTO API
-  (originál při samotném TSTO kód nekontroloval); odeslání kódu
-  znovu používá funkce z identity proxy Fáze 3. Když není zapnuté
-  ani jedno, kód se neposílá ani nekontroluje jako v originálu –
-  pro veřejný provoz proto SMTP nebo TSTO API zapni.
+  se při loginu kontroluje, když je nastavené SMTP, TSTO API,
+  nebo fallback kód (originál při samotném TSTO kód
+  nekontroloval). Kód je jednorázový, expirovaný po
+  `verification_code_ttl_secs` a zneplatněný po
+  `verification_code_max_attempts` špatných pokusech; v DB je
+  jen SHA-256 hash s pepperem, starý plaintext `UserCred` se
+  při odeslání/ověření maže. Fallback kód
+  (`verification_fallback_code`, výchozí prázdný) je sdílené
+  tajemství pro testování/výpadek služeb, dashboard i log na
+  něj varují a audit zaznamenává jen použití, ne hodnotu.
+  Když není nastavené nic, kód se nekontroluje jako
+  v originálu – pro veřejný provoz SMTP nebo TSTO API zapni.
+  Citlivé query parametry (e-mail, datum narození, sig,
+  tokeny) se v logu redigují.
 - Dashboardy posílají bezpečnostní hlavičky: CSP (jen vlastní
   zdroje, žádný cizí rám – clickjacking; inline skripty šablon
   jsou povolené), `X-Content-Type-Options: nosniff`,
@@ -89,7 +98,8 @@ Admin a hráčské účty, oprávnění, rate limiting, audit a HTTPS.
   konfigurace (originál měl camelCase JSON). `GET
   /dashboard/api/config/get` nikdy nevrací tajemství (`admin_key`,
   `jwt_secret`, `tsto_api_key`, `smtp_pass`,
-  `backup_remote_password` jsou prázdné) a update
+  `backup_remote_password`, `verification_fallback_code`
+  jsou prázdné) a update
   prázdnou hodnotu tajemství chápe jako „ponechat“. Mění se jen
   známé klíče v config souboru; běžící proces se nepřenačítá,
   změny platí po restartu (tlačítko restartu spouští stejnou
@@ -135,8 +145,8 @@ Admin a hráčské účty, oprávnění, rate limiting, audit a HTTPS.
   změny platí po restartu):
   - herní API: `rate_limit_game_per_minute = 600` requestů za
     minutu z jedné IP,
-  - odesílání ověřovacích kódů e-mailem (`progreg/code`
-    a userdash `sendCode`):
+  - odesílání ověřovacích kódů (`progreg/code`, userdash
+    `signup` a `sendCode`):
     `rate_limit_code_email_per_10_minutes = 5` na jeden e-mail
     a `rate_limit_code_ip_per_10_minutes = 20` na jednu IP
     za 10 minut.

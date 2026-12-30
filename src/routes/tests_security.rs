@@ -179,7 +179,7 @@ async fn rate_limit_zero_disables() {
             Body::from(json!({"email": "homer@example.com"}).to_string()),
         )
         .await;
-        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{text}");
     }
 }
 
@@ -201,7 +201,7 @@ async fn code_send_rate_limit_per_email() {
             Body::from(json!({"email": "homer@example.com"}).to_string()),
         )
         .await;
-        assert_eq!(status, StatusCode::OK);
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     }
     let (status, headers, _) = call(
         &fx.app,
@@ -223,7 +223,7 @@ async fn code_send_rate_limit_per_email() {
         Body::from(json!({"email": "marge@example.com"}).to_string()),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[tokio::test]
@@ -249,7 +249,7 @@ async fn code_send_rate_limit_per_ip_and_progreg() {
         Body::from(json!({"codeType": "EMAIL", "email": "homer@example.com"}).to_string()),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 
     let (status, _, _) = call(
         &fx.app,
@@ -262,7 +262,7 @@ async fn code_send_rate_limit_per_ip_and_progreg() {
         Body::from(json!({"email": "marge@example.com"}).to_string()),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 
     let (status, _, text) = call(
         &fx.app,

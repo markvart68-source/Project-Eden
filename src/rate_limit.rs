@@ -134,7 +134,7 @@ pub fn is_game_api_path(path: &str) -> bool {
 pub fn is_code_send_path(path: &str) -> bool {
     matches!(
         path,
-        "/proxy/identity/progreg/code" | "/userdash/api/sendCode"
+        "/proxy/identity/progreg/code" | "/userdash/api/sendCode" | "/userdash/api/signup"
     )
 }
 

@@ -70,3 +70,4 @@ pub mod town_viewer_dlc;
 pub mod town_viewer_guard;
 pub mod tsto;
 pub mod updater;
+pub mod verification;

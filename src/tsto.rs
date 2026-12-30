@@ -1,9 +1,14 @@
-//! Integrace s Project Springfield / TSTO API (https://tsto.app/docs).
+//! Integrace s Project Springfield / TSTO API
+//! (https://tsto.app/docs).
 //!
-//! Používáme `POST /api/auth/sendCode`, protože odpověď obsahuje
-//! kód, který si ukládáme a ověřujeme lokálně. Novější
-//! `generateCode` kód v odpovědi nevrací, proto se nepoužívá.
-//! API klíč se nikdy neloguje (chyby reqwestu se logují bez URL).
+//! Používáme `POST /api/auth/sendCode`, protože odpověď podle
+//! dokumentace obsahuje kód; ten se nikdy neukládá v čitelné
+//! podobě, jen jako hash s expirací a limitem pokusů (viz
+//! [`crate::verification`]). Dokumentace nabízí i
+//! `generateCode` + `validateCode` bez vrácení kódu, ale
+//! sendCode umožňuje ověření i při výpadku TSTO API a stejný
+//! životní cyklus kódu jako SMTP. API klíč se nikdy neloguje
+//! (chyby reqwestu se logují bez URL).
 
 use serde_json::Value;
 
@@ -11,6 +16,42 @@ use crate::app::AppState;
 
 pub const TSTO_BASE_URL: &str = "https://tsto.app";
 const TIMEOUT_SECS: u64 = 15;
+
+#[derive(Debug, thiserror::Error)]
+pub enum TstoError {
+    #[error("TSTO API není správně nastavené")]
+    NotConfigured,
+    #[error("TSTO API vrátila HTTP {0}")]
+    Http(u16),
+    #[error("TSTO API odpověď neobsahuje kód")]
+    MissingCode,
+    #[error("volání TSTO API selhalo")]
+    Network,
+}
+
+/// Základní URL z konfigurace, očištěná od koncového lomítka.
+/// Klíč se posílá jen přes HTTPS, případně HTTP na localhost
+/// pro lokální mock v testech.
+pub fn base_url(configured: &str) -> Option<String> {
+    let value = configured.trim().trim_end_matches('/');
+    if value.is_empty() || value.contains(['?', '#', '@']) {
+        return None;
+    }
+    let rest = if let Some(rest) = value.strip_prefix("https://") {
+        rest
+    } else {
+        let rest = value.strip_prefix("http://")?;
+        let host = rest.split(['/', ':']).next().unwrap_or_default();
+        if !matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+            return None;
+        }
+        rest
+    };
+    if rest.is_empty() || rest.contains(char::is_whitespace) {
+        return None;
+    }
+    Some(value.to_owned())
+}
 
 /// Query parametry sendCode podle dokumentace.
 pub fn send_code_params<'a>(
@@ -49,9 +90,13 @@ fn log_err(err: reqwest::Error, what: &str) {
     tracing::error!(error = %err.without_url(), "{what}");
 }
 
-/// Pošle ověřovací kód přes TSTO API a uloží ho do DB (UserCred),
-/// stejně jako originál. Selhání se jen loguje.
-pub async fn send_code(state: &AppState, email: &str) {
+/// Pošle ověřovací kód přes TSTO API a vrátí ho volajícímu,
+/// který uloží jen hash. Chyba se vrací, ne jen loguje.
+pub async fn send_code(state: &AppState, email: &str) -> Result<i64, TstoError> {
+    let base = base_url(&state.config.tsto_api_base_url).ok_or(TstoError::NotConfigured)?;
+    if state.config.tsto_api_key.trim().is_empty() || state.config.tsto_api_team.trim().is_empty() {
+        return Err(TstoError::NotConfigured);
+    }
     let username = {
         let db = state.db.clone();
         let email_owned = email.to_owned();
@@ -67,8 +112,8 @@ pub async fn send_code(state: &AppState, email: &str) {
         .flatten()
         .unwrap_or_else(|| email.split('@').next().unwrap_or("player").to_owned())
     };
-    let result = client()
-        .post(format!("{TSTO_BASE_URL}/api/auth/sendCode"))
+    let response = client()
+        .post(format!("{base}/api/auth/sendCode"))
         .query(&send_code_params(
             &state.config.tsto_api_key,
             email,
@@ -77,38 +122,36 @@ pub async fn send_code(state: &AppState, email: &str) {
         ))
         .timeout(std::time::Duration::from_secs(TIMEOUT_SECS))
         .send()
-        .await;
-    match result {
-        Ok(response) => {
-            let status = response.status();
-            match response.json::<Value>().await {
-                Ok(data) => match parse_send_code_response(&data) {
-                    Some(code) => {
-                        let db = state.db.clone();
-                        let email = email.to_owned();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            if let Err(err) = db.update_cred_by_email(&email, code) {
-                                tracing::error!(%err, "uložení ověřovacího kódu selhalo");
-                            }
-                        })
-                        .await;
-                    }
-                    None => {
-                        tracing::error!(%status, "TSTO API odpověď neobsahuje kód");
-                    }
-                },
-                Err(err) => log_err(err, "TSTO API vrátila neplatnou odpověď"),
-            }
-        }
-        Err(err) => log_err(err, "volání TSTO API (sendCode) selhalo"),
+        .await
+        .map_err(|err| {
+            log_err(err, "volání TSTO API (sendCode) selhalo");
+            TstoError::Network
+        })?;
+    let status = response.status();
+    let data: Value = response.json().await.map_err(|err| {
+        log_err(err, "TSTO API vrátila neplatnou odpověď");
+        TstoError::Network
+    })?;
+    if !status.is_success() {
+        tracing::error!(%status, "TSTO API sendCode odmítla");
+        return Err(TstoError::Http(status.as_u16()));
     }
+    parse_send_code_response(&data).ok_or_else(|| {
+        tracing::error!(%status, "TSTO API odpověď neobsahuje kód");
+        TstoError::MissingCode
+    })
 }
 
 /// Ověří platnost API klíče přes GET /api/handshake.
 /// Ok(true/false) = klíč platný/neplatný, Err = síť/odpověď.
 pub async fn handshake(api_key: &str) -> Result<bool, String> {
+    handshake_at(TSTO_BASE_URL, api_key).await
+}
+
+pub async fn handshake_at(base: &str, api_key: &str) -> Result<bool, String> {
+    let base = base_url(base).ok_or_else(|| "neplatná tsto_api_base_url".to_owned())?;
     let response = client()
-        .get(format!("{TSTO_BASE_URL}/api/handshake"))
+        .get(format!("{base}/api/handshake"))
         .query(&[("apikey", api_key)])
         .timeout(std::time::Duration::from_secs(TIMEOUT_SECS))
         .send()
@@ -129,13 +172,17 @@ pub async fn wipe_notice(state: &AppState, email: &str, wiped_by: &str) {
     if !state.config.use_tsto_api || !state.config.tsto_wipe_notice_enabled {
         return;
     }
+    let Some(base) = base_url(&state.config.tsto_api_base_url) else {
+        tracing::warn!("neplatná tsto_api_base_url, wipeNotice se neposílá");
+        return;
+    };
     let source = if state.config.tsto_api_team.trim().is_empty() {
         state.config.server_name.clone()
     } else {
         state.config.tsto_api_team.clone()
     };
     let result = client()
-        .post(format!("{TSTO_BASE_URL}/api/account/wipeNotice"))
+        .post(format!("{base}/api/account/wipeNotice"))
         .query(&[
             ("emailAddress", email),
             ("wipedBy", wiped_by),
@@ -177,15 +224,12 @@ mod tests {
 
     #[test]
     fn parse_send_code_mock_responses() {
-        // Ukázka z dokumentace: code jako string.
         let docs = json!({"status":200,"message":"Authentication code sent successfully","target":"email","code":"12345"});
         assert_eq!(parse_send_code_response(&docs), Some(12345));
-        // Číselná varianta.
         assert_eq!(
             parse_send_code_response(&json!({"code": 67890})),
             Some(67890)
         );
-        // Chybová odpověď bez kódu.
         assert_eq!(
             parse_send_code_response(&json!({"status":401,"message":"Invalid API key"})),
             None
@@ -204,5 +248,20 @@ mod tests {
             Some(false)
         );
         assert_eq!(parse_handshake_response(&json!({"error": "x"})), None);
+    }
+
+    #[test]
+    fn base_url_requires_https_except_localhost() {
+        assert_eq!(
+            base_url("https://tsto.app/").as_deref(),
+            Some("https://tsto.app")
+        );
+        assert_eq!(
+            base_url("http://127.0.0.1:8080").as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+        assert_eq!(base_url("http://example.com"), None);
+        assert_eq!(base_url("https://user:pass@tsto.app"), None);
+        assert_eq!(base_url(""), None);
     }
 }

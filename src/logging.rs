@@ -186,6 +186,52 @@ fn terminal_colors_enabled(is_tty: bool, no_color: bool, term: Option<&str>) -> 
     is_tty && !no_color && term != Some("dumb")
 }
 
+/// URI pro log s redigovanými citlivými query parametry:
+/// e-mail a datum narození z registrace ve hře, sig/cred,
+/// tokeny, kódy a klíče se nikdy nelogují v čitelné podobě.
+pub fn redacted_uri(uri: &axum::http::Uri) -> String {
+    let path = uri.path();
+    let Some(query) = uri.query() else {
+        return path.to_owned();
+    };
+    const SENSITIVE: &[&str] = &[
+        "email",
+        "emailaddress",
+        "dob",
+        "date_of_birth",
+        "dateofbirth",
+        "birthdate",
+        "birth_date",
+        "sig",
+        "cred",
+        "code",
+        "access_token",
+        "lnglv_token",
+        "token",
+        "apikey",
+        "api_key",
+        "password",
+        "pass",
+        "secret",
+        "advertisingid",
+        "advertising_id",
+        "device_id",
+    ];
+    let pairs: Vec<String> = query
+        .split('&')
+        .map(|pair| {
+            let (key, _) = pair.split_once('=').unwrap_or((pair, ""));
+            let normalized = key.trim().to_lowercase().replace('-', "_");
+            if SENSITIVE.contains(&normalized.as_str()) {
+                format!("{key}=<redacted>")
+            } else {
+                pair.to_owned()
+            }
+        })
+        .collect();
+    format!("{path}?{}", pairs.join("&"))
+}
+
 struct ConsoleInner {
     lines: VecDeque<ConsoleLine>,
     next_seq: u64,
@@ -618,6 +664,25 @@ mod tests {
             console_category("info", "pozvánka do dashboardu vytvořena"),
             "info"
         );
+    }
+
+    #[test]
+    fn redacted_uri_hides_registration_and_token_params() {
+        let uri: axum::http::Uri =
+            "/connect/auth?response_type=code&prog_reg=true&email=homer%40example.cz&dob=1980-01-01&sig=abc&access_token=xyz"
+                .parse()
+                .unwrap();
+        let redacted = redacted_uri(&uri);
+        assert!(redacted.contains("response_type=code"), "{redacted}");
+        assert!(redacted.contains("prog_reg=true"), "{redacted}");
+        assert!(redacted.contains("email=<redacted>"), "{redacted}");
+        assert!(redacted.contains("dob=<redacted>"), "{redacted}");
+        assert!(!redacted.contains("homer"), "{redacted}");
+        assert!(!redacted.contains("1980"), "{redacted}");
+        assert!(!redacted.contains("abc"), "{redacted}");
+        assert!(!redacted.contains("xyz"), "{redacted}");
+        let plain: axum::http::Uri = "/health".parse().unwrap();
+        assert_eq!(redacted_uri(&plain), "/health");
     }
 
     #[test]

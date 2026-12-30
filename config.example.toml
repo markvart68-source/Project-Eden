@@ -99,6 +99,29 @@ smtp_port = 465
 smtp_secure = true
 smtp_user = "user"
 smtp_pass = "pass"
+# Plaintext SMTP jen pro localhost (lokální relay/mock v testech).
+# EN: Plaintext SMTP for localhost only (local relay/test mock).
+smtp_plaintext_localhost = false
+# Platnost ověřovacího kódu (sekundy) a max. špatných pokusů.
+# EN: Verification-code lifetime (seconds) and max wrong attempts.
+verification_code_ttl_secs = 900
+verification_code_max_attempts = 5
+# Fallback ověřovací kód pro testování a výpadek služeb: když není
+# nastavené SMTP ani TSTO API, nebo jejich odeslání selže, registrace
+# ve hře i userdashi přijme tento kód (4–12 číslic). Výchozí prázdný
+# = vypnuto. Je to sdílené tajemství všech hráčů; v dashboardu se
+# maskuje a použití se audit-loguje bez hodnoty kódu.
+# EN: Fallback verification code for testing and service outages:
+# when neither SMTP nor the TSTO API is configured, or sending
+# fails, in-game and user-dashboard registration accept this code
+# (4-12 digits). Empty (default) = off. It is a secret shared by
+# all players; masked in the dashboard, audited without its value.
+verification_fallback_code = ""
+# Základní URL TSTO API (výchozí dle dokumentace; jiná jen pro
+# testy/mock, HTTPS nebo HTTP localhost).
+# EN: TSTO API base URL (documented default; other values only for
+# tests/mocks, HTTPS or HTTP localhost).
+tsto_api_base_url = "https://tsto.app"
 serve_dlcs_locally = true
 local_dlc_folder = "/dlc"
 dlc_directory = "dlc"

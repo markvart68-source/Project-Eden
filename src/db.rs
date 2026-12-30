@@ -46,6 +46,26 @@ pub struct UserRecord {
     pub last_played_time: Option<i64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerificationCodeResult {
+    Valid,
+    Invalid,
+    Missing,
+    Expired,
+    TooManyAttempts,
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0_u8;
+    for (x, y) in a.iter().zip(b) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 pub struct Database {
     conn: Mutex<Connection>,
     /// Cesta k souboru databáze (None = v paměti); pro reopen
@@ -536,6 +556,12 @@ impl Database {
     pub fn delete_user_by_mayhem_id(&self, mayhem_id: &str) -> Result<usize, DbError> {
         let conn = self.lock();
         conn.execute(
+            "DELETE FROM VerificationCodes WHERE email IN (
+                SELECT LOWER(UserEmail) FROM UserData WHERE MayhemId = ?1
+             )",
+            params![mayhem_id],
+        )?;
+        conn.execute(
             "DELETE FROM Friends WHERE ownerMayhemId = ?1 OR friendMayhemId = ?1",
             params![mayhem_id],
         )?;
@@ -900,7 +926,7 @@ impl Database {
                     UserAccessToken, UserAccessCode, UserRefreshToken,
                     SessionId, SessionKey, WholeLandToken,
                     LandSavePath, CurrencySavePath, AdvertisingId, LastPlayedTime
-             FROM UserData WHERE UserEmail = ?1 LIMIT 1",
+             FROM UserData WHERE LOWER(UserEmail) = LOWER(?1) LIMIT 1",
             params![email],
         )
     }
@@ -936,7 +962,7 @@ impl Database {
         advertising_id: &str,
     ) -> Result<(), DbError> {
         self.lock().execute(
-            "UPDATE UserData SET AdvertisingId = ?1 WHERE UserEmail = ?2",
+            "UPDATE UserData SET AdvertisingId = ?1 WHERE LOWER(UserEmail) = LOWER(?2)",
             params![advertising_id, email],
         )?;
         Ok(())
@@ -944,10 +970,151 @@ impl Database {
 
     pub fn update_cred_by_email(&self, email: &str, cred: i64) -> Result<(), DbError> {
         self.lock().execute(
-            "UPDATE UserData SET UserCred = ?1 WHERE UserEmail = ?2",
+            "UPDATE UserData SET UserCred = ?1 WHERE LOWER(UserEmail) = LOWER(?2)",
             params![cred, email],
         )?;
         Ok(())
+    }
+
+    /// Převod anonymního účtu na registrovaný: jediný UPDATE
+    /// zachová MayhemId/UserId/tokeny i soubory města, takže
+    /// postup hráče zůstane. Podmínka prázdného e-mailu brání
+    /// převzetí už registrovaného účtu; unikátní e-mail v DB
+    /// zároveň brání duplicitě. Vrací true při převodu.
+    pub fn convert_anonymous_account(
+        &self,
+        mayhem_id: &str,
+        email: &str,
+        user_name: Option<&str>,
+        advertising_id: Option<&str>,
+    ) -> Result<bool, DbError> {
+        let changed = self.lock().execute(
+            "UPDATE UserData
+             SET UserEmail = ?1,
+                 UserName = COALESCE(NULLIF(UserName, ''), ?2),
+                 AdvertisingId = COALESCE(?3, AdvertisingId)
+             WHERE MayhemId = ?4
+               AND (UserEmail IS NULL OR TRIM(UserEmail) = '')",
+            params![email, user_name, advertising_id, mayhem_id],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Uloží hash ověřovacího kódu (nikdy kód samotný) a smaže
+    /// starý plaintext cred z původního schématu, aby nešel
+    /// použít bez expirace. Nový kód nahradí předchozí.
+    pub fn store_verification_code(
+        &self,
+        email: &str,
+        code_hash: &str,
+        expires_at: i64,
+        created_at: i64,
+    ) -> Result<(), DbError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO VerificationCodes (email, code_hash, expires_at, attempts, created_at)
+             VALUES (?1, ?2, ?3, 0, ?4)
+             ON CONFLICT(email) DO UPDATE SET
+                code_hash = excluded.code_hash,
+                expires_at = excluded.expires_at,
+                attempts = 0,
+                created_at = excluded.created_at",
+            params![email, code_hash, expires_at, created_at],
+        )?;
+        conn.execute(
+            "UPDATE UserData SET UserCred = NULL WHERE LOWER(UserEmail) = LOWER(?1)",
+            params![email],
+        )?;
+        Ok(())
+    }
+
+    /// Ověří hash kódu atomicky pod zámkem DB: správný kód se
+    /// spotřebuje (smaže), špatný zvýší počet pokusů a po
+    /// dosažení limitu se kód zneplatní. Expirovaný kód se
+    /// smaže. Porovnání hashů je konstantní v čase.
+    pub fn verify_verification_code(
+        &self,
+        email: &str,
+        code_hash: &str,
+        now: i64,
+        max_attempts: u32,
+    ) -> Result<VerificationCodeResult, DbError> {
+        let conn = self.lock();
+        let row = conn
+            .query_row(
+                "SELECT code_hash, expires_at, attempts FROM VerificationCodes WHERE email = ?1",
+                params![email],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((stored_hash, expires_at, attempts)) = row else {
+            return Ok(VerificationCodeResult::Missing);
+        };
+        if expires_at <= now {
+            conn.execute(
+                "DELETE FROM VerificationCodes WHERE email = ?1",
+                params![email],
+            )?;
+            return Ok(VerificationCodeResult::Expired);
+        }
+        if attempts >= i64::from(max_attempts.max(1)) {
+            conn.execute(
+                "DELETE FROM VerificationCodes WHERE email = ?1",
+                params![email],
+            )?;
+            return Ok(VerificationCodeResult::TooManyAttempts);
+        }
+        if constant_time_eq(stored_hash.as_bytes(), code_hash.as_bytes()) {
+            conn.execute(
+                "DELETE FROM VerificationCodes WHERE email = ?1",
+                params![email],
+            )?;
+            conn.execute(
+                "UPDATE UserData SET UserCred = NULL WHERE LOWER(UserEmail) = LOWER(?1)",
+                params![email],
+            )?;
+            return Ok(VerificationCodeResult::Valid);
+        }
+        let attempts = attempts + 1;
+        if attempts >= i64::from(max_attempts.max(1)) {
+            conn.execute(
+                "DELETE FROM VerificationCodes WHERE email = ?1",
+                params![email],
+            )?;
+            return Ok(VerificationCodeResult::TooManyAttempts);
+        }
+        conn.execute(
+            "UPDATE VerificationCodes SET attempts = ?1 WHERE email = ?2",
+            params![attempts, email],
+        )?;
+        Ok(VerificationCodeResult::Invalid)
+    }
+
+    pub fn clear_verification_code(&self, email: &str) -> Result<(), DbError> {
+        self.lock().execute(
+            "DELETE FROM VerificationCodes WHERE email = ?1",
+            params![email],
+        )?;
+        Ok(())
+    }
+
+    /// Stav čekajícího kódu pro testy/diagnostiku bez hashe.
+    pub fn verification_code_state(&self, email: &str) -> Result<Option<(i64, i64)>, DbError> {
+        let conn = self.lock();
+        let row = conn
+            .query_row(
+                "SELECT expires_at, attempts FROM VerificationCodes WHERE email = ?1",
+                params![email],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .optional()?;
+        Ok(row)
     }
 
     /// Hledání person podle jména/e-mailu (identity /personas).
@@ -2356,6 +2523,13 @@ CREATE TABLE IF NOT EXISTS EventSchedule (
 );
 CREATE INDEX IF NOT EXISTS idx_event_schedule_window
     ON EventSchedule(enabled, starts_at, ends_at);
+CREATE TABLE IF NOT EXISTS VerificationCodes (
+    email TEXT PRIMARY KEY,
+    code_hash TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS PlayerRewards (
     mayhem_id TEXT PRIMARY KEY,
     welcome_granted_at INTEGER,

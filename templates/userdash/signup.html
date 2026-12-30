@@ -15,18 +15,51 @@
       <button class="btn btn-block" type="submit">{{ ui.t.ud_create_account }}</button>
       <p class="dash-msg" id="msg" role="alert"></p>
     </form>
+    <form id="verify-form" hidden>
+      <p>{{ ui.t.ud_signup_code_intro }}</p>
+      <div class="ud-field">
+        <label for="code">{{ ui.t.verify_code }}</label>
+        <div class="ud-row">
+          <input type="text" id="code" inputmode="numeric" autocomplete="one-time-code" required>
+          <button class="btn btn-secondary" type="button" onclick="sendCode()">{{ ui.t.ud_send_code }}</button>
+        </div>
+      </div>
+      <button class="btn btn-block" type="submit">{{ ui.t.ud_verify_and_login }}</button>
+      <p class="dash-msg" id="verify-msg" role="alert"></p>
+    </form>
     <p class="ud-auth-alt">{{ ui.t.ud_have_account }} <a href="/userdash/login">{{ ui.t.login_title }}</a></p>
   </div>
 </section>
 {% endblock %}
 {% block scripts %}
 <script>
+async function sendCode(){
+  const email = document.getElementById('email').value;
+  const r = await api('/userdash/api/sendCode', {method:'POST', body: JSON.stringify({email})});
+  document.getElementById('verify-msg').textContent = r.text;
+}
 document.getElementById('signup-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const email = document.getElementById('email').value;
   const r = await api('/userdash/api/signup', {method:'POST', body: JSON.stringify({email})});
-  if (r.ok) location.href = '/userdash/login';
-  else document.getElementById('msg').textContent = r.text;
+  if (r.ok || r.status === 502) {
+    document.getElementById('signup-form').hidden = true;
+    document.getElementById('verify-form').hidden = false;
+    document.getElementById('verify-msg').textContent =
+      r.ok ? "{{ ui.t.ud_code_sent }}" : r.text;
+    document.getElementById('code').focus();
+  } else {
+    document.getElementById('msg').textContent = r.text;
+  }
+});
+document.getElementById('verify-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const email = document.getElementById('email').value;
+  const code = document.getElementById('code').value;
+  const r = await api('/userdash/api/login', {method:'POST', body: JSON.stringify({email, code})});
+  if (r.ok) location.href = '/userdash';
+  else document.getElementById('verify-msg').textContent =
+    (r.data && r.data.message) || r.text;
 });
 </script>
 {% endblock %}

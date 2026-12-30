@@ -65,21 +65,25 @@ pub fn build_message(
         .body(body.to_owned())?)
 }
 
-/// Odešle ověřovací kód přes SMTP z konfigurace. Chyby se jen
-/// logují (originál odpovídal 200 i při selhání odeslání).
-pub async fn send_verification_code(config: &Config, email: &str, code: i64) {
-    let message = match verification_code_message(&config.smtp_user, email, code) {
-        Ok(message) => message,
-        Err(err) => {
-            tracing::error!(%err, "sestavení ověřovacího e-mailu selhalo");
-            return;
+/// Odešle ověřovací kód přes SMTP z konfigurace. Na rozdíl
+/// od originálu chybu vrací volajícímu, aby registrace
+/// nehlásila úspěch, když kód nedorazil.
+pub async fn send_verification_code(
+    config: &Config,
+    email: &str,
+    code: i64,
+) -> Result<(), EmailError> {
+    let message = verification_code_message(&config.smtp_user, email, code)?;
+    match send_message(config, message).await {
+        Ok(()) => {
+            metrics::counter!("emails_sent_total", "result" => "ok").increment(1);
+            Ok(())
         }
-    };
-    if let Err(err) = send_message(config, message).await {
-        tracing::error!(%err, "odeslání ověřovacího e-mailu selhalo");
-        metrics::counter!("emails_sent_total", "result" => "error").increment(1);
-    } else {
-        metrics::counter!("emails_sent_total", "result" => "ok").increment(1);
+        Err(err) => {
+            tracing::error!(%err, "odeslání ověřovacího e-mailu selhalo");
+            metrics::counter!("emails_sent_total", "result" => "error").increment(1);
+            Err(err)
+        }
     }
 }
 
@@ -133,7 +137,10 @@ pub async fn send_backup_failure_alert(config: &Config, context: &str, detail: &
 
 async fn send_message(config: &Config, message: Message) -> Result<(), EmailError> {
     let credentials = Credentials::new(config.smtp_user.clone(), config.smtp_pass.clone());
-    let builder = if config.smtp_secure {
+    let localhost = matches!(config.smtp_host.trim(), "localhost" | "127.0.0.1" | "::1");
+    let builder = if config.smtp_plaintext_localhost && localhost {
+        AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&config.smtp_host)
+    } else if config.smtp_secure {
         AsyncSmtpTransport::<Tokio1Executor>::relay(&config.smtp_host)?
     } else {
         AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&config.smtp_host)?

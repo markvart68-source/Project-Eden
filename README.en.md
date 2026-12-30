@@ -143,9 +143,17 @@ rejected. After starting the server, verify:
 - DLC files are in `dlc/` and the dashboard DLC check reports them
   complete.
 
-Players register and log in through the user dashboard with e-mail and a
-verification code. For public operation enable SMTP or the TSTO API;
-otherwise codes are neither sent nor checked. iOS may block plain HTTP
+Players register with e-mail and a verification code in the game and in
+the user dashboard; the same account works in both places and an
+anonymous town is converted to the registered account when registering
+in the game. Codes are sent by the TSTO API (`use_tsto_api`) or SMTP
+(`use_smtp`), expire (`verification_code_ttl_secs`), are single-use and
+are invalidated after too many wrong attempts
+(`verification_code_max_attempts`); only their hash is stored. For
+testing and service outages, `verification_fallback_code` can be set
+(empty/off by default): when neither SMTP nor TSTO is configured, or
+sending fails, that code is accepted. It is a secret shared by all
+players; enable SMTP or the TSTO API for public operation. iOS may block plain HTTP
 through ATS; plan on optional HTTPS or a reverse proxy there.
 
 ## Configuration
@@ -160,7 +168,7 @@ Main settings live in `config.toml`; see the commented
 | `data_directory = "data"` | database and player data |
 | `dlc_directory = "dlc"` | complete DLC for client and town viewer |
 | `starting_donuts`, `welcome_donuts`, `daily_reward_donuts` | donuts for new and returning players |
-| `use_smtp`, `use_tsto_api` | verification-code delivery |
+| `use_smtp`, `use_tsto_api`, `verification_fallback_code` | verification-code delivery and fallback code for testing/outages |
 | `https_enabled`, `https_port` | optional HTTPS next to HTTP |
 | `auto_update`, `update_channel` | update checks and installation |
 | `town_viewer_assets_dir`, `town_viewer_dlc_enabled` | town viewer sprites |

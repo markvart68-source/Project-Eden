@@ -191,21 +191,23 @@ async fn rewards_disabled_by_default_change_nothing() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    // Žádný měnový soubor nevznikl a evidence odměn je prázdná –
-    // chování jako před dávkou 5.
+    // Registrace inicializuje město i měnu jako ve hře, ale
+    // bez odměn zůstává jen starting balance a evidence
+    // odměn je prázdná.
     let user = fx
         .state
         .db
         .user_by_email("lisa@example.test")
         .unwrap()
         .unwrap();
-    assert!(user.currency_save_path.is_none());
+    assert!(user.land_save_path.is_some());
+    assert!(user.currency_save_path.is_some());
     let player_dir = fx
         .state
         .config
         .data_directory
         .join(user.mayhem_id.as_deref().unwrap());
-    assert!(!player_dir.join("donuts.txt").exists());
+    assert!(player_dir.join("donuts.txt").exists());
     assert_eq!(
         fx.state
             .db

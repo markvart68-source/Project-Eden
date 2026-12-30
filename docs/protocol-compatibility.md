@@ -22,11 +22,21 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
   přihlášení klienta. Herní routy ověřují `UserAccessToken`
   z hlaviček `nucleus_token` / `mh_auth_params` proti DB jako
   originál (JWT se na nich nekontroluje).
-- Ověřovací kód z `progreg/code` se odesílá přes TSTO API
+- Registrace ve hře (`/connect/auth?prog_reg=true&email=…`)
+  deduplikuje podle normalizovaného e-mailu, anonymní účet
+  zařízení (token/advertisingId) převede na registrovaný se
+  zachováním města a pošle ověřovací kód. Opakovaná registrace
+  bez vazby na existující účet vrací 409 a tokeny nevydá.
+  Ověřovací kód z `progreg/code` se odesílá přes TSTO API
   (`use_tsto_api`, reqwest, `POST https://tsto.app/api/auth/sendCode`
-  dle dokumentace tsto.app; kód z odpovědi se ukládá a ověřuje
-  lokálně) nebo SMTP (`use_smtp`, lettre); bez obojího endpoint
-  jen validuje jako originál. Platnost TSTO klíče jde ověřit
+  dle dokumentace https://tsto.app/docs; z odpovědi se ukládá
+  jen hash kódu s expirací a limitem pokusů) nebo SMTP
+  (`use_smtp`, lettre). Token progreg musí patřit účtu se
+  stejným e-mailem. Bez SMTP/TSTO, nebo při selhání odeslání,
+  se použije `verification_fallback_code` z konfigurace
+  (výchozí prázdný/vypnutý, pro testování a výpadek služeb);
+  bez něj explicitní žádost o kód vrací 503 místo prázdného
+  200 originálu. Platnost TSTO klíče jde ověřit
   tlačítkem „Ověřit TSTO klíč“ v dashboardu (handshake) a při
   smazání účtu se posílá wipeNotice e-mail
   (`tsto_wipe_notice_enabled`). Cred se při

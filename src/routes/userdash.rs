@@ -6,12 +6,13 @@
 //! `/userdash/login`, `/userdash/signup` a `/userdash/api/*`
 //! (sdílené dashboard API včetně friends se mountuje také sem).
 //!
-//! Přihlášení: e-mail + ověřovací kód (cookie `userToken`
-//! s `UserAccessToken`, HttpOnly, SameSite=Strict). Odchylka od
-//! originálu: kód se kontroluje, když je zapnuté SMTP **nebo**
-//! TSTO API (originál při samotném TSTO kód nekontroloval).
-//! Bez obojího se kód neposílá ani nekontroluje, jako v originálu
-//! – pro veřejný provoz proto SMTP/TSTO zapněte.
+//! Registrace i přihlášení: e-mail + ověřovací kód (cookie
+//! `userToken` s `UserAccessToken`, HttpOnly, SameSite=Strict).
+//! Kód se posílá a kontroluje stejnou cestou jako ve hře
+//! ([`crate::verification`]), když je nastavené SMTP nebo
+//! TSTO API. Bez obojího se kód nekontroluje jako v originálu
+//! a explicitní žádost o kód vrací jasnou chybu; pro veřejný
+//! provoz proto SMTP/TSTO zapněte.
 //!
 //! Vzhled a jazyk sdílí s admin dashboardem: karty na pevném
 //! pozadí (obrázek jen jako banner s překryvem), čeština/
@@ -118,42 +119,64 @@ async fn signup_page(headers: HeaderMap) -> Response {
 
 async fn signup(State(state): State<AppState>, body: Bytes) -> Response {
     let body = json_body(&body);
-    let Some(email) = str_field(&body, "email") else {
+    let Some(raw_email) = str_field(&body, "email") else {
         return (StatusCode::BAD_REQUEST, "Missing field: email").into_response();
     };
-    blocking(move || {
-        if matches!(state.db.user_by_email(&email), Ok(Some(_))) {
-            return (StatusCode::BAD_REQUEST, "Email already in use").into_response();
+    let email = crate::verification::normalize_email(&raw_email);
+    if !crate::verification::valid_email(&email) {
+        return (StatusCode::BAD_REQUEST, "Invalid email").into_response();
+    }
+    if let Some(retry_after) = crate::rate_limit::check_code_email_limit(&state, &email) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(
+                header::RETRY_AFTER,
+                retry_after.as_secs().max(1).to_string(),
+            )],
+            "Too many requests",
+        )
+            .into_response();
+    }
+    let signup_state = state.clone();
+    let signup_email = email.clone();
+    let created = tokio::task::spawn_blocking(move || {
+        if matches!(signup_state.db.user_by_email(&signup_email), Ok(Some(_))) {
+            return Err((StatusCode::BAD_REQUEST, "Email already in use"));
         }
-        let (user_id, mayhem_id) = match state
-            .db
-            .next_user_ids(state.config.starting_uid, &state.config.starting_mid)
-        {
+        let (user_id, mayhem_id) = match signup_state.db.next_user_ids(
+            signup_state.config.starting_uid,
+            &signup_state.config.starting_mid,
+        ) {
             Ok(ids) => ids,
             Err(err) => {
                 tracing::error!(%err, "signup: přidělení ID selhalo");
-                return (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response();
+                return Err((StatusCode::INTERNAL_SERVER_ERROR, "Internal error"));
             }
         };
-        let local = email.split('@').next().unwrap_or("player").to_lowercase();
+        let local = signup_email.split('@').next().unwrap_or("player");
         let suffix: u16 = rand::rng().random();
+        let (land_save_path, currency_save_path) =
+            match super::connect::initialize_player_data(&signup_state, &mayhem_id) {
+                Some((land, currency)) => (Some(land), Some(currency)),
+                None => (None, None),
+            };
         let user = UserRecord {
             mayhem_id: Some(mayhem_id),
             user_id: Some(user_id),
             user_name: Some(format!("{local}_{suffix:04x}")),
-            user_email: Some(email),
+            user_email: Some(signup_email),
             user_access_token: Some(super::connect::generate_token("AT", user_id)),
             user_access_code: Some(super::connect::generate_token("AC", user_id)),
+            land_save_path,
+            currency_save_path,
             ..Default::default()
         };
-        match state.db.insert_user(&user) {
+        match signup_state.db.insert_user(&user) {
             Ok(()) => {
-                // Veřejný režim se schvalováním platí i pro
-                // userdash signup (viz routes::public).
-                if state.config.public_mode_enabled
-                    && state.config.public_require_approval
+                if signup_state.config.public_mode_enabled
+                    && signup_state.config.public_require_approval
                     && let Some(mayhem_id) = &user.mayhem_id
-                    && let Err(err) = state.db.set_player_approval(
+                    && let Err(err) = signup_state.db.set_player_approval(
                         mayhem_id,
                         "pending",
                         "userdash-signup",
@@ -162,30 +185,76 @@ async fn signup(State(state): State<AppState>, body: Bytes) -> Response {
                 {
                     tracing::error!(%err, mayhem_id, "nastavení pending stavu selhalo");
                 }
-                // Uvítací donuty (config welcome_donuts, výchozí
-                // vypnuto) – jen jednou, best-effort.
-                crate::rewards::grant_welcome_donuts(&state, &user);
-                (StatusCode::OK, "User created successfully").into_response()
+                crate::rewards::grant_welcome_donuts(&signup_state, &user);
+                Ok(user)
             }
             Err(err) => {
-                let message = err.to_string();
-                if message.contains("UNIQUE constraint failed") {
-                    (StatusCode::BAD_REQUEST, "Email already in use").into_response()
+                if err.to_string().contains("UNIQUE constraint failed") {
+                    Err((StatusCode::BAD_REQUEST, "Email already in use"))
                 } else {
                     tracing::error!(%err, "signup: vložení uživatele selhalo");
-                    (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response()
+                    Err((StatusCode::INTERNAL_SERVER_ERROR, "Internal error"))
                 }
             }
         }
     })
     .await
+    .unwrap_or(Err((StatusCode::INTERNAL_SERVER_ERROR, "Internal error")));
+    let user = match created {
+        Ok(user) => user,
+        Err((status, text)) => return (status, text).into_response(),
+    };
+    crate::verification::audit(
+        &state,
+        "registration",
+        "userdash",
+        user.mayhem_id.as_deref(),
+        "created",
+    );
+    if crate::verification::configured(&state) {
+        match crate::verification::send_code(&state, &email).await {
+            Ok(delivery) => {
+                crate::verification::audit(
+                    &state,
+                    "verification_code_send",
+                    "userdash",
+                    user.mayhem_id.as_deref(),
+                    delivery.audit_result(),
+                );
+            }
+            Err(err) => {
+                crate::verification::audit(
+                    &state,
+                    "verification_code_send",
+                    "userdash",
+                    user.mayhem_id.as_deref(),
+                    "failed",
+                );
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    format!("User created, but the verification code could not be sent: {err}"),
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        crate::verification::audit(
+            &state,
+            "verification_code_send",
+            "userdash",
+            user.mayhem_id.as_deref(),
+            "unconfigured",
+        );
+    }
+    (StatusCode::OK, "User created successfully").into_response()
 }
 
 async fn login(State(state): State<AppState>, body: Bytes) -> Response {
     let body = json_body(&body);
-    let Some(email) = str_field(&body, "email") else {
+    let Some(raw_email) = str_field(&body, "email") else {
         return (StatusCode::BAD_REQUEST, "Missing field: email").into_response();
     };
+    let email = crate::verification::normalize_email(&raw_email);
     let code = body.get("code").and_then(|v| match v {
         Value::String(s) if !s.is_empty() => Some(s.clone()),
         Value::Number(n) => Some(n.to_string()),
@@ -194,42 +263,42 @@ async fn login(State(state): State<AppState>, body: Bytes) -> Response {
     let Some(code) = code else {
         return (StatusCode::BAD_REQUEST, "Missing field: code").into_response();
     };
-    let check_code = state.config.use_smtp || state.config.use_tsto_api;
-    blocking(move || {
-        let user = match state.db.user_by_email(&email) {
-            Ok(Some(user)) => user,
-            _ => {
-                return (
-                    StatusCode::NOT_FOUND,
-                    axum::Json(json!({"message": "No users found with that email"})),
-                )
-                    .into_response();
-            }
-        };
-        if check_code {
-            let expected = user.user_cred.map(|c| c.to_string());
-            if expected.as_deref() != Some(code.trim()) {
-                return (StatusCode::BAD_REQUEST, "Invalid code").into_response();
-            }
+    let user = match state.db.user_by_email(&email) {
+        Ok(Some(user)) => user,
+        _ => {
+            return (
+                StatusCode::NOT_FOUND,
+                axum::Json(json!({"message": "No users found with that email"})),
+            )
+                .into_response();
         }
-        // Denní odměna za první přihlášení v daný den UTC
-        // (config daily_reward_donuts, výchozí vypnuto).
-        crate::rewards::grant_daily_reward(&state, &user);
-        let token = user.user_access_token.clone().unwrap_or_default();
-        (
-            StatusCode::OK,
-            [(
-                header::SET_COOKIE,
-                format!(
-                    "userToken={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={USER_TOKEN_MAX_AGE}{}",
-                    cookie_secure_suffix(&state)
-                ),
-            )],
-            "Logged you in",
-        )
-            .into_response()
-    })
-    .await
+    };
+    if crate::verification::configured(&state) {
+        match crate::verification::verify_code(&state, &email, &code).await {
+            crate::db::VerificationCodeResult::Valid => {}
+            crate::db::VerificationCodeResult::Expired => {
+                return (StatusCode::BAD_REQUEST, "Code expired").into_response();
+            }
+            crate::db::VerificationCodeResult::TooManyAttempts => {
+                return (StatusCode::TOO_MANY_REQUESTS, "Too many code attempts").into_response();
+            }
+            _ => return (StatusCode::BAD_REQUEST, "Invalid code").into_response(),
+        }
+    }
+    crate::rewards::grant_daily_reward(&state, &user);
+    let token = user.user_access_token.clone().unwrap_or_default();
+    (
+        StatusCode::OK,
+        [(
+            header::SET_COOKIE,
+            format!(
+                "userToken={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={USER_TOKEN_MAX_AGE}{}",
+                cookie_secure_suffix(&state)
+            ),
+        )],
+        "Logged you in",
+    )
+        .into_response()
 }
 
 async fn logout(State(state): State<AppState>) -> Response {
@@ -249,25 +318,28 @@ async fn logout(State(state): State<AppState>) -> Response {
 
 async fn send_code(State(state): State<AppState>, body: Bytes) -> Response {
     let body = json_body(&body);
-    let Some(email) = str_field(&body, "email") else {
+    let Some(raw_email) = str_field(&body, "email") else {
         return (StatusCode::BAD_REQUEST, "Missing field: email").into_response();
     };
-    let exists = {
+    let email = crate::verification::normalize_email(&raw_email);
+    if !crate::verification::valid_email(&email) {
+        return (StatusCode::BAD_REQUEST, "Invalid email").into_response();
+    }
+    let user = {
         let db = state.db.clone();
         let email = email.clone();
-        tokio::task::spawn_blocking(move || matches!(db.user_by_email(&email), Ok(Some(_))))
+        tokio::task::spawn_blocking(move || db.user_by_email(&email).ok().flatten())
             .await
-            .unwrap_or(false)
+            .ok()
+            .flatten()
     };
-    if !exists {
+    let Some(user) = user else {
         return (
             StatusCode::BAD_REQUEST,
             "Could not find a user with the email",
         )
             .into_response();
-    }
-    // Přísný limit odesílání kódů na e-mail (IP limit řeší
-    // middleware); chrání před spamem kódů na cizí adresu.
+    };
     if let Some(retry_after) = crate::rate_limit::check_code_email_limit(&state, &email) {
         tracing::warn!("rate limit ověřovacích kódů pro e-mail překročen (userdash sendCode)");
         return (
@@ -280,13 +352,43 @@ async fn send_code(State(state): State<AppState>, body: Bytes) -> Response {
         )
             .into_response();
     }
-    if state.config.use_tsto_api {
-        super::identity::send_code_via_tsto(&state, &email).await;
-    } else if state.config.use_smtp {
-        super::identity::send_code_via_smtp(&state, &email).await;
+    match crate::verification::send_code(&state, &email).await {
+        Ok(delivery) => {
+            crate::verification::audit(
+                &state,
+                "verification_code_send",
+                "userdash",
+                user.mayhem_id.as_deref(),
+                delivery.audit_result(),
+            );
+            // Překlep originálu zachován kvůli kompatibilitě.
+            (StatusCode::OK, "Sendt code").into_response()
+        }
+        Err(crate::verification::VerificationError::Unconfigured) => {
+            crate::verification::audit(
+                &state,
+                "verification_code_send",
+                "userdash",
+                user.mayhem_id.as_deref(),
+                "unconfigured",
+            );
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Verification code delivery is not configured",
+            )
+                .into_response()
+        }
+        Err(err) => {
+            crate::verification::audit(
+                &state,
+                "verification_code_send",
+                "userdash",
+                user.mayhem_id.as_deref(),
+                "failed",
+            );
+            (StatusCode::BAD_GATEWAY, err.to_string()).into_response()
+        }
     }
-    // Překlep originálu zachován kvůli kompatibilitě.
-    (StatusCode::OK, "Sendt code").into_response()
 }
 
 async fn get_account_info(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -431,9 +533,13 @@ async fn change_username(
 
 async fn change_email(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     let body = json_body(&body);
-    let Some(email) = str_field(&body, "email") else {
+    let Some(raw_email) = str_field(&body, "email") else {
         return (StatusCode::BAD_REQUEST, "Missing field: email").into_response();
     };
+    let email = crate::verification::normalize_email(&raw_email);
+    if !crate::verification::valid_email(&email) {
+        return (StatusCode::BAD_REQUEST, "Invalid email").into_response();
+    }
     blocking(move || {
         let Some(token) = cookie_value(&headers, "userToken") else {
             return (StatusCode::BAD_REQUEST, "No user found with that token").into_response();

@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Registration in the game and the user dashboard now share
+  one verification-code path: in-game `prog_reg` registration
+  deduplicates by normalized e-mail, converts the anonymous
+  device account (keeping its town) instead of creating a
+  second account, and sends a code; the user dashboard signup
+  form gained a code step (Czech/English, light/dark) and
+  initializes the town. Codes are sent via the TSTO API
+  (`sendCode` per https://tsto.app/docs) or SMTP, stored only
+  as a hash with expiry (`verification_code_ttl_secs`,
+  default 900) and a wrong-attempt limit
+  (`verification_code_max_attempts`, default 5), and are
+  single-use in both `mobile_ea_account` and user-dashboard
+  login. `progreg/code` now requires the token to belong to
+  the same account and returns a clear 503 instead of an
+  empty 200 when no delivery is configured. For testing and
+  service outages, `verification_fallback_code` (empty/off by
+  default, editable and masked in the admin dashboard) is
+  accepted when neither SMTP nor TSTO is configured or
+  sending fails, with dashboard/log warnings, rate limits and
+  audit entries that never contain the code or e-mail.
+  Sensitive query parameters (e-mail, date of birth, sig,
+  tokens) are redacted in request logs.
+
 ## v0.1.0-alpha.22 — 2026-12-30
 
 ### Fixed
