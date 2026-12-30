@@ -12,7 +12,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use serde_json::{Value, json};
 
-use super::common::{blocking, iso8601_utc, now_secs, request_token, safe_display_name};
+use super::common::{
+    blocking, check_friend_read_auth, iso8601_utc, now_secs, request_token, safe_display_name,
+};
 use super::friends::empty_page;
 use crate::app::AppState;
 use crate::db::{AcceptOutcome, FriendEntry, InviteOutcome};
@@ -108,11 +110,22 @@ fn resolve_mayhem_id(state: &AppState, id: &str) -> Option<String> {
     state.db.resolve_mayhem_id(id).ok().flatten()
 }
 
-async fn inbound(State(state): State<AppState>, AxumPath(user_id): AxumPath<String>) -> Response {
+async fn inbound(
+    State(state): State<AppState>,
+    AxumPath(user_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
     blocking(move || {
         let Some(mayhem_id) = resolve_mayhem_id(&state, &user_id) else {
             return axum::Json(empty_page()).into_response();
         };
+        // Token vlastníka podle friend_read_auth_mode
+        // (výchozí loguj-ale-povol, dávka 4).
+        if let Err(response) =
+            check_friend_read_auth(&state, &headers, &mayhem_id, "invitations_inbound")
+        {
+            return response;
+        }
         match state.db.inbound_invitations(&mayhem_id) {
             Ok(entries) => axum::Json(page(&entries)).into_response(),
             Err(_) => axum::Json(empty_page()).into_response(),
@@ -121,11 +134,20 @@ async fn inbound(State(state): State<AppState>, AxumPath(user_id): AxumPath<Stri
     .await
 }
 
-async fn outbound(State(state): State<AppState>, AxumPath(user_id): AxumPath<String>) -> Response {
+async fn outbound(
+    State(state): State<AppState>,
+    AxumPath(user_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
     blocking(move || {
         let Some(mayhem_id) = resolve_mayhem_id(&state, &user_id) else {
             return axum::Json(empty_page()).into_response();
         };
+        if let Err(response) =
+            check_friend_read_auth(&state, &headers, &mayhem_id, "invitations_outbound")
+        {
+            return response;
+        }
         match state.db.outbound_invitations(&mayhem_id) {
             Ok(entries) => axum::Json(page(&entries)).into_response(),
             Err(_) => axum::Json(empty_page()).into_response(),

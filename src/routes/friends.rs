@@ -17,7 +17,8 @@ use prost::Message;
 use serde_json::{Value, json};
 
 use super::common::{
-    blocking, iso8601_utc, now_secs, protobuf_response, request_token, safe_display_name,
+    blocking, check_friend_read_auth, iso8601_utc, now_secs, protobuf_response, request_token,
+    safe_display_name,
 };
 use crate::app::AppState;
 use crate::db::{FriendEntry, InviteOutcome};
@@ -74,10 +75,13 @@ pub fn clamp_friends_paging(start: Option<i64>, count: Option<i64>) -> (i64, i64
 }
 
 /// GET /{userId}/friends – přijatí přátelé se stránkováním.
-/// Chyby originál tiše vrací jako prázdný seznam.
+/// Chyby originál tiše vrací jako prázdný seznam. Token
+/// vlastníka se kontroluje podle `friend_read_auth_mode`
+/// (výchozí loguj-ale-povol, dávka 4).
 async fn friends_list(
     State(state): State<AppState>,
     AxumPath(user_id): AxumPath<String>,
+    headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     blocking(move || {
@@ -93,6 +97,9 @@ async fn friends_list(
         let Some(owner_id) = user.mayhem_id else {
             return axum::Json(empty_page()).into_response();
         };
+        if let Err(response) = check_friend_read_auth(&state, &headers, &owner_id, "friends") {
+            return response;
+        }
         let total = state.db.accepted_friends_count(&owner_id).unwrap_or(0);
         let entries = state
             .db

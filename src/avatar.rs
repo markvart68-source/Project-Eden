@@ -2,7 +2,9 @@
 //!
 //! Hráč si avatar nahraje v user dashboardu; ukládá se do
 //! `data/<mayhemId>/avatar.<ext>`, takže ho zálohy dat vezmou
-//! automaticky. Servíruje ho `GET /avatar/<mayhemId>`
+//! automaticky. Servíruje ho `GET /avatar/<mayhemId>` jako čtvercové PNG
+//! ve velikostech [`AVATAR_SIZES`] (`?size=`), výchozí
+//! avatar je PNG s iniciálou
 //! (viz [`crate::routes::avatar`]); hernímu klientovi se adresa
 //! avatar služby přepisuje na tento server v directions
 //! (`avatars.url`) a ClientConfig (`OriginAvatarsUrl`), místo
@@ -159,36 +161,282 @@ pub fn delete_avatar(data_directory: &Path, mayhem_id: &str) -> bool {
     removed
 }
 
-/// Výchozí avatar pro hráče bez vlastního obrázku: SVG
-/// s počátečním písmenem jména na barevném pozadí (barva
-/// deterministicky podle jména). Hra i dashboard tak nikdy
-/// neukážou rozbitý obrázek.
-pub fn default_avatar_svg(username: Option<&str>) -> String {
-    let name = username.unwrap_or("").trim();
-    let initial = name
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().collect::<String>())
-        .unwrap_or_else(|| "?".to_owned());
-    // Jednoduchý stabilní hash jména pro výběr barvy.
+/// Velikosti (strana čtverce v px), ve kterých se avatar
+/// servíruje jako PNG. Požadovaná velikost (`?size=` nebo
+/// segment cesty typu `128x128`) se zaokrouhlí na nejbližší
+/// z nich, aby cache i klient dostávali jen pár variant.
+pub const AVATAR_SIZES: [u32; 5] = [32, 64, 128, 256, 512];
+
+/// Výchozí velikost avataru bez udané `size`.
+pub const DEFAULT_AVATAR_SIZE: u32 = 256;
+
+/// Nejbližší podporovaná velikost avataru.
+pub fn normalize_avatar_size(requested: Option<u32>) -> u32 {
+    let Some(requested) = requested.filter(|size| *size > 0) else {
+        return DEFAULT_AVATAR_SIZE;
+    };
+    AVATAR_SIZES
+        .into_iter()
+        .min_by_key(|size| size.abs_diff(requested))
+        .unwrap_or(DEFAULT_AVATAR_SIZE)
+}
+
+/// Nahraný PNG avatar jako čtvercové PNG o dané straně:
+/// středový ořez na čtverec a převzorkování (průměr plochy
+/// při zmenšování, nejbližší soused při zvětšování).
+/// `None`, když PNG neumíme dekódovat (jiný než 8bit
+/// RGB/RGBA neprokládaný formát, obří rozměry) – volající
+/// pak servíruje původní soubor beze změny. JPEG/WebP se
+/// bez další závislosti dekódovat nedají a servírují se
+/// vždy v původní podobě.
+pub fn square_png(bytes: &[u8], size: u32) -> Option<Vec<u8>> {
+    // Rozměry z IHDR ještě před dekódováním: 1 MiB upload
+    // by jinak mohl deklarovat obří plátno (dekompresní
+    // bomba v paměti).
+    if bytes.len() < 24 || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    if width == 0 || height == 0 || width > 4096 || height > 4096 {
+        return None;
+    }
+    if u64::from(width) * u64::from(height) > 16_777_216 {
+        return None;
+    }
+    let image = crate::title_screen_mod::decode_png(bytes).ok()?;
+    let side = image.width.min(image.height);
+    let offset_x = (image.width - side) / 2;
+    let offset_y = (image.height - side) / 2;
+    let mut out = crate::town_viewer_dlc::RgbaImage {
+        width: size,
+        height: size,
+        pixels: vec![0; (size * size * 4) as usize],
+    };
+    for y in 0..size {
+        // Zdrojový interval řádku v ořezaném čtverci.
+        let src_y0 = y * side / size;
+        let src_y1 = (((y + 1) * side).div_ceil(size)).max(src_y0 + 1).min(side);
+        for x in 0..size {
+            let src_x0 = x * side / size;
+            let src_x1 = (((x + 1) * side).div_ceil(size)).max(src_x0 + 1).min(side);
+            let mut sums = [0u64; 4];
+            let mut count = 0u64;
+            for sy in src_y0..src_y1 {
+                for sx in src_x0..src_x1 {
+                    let src = (((offset_y + sy) * image.width + offset_x + sx) * 4) as usize;
+                    for (channel, sum) in sums.iter_mut().enumerate() {
+                        *sum += u64::from(image.pixels[src + channel]);
+                    }
+                    count += 1;
+                }
+            }
+            let dst = ((y * size + x) * 4) as usize;
+            for (channel, sum) in sums.iter().enumerate() {
+                out.pixels[dst + channel] = (sum / count.max(1)) as u8;
+            }
+        }
+    }
+    Some(crate::town_viewer_dlc::encode_png(&out))
+}
+
+/// Barva pozadí výchozího avataru (deterministicky podle
+/// jména, stejná paleta jako dřívější SVG).
+fn default_avatar_color(name: &str) -> [u8; 3] {
     let mut hash: u32 = 5381;
     for byte in name.bytes() {
         hash = hash.wrapping_mul(33).wrapping_add(u32::from(byte));
     }
-    const COLORS: [&str; 8] = [
-        "#2e7d32", "#1565c0", "#6a1b9a", "#ad1457", "#ef6c00", "#00838f", "#4e342e", "#37474f",
+    const COLORS: [[u8; 3]; 8] = [
+        [0x2e, 0x7d, 0x32],
+        [0x15, 0x65, 0xc0],
+        [0x6a, 0x1b, 0x9a],
+        [0xad, 0x14, 0x57],
+        [0xef, 0x6c, 0x00],
+        [0x00, 0x83, 0x8f],
+        [0x4e, 0x34, 0x2e],
+        [0x37, 0x47, 0x4f],
     ];
-    let color = COLORS[(hash as usize) % COLORS.len()];
-    let initial = initial
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"256\" height=\"256\" viewBox=\"0 0 256 256\">\
-         <rect width=\"256\" height=\"256\" fill=\"{color}\"/>\
-         <text x=\"128\" y=\"128\" font-family=\"system-ui, sans-serif\" font-size=\"128\" font-weight=\"700\" \
-         fill=\"#ffffff\" text-anchor=\"middle\" dominant-baseline=\"central\">{initial}</text></svg>"
-    )
+    COLORS[(hash as usize) % COLORS.len()]
+}
+
+/// Bitmapové písmo 5x7 pro iniciálu výchozího avataru
+/// (A–Z, 0–9, jinak `?`). Řádky shora dolů, `#` = pixel.
+fn glyph(initial: char) -> [&'static str; 7] {
+    match initial {
+        'A' => [
+            ".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#",
+        ],
+        'B' => [
+            "####.", "#...#", "#...#", "####.", "#...#", "#...#", "####.",
+        ],
+        'C' => [
+            ".####", "#....", "#....", "#....", "#....", "#....", ".####",
+        ],
+        'D' => [
+            "####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####.",
+        ],
+        'E' => [
+            "#####", "#....", "#....", "####.", "#....", "#....", "#####",
+        ],
+        'F' => [
+            "#####", "#....", "#....", "####.", "#....", "#....", "#....",
+        ],
+        'G' => [
+            ".####", "#....", "#....", "#.###", "#...#", "#...#", ".###.",
+        ],
+        'H' => [
+            "#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#",
+        ],
+        'I' => [
+            ".###.", "..#..", "..#..", "..#..", "..#..", "..#..", ".###.",
+        ],
+        'J' => [
+            "..###", "...#.", "...#.", "...#.", "...#.", "#..#.", ".##..",
+        ],
+        'K' => [
+            "#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#",
+        ],
+        'L' => [
+            "#....", "#....", "#....", "#....", "#....", "#....", "#####",
+        ],
+        'M' => [
+            "#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#",
+        ],
+        'N' => [
+            "#...#", "##..#", "#.#.#", "#..##", "#...#", "#...#", "#...#",
+        ],
+        'O' => [
+            ".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###.",
+        ],
+        'P' => [
+            "####.", "#...#", "#...#", "####.", "#....", "#....", "#....",
+        ],
+        'Q' => [
+            ".###.", "#...#", "#...#", "#...#", "#.#.#", "#..#.", ".##.#",
+        ],
+        'R' => [
+            "####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#",
+        ],
+        'S' => [
+            ".####", "#....", "#....", ".###.", "....#", "....#", "####.",
+        ],
+        'T' => [
+            "#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#..",
+        ],
+        'U' => [
+            "#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###.",
+        ],
+        'V' => [
+            "#...#", "#...#", "#...#", "#...#", "#...#", ".#.#.", "..#..",
+        ],
+        'W' => [
+            "#...#", "#...#", "#...#", "#.#.#", "#.#.#", "##.##", "#...#",
+        ],
+        'X' => [
+            "#...#", ".#.#.", "..#..", "..#..", "..#..", ".#.#.", "#...#",
+        ],
+        'Y' => [
+            "#...#", "#...#", ".#.#.", "..#..", "..#..", "..#..", "..#..",
+        ],
+        'Z' => [
+            "#####", "....#", "...#.", "..#..", ".#...", "#....", "#####",
+        ],
+        '0' => [
+            ".###.", "#..##", "#.#.#", "##..#", "#...#", "#...#", ".###.",
+        ],
+        '1' => [
+            "..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###.",
+        ],
+        '2' => [
+            ".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####",
+        ],
+        '3' => [
+            "####.", "....#", "....#", ".###.", "....#", "....#", "####.",
+        ],
+        '4' => [
+            "...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#.",
+        ],
+        '5' => [
+            "#####", "#....", "####.", "....#", "....#", "#...#", ".###.",
+        ],
+        '6' => [
+            ".###.", "#....", "#....", "####.", "#...#", "#...#", ".###.",
+        ],
+        '7' => [
+            "#####", "....#", "...#.", "..#..", "..#..", "..#..", "..#..",
+        ],
+        '8' => [
+            ".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###.",
+        ],
+        '9' => [
+            ".###.", "#...#", "#...#", ".####", "....#", "....#", ".###.",
+        ],
+        _ => [
+            ".###.", "#...#", "....#", "...#.", "..#..", ".....", "..#..",
+        ],
+    }
+}
+
+/// Výchozí avatar pro hráče bez vlastního obrázku: čtvercové
+/// PNG s počátečním písmenem jména na barevném pozadí
+/// (barva deterministicky podle jména). Dřív SVG – herní
+/// klient ale čeká rastrový obrázek, PNG mu sedí líp.
+/// Hra i dashboard tak nikdy neukážou rozbitý obrázek.
+pub fn default_avatar_png(username: Option<&str>, size: u32) -> Vec<u8> {
+    let name = username.unwrap_or("").trim();
+    // Diakritika se složí na základní písmeno bitmapového
+    // fontu (Š -> S), zbytek mimo A-Z/0-9 je otazník.
+    let initial = name
+        .chars()
+        .next()
+        .map(|c| {
+            let upper = c.to_uppercase().next().unwrap_or('?');
+            match upper {
+                'Á' | 'À' | 'Â' | 'Ä' => 'A',
+                'Č' | 'Ć' => 'C',
+                'Ď' => 'D',
+                'É' | 'Ě' | 'È' | 'Ê' | 'Ë' => 'E',
+                'Í' | 'Ì' | 'Î' | 'Ï' => 'I',
+                'Ľ' | 'Ĺ' => 'L',
+                'Ň' | 'Ń' => 'N',
+                'Ó' | 'Ò' | 'Ô' | 'Ö' => 'O',
+                'Ŕ' | 'Ř' => 'R',
+                'Š' | 'Ś' => 'S',
+                'Ť' => 'T',
+                'Ú' | 'Ù' | 'Û' | 'Ü' | 'Ů' => 'U',
+                'Ý' => 'Y',
+                'Ž' | 'Ź' | 'Ż' => 'Z',
+                other => other,
+            }
+        })
+        .unwrap_or('?');
+    let color = default_avatar_color(name);
+    let size = size.max(8);
+    let mut image = crate::town_viewer_dlc::RgbaImage {
+        width: size,
+        height: size,
+        pixels: vec![0; (size * size * 4) as usize],
+    };
+    for pixel in image.pixels.as_chunks_mut::<4>().0 {
+        pixel.copy_from_slice(&[color[0], color[1], color[2], 255]);
+    }
+    // Iniciála bíle, výška ~55 % strany, vycentrovaná.
+    let glyph = glyph(initial);
+    let glyph_h = (size * 55 / 100).max(7);
+    let glyph_w = glyph_h * 5 / 7;
+    let origin_x = (size - glyph_w) / 2;
+    let origin_y = (size - glyph_h) / 2;
+    for y in 0..glyph_h {
+        let row = glyph[(y * 7 / glyph_h) as usize];
+        for x in 0..glyph_w {
+            if row.as_bytes()[(x * 5 / glyph_w.max(1)) as usize] == b'#' {
+                let dst = (((origin_y + y) * size + origin_x + x) * 4) as usize;
+                image.pixels[dst..dst + 4].copy_from_slice(&[255, 255, 255, 255]);
+            }
+        }
+    }
+    crate::town_viewer_dlc::encode_png(&image)
 }
 
 /// Kandidáti na ID hráče z cesty/query požadavku herního
@@ -285,18 +533,53 @@ mod tests {
     }
 
     #[test]
-    fn default_avatar_svg_has_initial() {
-        let svg = default_avatar_svg(Some("homer"));
-        assert!(svg.contains(">H<"), "{svg}");
-        assert!(svg.starts_with("<svg"));
-        // Bez jména otazník, HTML znaky se escapují.
-        assert!(default_avatar_svg(None).contains(">?</text>"));
-        assert!(default_avatar_svg(Some("<script>")).contains("&lt;"));
-        // Stejné jméno = stejná barva.
-        assert_eq!(
-            default_avatar_svg(Some("Bart")),
-            default_avatar_svg(Some("Bart"))
-        );
+    fn default_avatar_png_is_square_png_with_initial() {
+        let png = default_avatar_png(Some("homer"), 128);
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(&png[16..20], &128u32.to_be_bytes());
+        assert_eq!(&png[20..24], &128u32.to_be_bytes());
+        // Stejné jméno = stejný obrázek, jiné jméno jiný.
+        assert_eq!(png, default_avatar_png(Some("homer"), 128));
+        assert_ne!(png, default_avatar_png(Some("Bart"), 128));
+        // Bez jména i s diakritikou vznikne platné PNG.
+        assert!(default_avatar_png(None, 64).starts_with(b"\x89PNG"));
+        assert!(default_avatar_png(Some("Šimon"), 64).starts_with(b"\x89PNG"));
+        assert_eq!(normalize_avatar_size(None), 256);
+        assert_eq!(normalize_avatar_size(Some(100)), 128);
+        assert_eq!(normalize_avatar_size(Some(10_000)), 512);
+        assert_eq!(normalize_avatar_size(Some(0)), 256);
+    }
+
+    #[test]
+    fn square_png_crops_and_resizes() {
+        // 4x2 RGBA obrázek: levá polovina červená, pravá modrá.
+        let mut pixels = Vec::new();
+        for _y in 0..2 {
+            for x in 0..4 {
+                pixels.extend_from_slice(if x < 2 {
+                    &[255, 0, 0, 255]
+                } else {
+                    &[0, 0, 255, 255]
+                });
+            }
+        }
+        let image = crate::town_viewer_dlc::RgbaImage {
+            width: 4,
+            height: 2,
+            pixels,
+        };
+        let png = crate::town_viewer_dlc::encode_png(&image);
+        // Středový ořez 2x2 (sloupec 1 červený, 2 modrý),
+        // zmenšeno na 32x32.
+        let square = square_png(&png, 32).unwrap();
+        let decoded = crate::title_screen_mod::decode_png(&square).unwrap();
+        assert_eq!((decoded.width, decoded.height), (32, 32));
+        assert_eq!(&decoded.pixels[0..4], &[255, 0, 0, 255]);
+        let right = (31 * 4) as usize;
+        assert_eq!(&decoded.pixels[right..right + 4], &[0, 0, 255, 255]);
+        // Nedekódovatelné / ne-PNG vstupy vrací None.
+        assert!(square_png(b"not a png", 32).is_none());
+        assert!(square_png(JPEG, 32).is_none());
     }
 
     #[test]

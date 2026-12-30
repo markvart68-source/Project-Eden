@@ -830,6 +830,54 @@ async fn users_ban(State(state): State<AppState>, headers: HeaderMap, body: Byte
     .await
 }
 
+/// POST /dashboard/api/users/rotate-token {mayhemId} –
+/// rotace/odvolání tokenu hráče adminem (dávka 4): starý
+/// access token i code přestanou platit, herní session
+/// skončí; nový token se nikomu neukazuje (hráč ho dostane
+/// při dalším přihlášení). Admin i moderátor jako ban.
+async fn users_rotate_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let actor = admin_actor(&state, &headers);
+    let body = json_body(&body);
+    let Some(mayhem_id) = str_field(&body, "mayhemId").filter(|id| safe_mayhem_id(id)) else {
+        return (StatusCode::BAD_REQUEST, "Invalid mayhemId").into_response();
+    };
+    blocking(move || {
+        let user = match state.db.user_by_mayhem_id(&mayhem_id) {
+            Ok(Some(user)) => user,
+            Ok(None) => {
+                return (StatusCode::NOT_FOUND, "No user found with that mayhemId").into_response();
+            }
+            Err(err) => {
+                tracing::error!(%err, "dashboard users/rotate-token selhal");
+                return (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response();
+            }
+        };
+        if super::common::rotate_player_credentials(&state, &user).is_none() {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response();
+        }
+        audit(
+            &state,
+            &actor,
+            "user_token_rotate",
+            &format!("mayhemId={mayhem_id}"),
+        );
+        axum::Json(json!({
+            "success": true,
+            "mayhemId": mayhem_id,
+            "message": "Player token revoked; the player must log in again.",
+        }))
+        .into_response()
+    })
+    .await
+}
+
 /// POST /dashboard/api/users/whitelist {mayhemId, whitelisted}
 /// Platí, jen když je v configu `whitelist_enabled = true`;
 /// příznak jde nastavit i předem při vypnutém režimu.
@@ -5053,6 +5101,7 @@ pub fn router() -> Router<AppState> {
         .route("/users/update", post(users_update))
         .route("/users/delete", post(users_delete))
         .route("/users/ban", post(users_ban))
+        .route("/users/rotate-token", post(users_rotate_token))
         .route("/users/whitelist", post(users_whitelist))
         .route(
             "/users/moderation",

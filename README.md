@@ -178,6 +178,12 @@ Hlavní nastavení je v `config.toml`, ukázka s komentáři v
 | `town_history_enabled`, `town_history_keep`, `town_history_max_age_days`, `town_history_min_interval_secs` | historie verzí měst a obnova dřívější verze |
 | `public_mode_enabled` | volitelný veřejný režim `/public` (výchozí vypnutý) |
 | `client_disconnect_tracking_enabled`, `client_disconnect_max_requests`, `client_disconnect_max_records`, `client_disconnect_max_age_days`, `client_disconnect_idle_secs` | sledování odpojení/pádů klienta v dashboardu (jen v paměti, bez tokenů a e-mailů) |
+| `age_requirements_ip_alias_enabled` | neověřený alias `/rest/agerequirements/ip` (výchozí vypnutý) |
+| `friend_read_auth_mode` | autentizace čtení přátel/pozvánek: `log` (výchozí) / `enforce` / `off` |
+| `userdash_session_ttl_secs` | platnost cookie user dashboardu (výchozí 48 h, 0 = do zavření prohlížeče) |
+| `enforce_whole_land_token_on_save` | vynucení WholeLandToken při ukládání města (výchozí vypnuté) |
+| `trusted_proxies` | důvěryhodné proxy pro `x-forwarded-for` (IP/CIDR; prázdné = jen lokální/privátní) |
+| `game_request_timeout_secs`, `game_max_concurrent_requests` | timeout a limit souběžnosti herních požadavků (0 = vypnuto) |
 
 Mnoho voleb jde upravit i v admin dashboardu v sekci **Konfigurace**.
 Některé změny platí až po restartu. `admin_key` drž v tajnosti; slouží

@@ -2181,7 +2181,8 @@ async fn player_avatars_upload_serve_and_game_urls() {
     let auth = [("cookie", cookie.as_str())];
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfake-png-body";
 
-    // Bez vlastního avataru endpoint vrací výchozí SVG s iniciálou.
+    // Bez vlastního avataru endpoint vrací výchozí PNG
+    // s iniciálou (dávka 4, dřív SVG).
     let response = call(&fx.app, "GET", "/avatar/111", &[], Body::empty()).await;
     assert_eq!(response.status, StatusCode::OK);
     assert_eq!(
@@ -2189,9 +2190,9 @@ async fn player_avatars_upload_serve_and_game_urls() {
             .headers
             .get(header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok()),
-        Some("image/svg+xml")
+        Some("image/png")
     );
-    assert!(response.text().contains(">H<"), "{}", response.text());
+    assert!(response.body.starts_with(b"\x89PNG\r\n\x1a\n"));
 
     // Neobrázek (i s příponou .png) neprojde – rozhodují magic bytes.
     let (content_type, body) = multipart_avatar(b"not an image");
@@ -2286,7 +2287,7 @@ async fn player_avatars_upload_serve_and_game_urls() {
     )
     .await;
     assert_eq!(response.status, StatusCode::OK);
-    assert!(response.text().contains("<svg"), "{}", response.text());
+    assert!(response.body.starts_with(b"\x89PNG\r\n\x1a\n"));
 
     // getAccountInfo hlásí avatar, žebříček posílá avatarUrl přes jméno.
     let response = call(
@@ -2366,7 +2367,7 @@ async fn player_avatars_upload_serve_and_game_urls() {
         Some("http://127.0.0.1:4242/avatar")
     );
 
-    // Smazání avataru: soubor pryč, endpoint zase výchozí SVG.
+    // Smazání avataru: soubor pryč, endpoint zase výchozí PNG.
     let response = call_json(
         &fx.app,
         "POST",
@@ -2378,7 +2379,7 @@ async fn player_avatars_upload_serve_and_game_urls() {
     assert_eq!(response.status, StatusCode::OK, "{}", response.text());
     assert!(!fx.dir.join("data/111/avatar.png").exists());
     let response = call(&fx.app, "GET", "/avatar/111", &[], Body::empty()).await;
-    assert!(response.text().contains(">H<"), "{}", response.text());
+    assert!(response.body.starts_with(b"\x89PNG\r\n\x1a\n"));
 }
 
 #[tokio::test]

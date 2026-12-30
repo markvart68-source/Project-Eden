@@ -238,8 +238,12 @@ fn track_session(state: &AppState, headers: &HeaderMap, user: &UserRecord) {
 /// IP klienta pro přehled přihlášení: `x-forwarded-for` za
 /// proxy, jinak adresa spojení (stejně jako rate limiting).
 /// Neznámá IP (testy bez spojení) = prázdný řetězec.
-fn client_ip(headers: &HeaderMap, connect_info: Option<&ConnectInfo<SocketAddr>>) -> String {
-    let ip = crate::rate_limit::client_ip(headers, connect_info);
+fn client_ip(
+    state: &AppState,
+    headers: &HeaderMap,
+    connect_info: Option<&ConnectInfo<SocketAddr>>,
+) -> String {
+    let ip = crate::rate_limit::client_ip(headers, connect_info, &state.config.trusted_proxies);
     if ip == "direct" { String::new() } else { ip }
 }
 
@@ -519,7 +523,7 @@ async fn auth(
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    let ip = client_ip(&headers, connect_info.as_ref().map(|ext| &ext.0));
+    let ip = client_ip(&state, &headers, connect_info.as_ref().map(|ext| &ext.0));
     let Some(response_type) = query.get("response_type").cloned() else {
         return message(StatusCode::BAD_REQUEST, "Missing field: response_type");
     };
@@ -763,7 +767,7 @@ async fn token(
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    let ip = client_ip(&headers, connect_info.as_ref().map(|ext| &ext.0));
+    let ip = client_ip(&state, &headers, connect_info.as_ref().map(|ext| &ext.0));
     blocking(move || match query.get("grant_type").map(String::as_str) {
         Some("authorization_code" | "add_authenticator") => {
             let code = query.get("code").cloned().unwrap_or_default();
@@ -802,7 +806,7 @@ async fn tokeninfo(
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    let ip = client_ip(&headers, connect_info.as_ref().map(|ext| &ext.0));
+    let ip = client_ip(&state, &headers, connect_info.as_ref().map(|ext| &ext.0));
     blocking(move || {
         let access_token = headers
             .get("access_token")

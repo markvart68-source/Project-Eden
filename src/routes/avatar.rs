@@ -1,6 +1,13 @@
 //! Avatary hráčů: `GET /avatar/<mayhemId>`.
 //!
-//! Hráč bez vlastního obrázku dostane výchozí SVG s iniciálou,
+//! Servíruje se čtvercové PNG ve velikostech 32–512 px
+//! (`?size=128`, případně segment cesty `128x128`); nahrané
+//! PNG se ořízne na čtverec a převzorkuje, JPEG/WebP a
+//! nedekódovatelné PNG jdou v původní podobě. Odpověď má
+//! `ETag` (otisk obsahu) a `Cache-Control: public,
+//! max-age=300`, `If-None-Match` vrací 304.
+//!
+//! Hráč bez vlastního obrázku dostane výchozí PNG s iniciálou,
 //! takže hra ani dashboard nikdy neukážou rozbitý obrázek.
 //! `GET /avatar/u/<username>` je varianta pro žebříček, kde se
 //! MayhemId záměrně neposílá.
@@ -19,8 +26,10 @@
 //! pro klienta zůstávají původní EA Origin URL.
 
 use axum::Router;
-use axum::extract::{Path as AxumPath, State};
-use axum::http::{StatusCode, Uri, header};
+use std::collections::HashMap;
+
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 
@@ -51,42 +60,121 @@ fn not_found() -> Response {
     (StatusCode::NOT_FOUND, "Do'h! Error 404").into_response()
 }
 
-/// Obrázek hráče: nahraný soubor, jinak výchozí SVG s iniciálou.
-fn serve_avatar(state: &AppState, user: Option<&UserRecord>) -> Response {
-    if let Some(mayhem_id) = user.and_then(|u| u.mayhem_id.as_deref())
-        && let Some((path, kind)) = avatar::existing_avatar(&state.config.data_directory, mayhem_id)
-        && let Ok(bytes) = std::fs::read(&path)
-    {
+/// ETag odpovědi: otisk obsahu v uvozovkách (silný ETag,
+/// obsah je pro danou velikost deterministický).
+fn etag(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("\"{:x}\"", Sha256::digest(bytes))
+}
+
+/// Obrázek s ETag/cache hlavičkami, případně 304 při
+/// shodném `If-None-Match` (i `*` a slabý `W/` prefix).
+fn image_response(request_headers: &HeaderMap, content_type: &str, bytes: Vec<u8>) -> Response {
+    let tag = etag(&bytes);
+    let not_modified = request_headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|value| {
+            value.split(',').any(|candidate| {
+                let candidate = candidate
+                    .trim()
+                    .strip_prefix("W/")
+                    .unwrap_or(candidate.trim());
+                candidate == "*" || candidate == tag
+            })
+        });
+    if not_modified {
         return (
-            StatusCode::OK,
+            StatusCode::NOT_MODIFIED,
             [
-                (header::CONTENT_TYPE, kind.content_type()),
+                (header::ETAG, tag),
                 // Krátká cache: po změně avataru se nový ukáže
                 // nejpozději do 5 minut (dashboard si přidává
-                // cache-buster, hra si cestu volí sama).
-                (header::CACHE_CONTROL, "public, max-age=300"),
+                // cache-buster, hra si cestu volí sama); ETag
+                // pak revalidaci zlevní na 304.
+                (header::CACHE_CONTROL, "public, max-age=300".to_owned()),
             ],
-            bytes,
         )
             .into_response();
     }
-    let username = user.and_then(|u| u.user_name.as_deref());
     (
         StatusCode::OK,
         [
-            (header::CONTENT_TYPE, "image/svg+xml"),
-            (header::CACHE_CONTROL, "public, max-age=300"),
+            (header::CONTENT_TYPE, content_type.to_owned()),
+            (header::ETAG, tag),
+            (header::CACHE_CONTROL, "public, max-age=300".to_owned()),
         ],
-        avatar::default_avatar_svg(username),
+        bytes,
     )
         .into_response()
 }
 
-async fn avatar_root(State(state): State<AppState>) -> Response {
+/// Požadovaná velikost z query (`?size=128` i `?s=`).
+fn query_size(query: &HashMap<String, String>) -> Option<u32> {
+    query
+        .get("size")
+        .or_else(|| query.get("s"))
+        .and_then(|v| v.parse().ok())
+}
+
+/// Velikost ze segmentu cesty (`128x128` nebo holé `128`
+/// z podporovaných velikostí), jak ji může skládat klient.
+fn path_size(rest: &str) -> Option<u32> {
+    rest.split('/').find_map(|segment| {
+        let segment = strip_image_extension(segment);
+        if let Some((width, height)) = segment.split_once('x')
+            && width == height
+            && let Ok(size) = width.parse::<u32>()
+            && avatar::AVATAR_SIZES.contains(&size)
+        {
+            return Some(size);
+        }
+        segment
+            .parse::<u32>()
+            .ok()
+            .filter(|size| avatar::AVATAR_SIZES.contains(size))
+    })
+}
+
+/// Obrázek hráče: nahraný soubor (PNG jako čtverec o dané
+/// straně), jinak výchozí PNG s iniciálou.
+fn serve_avatar(
+    state: &AppState,
+    user: Option<&UserRecord>,
+    size: u32,
+    request_headers: &HeaderMap,
+) -> Response {
+    if let Some(mayhem_id) = user.and_then(|u| u.mayhem_id.as_deref())
+        && let Some((path, kind)) = avatar::existing_avatar(&state.config.data_directory, mayhem_id)
+        && let Ok(bytes) = std::fs::read(&path)
+    {
+        if kind == avatar::AvatarKind::Png
+            && let Some(square) = avatar::square_png(&bytes, size)
+        {
+            return image_response(request_headers, "image/png", square);
+        }
+        // JPEG/WebP (a PNG v nepodporovaném kódování) bez
+        // dekodéru: původní soubor, jen s ETag/cache.
+        return image_response(request_headers, kind.content_type(), bytes);
+    }
+    let username = user.and_then(|u| u.user_name.as_deref());
+    image_response(
+        request_headers,
+        "image/png",
+        avatar::default_avatar_png(username, size),
+    )
+}
+
+async fn avatar_root(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
     if !state.config.avatars_enabled {
         return not_found();
     }
-    serve_avatar(&state, None)
+    let size = avatar::normalize_avatar_size(query_size(&query));
+    serve_avatar(&state, None, size, &headers)
 }
 
 /// Odstraní příponu obrázku z posledního segmentu
@@ -104,17 +192,21 @@ async fn avatar_catch_all(
     State(state): State<AppState>,
     AxumPath(rest): AxumPath<String>,
     uri: Uri,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     if !state.config.avatars_enabled {
         return not_found();
     }
     let rest = rest.trim_matches('/').to_owned();
+    let size = avatar::normalize_avatar_size(query_size(&query).or_else(|| path_size(&rest)));
     // Známé tvary: <mayhemId>[.ext] a u/<username>.
     if let Some(username) = rest.strip_prefix("u/") {
-        let username = strip_image_extension(username).to_owned();
+        let username =
+            strip_image_extension(username.split('/').next().unwrap_or(username)).to_owned();
         return blocking(move || {
             let user = state.db.user_by_username(&username).ok().flatten();
-            serve_avatar(&state, user.as_ref())
+            serve_avatar(&state, user.as_ref(), size, &headers)
         })
         .await;
     }
@@ -124,7 +216,7 @@ async fn avatar_catch_all(
             let user = state.db.user_by_mayhem_or_user_id(&id).ok().flatten();
             // I neznámé ID dostane výchozí obrázek, ne 404 –
             // hra pak neukazuje rozbitý obrázek.
-            serve_avatar(&state, user.as_ref())
+            serve_avatar(&state, user.as_ref(), size, &headers)
         })
         .await;
     }
@@ -143,10 +235,10 @@ async fn avatar_catch_all(
     blocking(move || {
         for candidate in avatar::id_candidates(&full) {
             if let Ok(Some(user)) = state.db.user_by_mayhem_or_user_id(&candidate) {
-                return serve_avatar(&state, Some(&user));
+                return serve_avatar(&state, Some(&user), size, &headers);
             }
         }
-        serve_avatar(&state, None)
+        serve_avatar(&state, None, size, &headers)
     })
     .await
 }

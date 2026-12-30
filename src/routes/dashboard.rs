@@ -1532,16 +1532,16 @@ fn create_session(state: &AppState, email: &str) -> String {
     token
 }
 
-/// Klíče rate limiteru: IP (z `x-forwarded-for`, jinak "direct")
-/// a e-mail – zámek platí pro oba zvlášť.
-fn rate_limit_keys(headers: &HeaderMap, email: &str) -> (String, String) {
-    let ip = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .unwrap_or("direct");
+/// Klíče rate limiteru: IP klienta (z `x-forwarded-for` jen
+/// od důvěryhodné proxy, viz `trusted_proxies`) a e-mail –
+/// zámek platí pro oba zvlášť.
+fn rate_limit_keys(
+    state: &AppState,
+    headers: &HeaderMap,
+    connect_info: Option<&axum::extract::ConnectInfo<std::net::SocketAddr>>,
+    email: &str,
+) -> (String, String) {
+    let ip = crate::rate_limit::client_ip(headers, connect_info, &state.config.trusted_proxies);
     (
         format!("ip:{ip}"),
         format!("email:{}", email.trim().to_lowercase()),
@@ -1613,13 +1613,21 @@ fn parse_body(body: &axum::body::Bytes) -> CredentialsBody {
 async fn setup(
     State(state): State<AppState>,
     headers: HeaderMap,
+    connect_info: Option<
+        axum::extract::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>,
+    >,
     body: axum::body::Bytes,
 ) -> Response {
     let parsed = parse_body(&body);
     let email = parsed.email.unwrap_or_default().trim().to_lowercase();
     let password = parsed.password.unwrap_or_default();
     let confirm = parsed.password_confirm.unwrap_or_default();
-    let keys = rate_limit_keys(&headers, &email);
+    let keys = rate_limit_keys(
+        &state,
+        &headers,
+        connect_info.as_ref().map(|ext| &ext.0),
+        &email,
+    );
     if let Some(response) = check_rate_limit(&state, &keys) {
         return response;
     }
@@ -1685,12 +1693,20 @@ async fn setup(
 async fn login(
     State(state): State<AppState>,
     headers: HeaderMap,
+    connect_info: Option<
+        axum::extract::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>,
+    >,
     body: axum::body::Bytes,
 ) -> Response {
     let parsed = parse_body(&body);
     let email = parsed.email.unwrap_or_default().trim().to_lowercase();
     let password = parsed.password.unwrap_or_default();
-    let keys = rate_limit_keys(&headers, &email);
+    let keys = rate_limit_keys(
+        &state,
+        &headers,
+        connect_info.as_ref().map(|ext| &ext.0),
+        &email,
+    );
     if let Some(response) = check_rate_limit(&state, &keys) {
         return response;
     }
@@ -1797,6 +1813,9 @@ fn verify_second_factor(state: &AppState, account: &AdminAccount, code: &str) ->
 async fn login_totp(
     State(state): State<AppState>,
     headers: HeaderMap,
+    connect_info: Option<
+        axum::extract::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>,
+    >,
     body: axum::body::Bytes,
 ) -> Response {
     let parsed = parse_body(&body);
@@ -1823,7 +1842,12 @@ async fn login_totp(
                 "Přihlášení vypršelo, přihlaste se znovu.",
             );
         };
-        let keys = rate_limit_keys(&headers, &email);
+        let keys = rate_limit_keys(
+            &state,
+            &headers,
+            connect_info.as_ref().map(|ext| &ext.0),
+            &email,
+        );
         if let Some(response) = check_rate_limit(&state, &keys) {
             return response;
         }
@@ -2438,6 +2462,9 @@ async fn invite_page(headers: HeaderMap) -> Response {
 async fn invite_accept(
     State(state): State<AppState>,
     headers: HeaderMap,
+    connect_info: Option<
+        axum::extract::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>,
+    >,
     body: axum::body::Bytes,
 ) -> Response {
     let parsed = parse_body(&body);
@@ -2445,7 +2472,12 @@ async fn invite_accept(
     let password = parsed.password.unwrap_or_default();
     let confirm = parsed.password_confirm.unwrap_or_default();
     // Rate limit podle IP a hashe tokenu (token se neloguje).
-    let keys = rate_limit_keys(&headers, &admin_auth::invite_token_hash(&token));
+    let keys = rate_limit_keys(
+        &state,
+        &headers,
+        connect_info.as_ref().map(|ext| &ext.0),
+        &admin_auth::invite_token_hash(&token),
+    );
     if let Some(response) = check_rate_limit(&state, &keys) {
         return response;
     }

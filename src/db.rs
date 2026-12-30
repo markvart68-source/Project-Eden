@@ -567,6 +567,29 @@ impl Database {
         Ok(user)
     }
 
+    /// Rotace/odvolání tokenu hráče (dávka 4): atomicky
+    /// nahradí access token i access code novými hodnotami
+    /// (generuje volající). Obojí najednou, protože starý
+    /// code by přes connect/token vydal nový token a starý
+    /// token by dál platil na herních routách. Po rotaci
+    /// starý token ani code neplatí; nové hodnoty hráč
+    /// dostane při dalším přihlášení přes connect/auth
+    /// (e-mail/zařízení), takže odvolání účet nezamkne.
+    /// Vrací, jestli hráč existuje.
+    pub fn rotate_user_credentials(
+        &self,
+        mayhem_id: &str,
+        new_access_token: &str,
+        new_access_code: &str,
+    ) -> Result<bool, DbError> {
+        let changed = self.lock().execute(
+            "UPDATE UserData SET UserAccessToken = ?1, UserAccessCode = ?2
+             WHERE MayhemId = ?3",
+            params![new_access_token, new_access_code, mayhem_id],
+        )?;
+        Ok(changed > 0)
+    }
+
     pub fn update_whole_land_token(&self, mayhem_id: &str, token: &str) -> Result<(), DbError> {
         self.lock().execute(
             "UPDATE UserData SET WholeLandToken = ?1 WHERE MayhemId = ?2",

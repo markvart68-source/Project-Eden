@@ -4,6 +4,40 @@
 
 ### Added
 
+- Client-analysis batch 4 (registration, avatars and
+  security behind switches; all defaults keep current
+  behaviour): `GET /rest/agerequirements/ip` alias behind
+  `age_requirements_ip_alias_enabled` (default off – the
+  response shape is unverified against the original server
+  and the client; when enabled it returns the same
+  `geoAgeRequirements` response and logs every call).
+  Avatars are served as square PNGs in 32/64/128/256/512 px
+  (`?size=` or a `128x128` path segment; uploaded PNGs are
+  center-cropped and resampled, JPEG/WebP and unsupported
+  PNG encodings are served as-is), the default avatar is a
+  PNG with the initial instead of SVG, and responses carry
+  an `ETag` with `Cache-Control: public, max-age=300`
+  (`If-None-Match` → 304). Friend/invitation reads check
+  the owner's token per `friend_read_auth_mode` (config and
+  dashboard, default `log` = log but allow, `enforce` =
+  401, `off`; friend-event reads keep always enforcing).
+  Player token rotation/revocation: userdash
+  `api/rotateToken` and `api/logoutAll` (alias
+  `api/revokeToken`), admin `users/rotate-token` – access
+  token and access code rotate together, the game session
+  ends, and the player gets fresh credentials at next
+  login. Configurable userdash cookie lifetime
+  (`userdash_session_ttl_secs`, default 48 h, 0 = browser
+  session). Optional WholeLandToken enforcement on town
+  save (`enforce_whole_land_token_on_save`, default off;
+  mismatches are logged for verification first). CORS is
+  narrowed to game paths and avatars, `x-forwarded-for` is
+  only trusted from `trusted_proxies` (IP/CIDR) or a
+  loopback/private peer, and game requests have a timeout
+  (`game_request_timeout_secs`, default 120, 504) and a
+  concurrency limit (`game_max_concurrent_requests`,
+  default 256, 503); DLC and dashboards are not limited.
+
 - Client-analysis batch 3 (friends and events): friend
   invitations in every path (game API, identity, legacy,
   dashboard) now resolve MayhemId/UserId/personaId to

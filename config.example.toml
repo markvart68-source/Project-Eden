@@ -518,3 +518,51 @@ client_disconnect_max_requests = 20
 client_disconnect_max_records = 200
 client_disconnect_max_age_days = 7
 client_disconnect_idle_secs = 300
+
+# --- Dávka 4: registrace, avatary a bezpečnost za přepínačem ---
+# Alias GET /rest/agerequirements/ip: výchozí vypnutý, tvar
+# odpovědi není ověřený z původního serveru ani klienta.
+# Zapnutý vrací stejnou geoAgeRequirements odpověď jako
+# /proxy/identity/geoagerequirements a volání loguje.
+# EN: GET /rest/agerequirements/ip alias: off by default,
+# the response shape is unverified against the original
+# server and the client. When enabled it returns the same
+# geoAgeRequirements response and logs every call.
+age_requirements_ip_alias_enabled = false
+# Autentizace čtení přátel a pozvánek: "log" (výchozí,
+# loguj ale povol), "enforce" (401 bez tokenu vlastníka),
+# "off". Po ověření v logu přepni na "enforce". Čtení
+# friend eventů token vynucuje vždy.
+# EN: Friend/invitation read auth: "log" (default, log but
+# allow), "enforce" (401 without the owner's token), "off".
+friend_read_auth_mode = "log"
+# Platnost cookie user dashboardu v sekundách (výchozí
+# 172800 = 48 h; 0 = do zavření prohlížeče). Server-side
+# odvolání řeší rotace tokenu / odhlásit všude v userdashi.
+# EN: User dashboard cookie lifetime in seconds (default
+# 172800 = 48 h; 0 = browser session). Server-side
+# revocation is token rotation / log out everywhere.
+userdash_session_ttl_secs = 172800
+# Vynucení WholeLandToken při ukládání města: výchozí
+# vypnuté (neshoda se jen loguje). Zapni až po ověření
+# v logu, že ho klient posílá konzistentně.
+# EN: Enforce the WholeLandToken on town save: off by
+# default (mismatches are only logged). Enable only after
+# verifying in the log that the client sends it consistently.
+enforce_whole_land_token_on_save = false
+# Důvěryhodné reverse proxy pro x-forwarded-for: čárkou
+# oddělené IP/CIDR. Prázdné = hlavička se přijímá jen od
+# loopback/privátní adresy spojení; proxy s veřejnou
+# adresou sem přidej, např. "203.0.113.10, 198.51.100.0/24".
+# EN: Trusted reverse proxies for x-forwarded-for:
+# comma-separated IPs/CIDRs. Empty = the header is only
+# accepted from a loopback/private peer address.
+trusted_proxies = ""
+# Timeout herního požadavku v sekundách (504 po překročení,
+# 0 = vypnuto) a max. souběžných herních požadavků (503
+# nad limit, 0 = vypnuto). DLC ani dashboardy se neomezují.
+# EN: Game request timeout in seconds (504, 0 = off) and
+# max concurrent game requests (503, 0 = off). DLC and
+# dashboards are not limited.
+game_request_timeout_secs = 120
+game_max_concurrent_requests = 256

@@ -284,6 +284,106 @@ pub fn authenticate(
     Ok(user)
 }
 
+/// Token hráče z libovolné herní hlavičky: `nucleus_token`,
+/// `mh_auth_params`, `Authorization: Bearer …` nebo
+/// `x-auth-token` (různé endpointy klienta používají různé).
+pub fn any_request_token(headers: &HeaderMap) -> Option<String> {
+    if let Some(token) = request_token(headers) {
+        return Some(token);
+    }
+    for name in ["authorization", "x-auth-token"] {
+        if let Some(value) = headers.get(name).and_then(|v| v.to_str().ok()) {
+            let token = value.strip_prefix("Bearer ").unwrap_or(value).trim();
+            if !token.is_empty() {
+                return Some(token.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Rotace/odvolání tokenu hráče (dávka 4): vygeneruje nový
+/// access token i access code a atomicky je uloží (viz
+/// `Database::rotate_user_credentials`), ukončí herní
+/// session. Vrací nový access token, nebo `None` při chybě
+/// (hráč neexistuje / DB selhala). Nový token se nikdy
+/// neloguje; volající ho buď zahodí (odvolání/odhlásit
+/// všude), nebo ho hráči nastaví do cookie (rotace).
+pub fn rotate_player_credentials(state: &AppState, user: &crate::db::UserRecord) -> Option<String> {
+    let mayhem_id = user.mayhem_id.as_deref()?;
+    let user_id = user.user_id.unwrap_or_default();
+    let new_token = super::connect::generate_token("AT", user_id);
+    let new_code = super::connect::generate_token("AC", user_id);
+    match state
+        .db
+        .rotate_user_credentials(mayhem_id, &new_token, &new_code)
+    {
+        Ok(true) => {
+            if let Some(user_id) = user.user_id {
+                state.sessions.end_session(&user_id.to_string());
+            }
+            Some(new_token)
+        }
+        Ok(false) => None,
+        Err(err) => {
+            tracing::error!(%err, mayhem_id, "rotace tokenu hráče selhala");
+            None
+        }
+    }
+}
+
+/// Autentizace čtení přátel/pozvánek podle
+/// `friend_read_auth_mode` (dávka 4): token musí patřit
+/// vlastníkovi seznamu (`owner_mayhem_id`). Výchozí režim
+/// `log` chybějící/cizí token jen zaloguje (bez hodnoty
+/// tokenu) a požadavek povolí jako dosud; `enforce` vrací
+/// 401 JSON; `off` nekontroluje. Čtení friend eventů se
+/// tím neřídí – tam token vynucuje dávka 3 vždy.
+pub fn check_friend_read_auth(
+    state: &AppState,
+    headers: &HeaderMap,
+    owner_mayhem_id: &str,
+    endpoint: &'static str,
+) -> Result<(), Response> {
+    use crate::config::FriendReadAuthMode;
+    let mode = state.config.friend_read_auth_mode;
+    if mode == FriendReadAuthMode::Off {
+        return Ok(());
+    }
+    let reason = match any_request_token(headers) {
+        None => Some("missing_token"),
+        Some(token) => match state.db.user_by_access_token(&token) {
+            Ok(Some(user)) if user.mayhem_id.as_deref() == Some(owner_mayhem_id) => None,
+            Ok(Some(_)) => Some("token_of_another_player"),
+            Ok(None) => Some("invalid_token"),
+            Err(err) => {
+                tracing::error!(%err, endpoint, "ověření tokenu čtení přátel selhalo");
+                Some("lookup_failed")
+            }
+        },
+    };
+    let Some(reason) = reason else {
+        return Ok(());
+    };
+    match mode {
+        FriendReadAuthMode::Log => {
+            tracing::warn!(
+                endpoint,
+                reason,
+                owner = owner_mayhem_id,
+                "čtení přátel/pozvánek bez platného tokenu vlastníka (režim log, povoluji)"
+            );
+            Ok(())
+        }
+        FriendReadAuthMode::Enforce => Err((
+            StatusCode::UNAUTHORIZED,
+            axum::Json(serde_json::json!({ "error": "Invalid token" })),
+        )
+            .into_response()),
+        FriendReadAuthMode::Off => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

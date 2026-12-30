@@ -319,7 +319,11 @@ fn visitor_friend_list(
 /// POST/PUT protoland – uloží raw LandMessage. Na rozdíl od
 /// originálu se obsah validuje a zapisuje atomicky (viz
 /// town_store): poškozené/prázdné tělo existující město
-/// nepřepíše. WholeLandToken se jako v originálu neověřuje.
+/// nepřepíše. WholeLandToken (hlavička `land-update-token`)
+/// se výchozí jako v originálu neověřuje – chybějící/
+/// nesouhlasící se jen zaloguje; vynutit jde opt-in přes
+/// `enforce_whole_land_token_on_save` (dávka 4), až po
+/// ověření v logu, že ho klient posílá konzistentně.
 async fn save_land(
     State(state): State<AppState>,
     AxumPath(land_id): AxumPath<String>,
@@ -340,6 +344,40 @@ async fn save_land(
         };
         if user.user_access_token.as_deref() != Some(token.as_str()) {
             return bad_token();
+        }
+        // WholeLandToken z hlavičky land-update-token
+        // (stejná hlavička jako extraLandUpdate).
+        let whole_land_token = headers
+            .get("land-update-token")
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.is_empty());
+        let whole_land_ok = whole_land_token.is_some()
+            && user
+                .whole_land_token
+                .as_deref()
+                .is_some_and(|stored| !stored.is_empty() && Some(stored) == whole_land_token);
+        if !whole_land_ok {
+            if state.config.enforce_whole_land_token_on_save {
+                tracing::warn!(
+                    mayhem_id = land_id,
+                    present = whole_land_token.is_some(),
+                    "uložení města odmítnuto: WholeLandToken chybí/nesouhlasí (vynuceno konfigurací)"
+                );
+                return xml_error(
+                    StatusCode::BAD_REQUEST,
+                    400,
+                    "BAD_REQUEST",
+                    "Invalid WholeLandToken for specified MayhemId",
+                );
+            }
+            // Režim pozorování: z logu jde ověřit, jestli
+            // klient token posílá konzistentně, než se
+            // vynucení zapne. Hodnota tokenu se neloguje.
+            tracing::info!(
+                mayhem_id = land_id,
+                present = whole_land_token.is_some(),
+                "uložení města bez platného WholeLandToken (nevynuceno, pokračuji jako originál)"
+            );
         }
 
         let save_path: PathBuf = match user.land_save_path.filter(|p| !p.is_empty()) {

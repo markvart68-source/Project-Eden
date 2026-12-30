@@ -366,6 +366,39 @@ pub fn config_warnings(config: &Config) -> Vec<ConfigWarning> {
             en: "The fallback verification code is enabled (verification_fallback_code): it is a secret shared by all players for testing/outages; turn it off for normal operation.",
         });
     }
+    if config.age_requirements_ip_alias_enabled {
+        warnings.push(ConfigWarning {
+            code: "age_requirements_alias_unverified",
+            cs: "Alias /rest/agerequirements/ip je zapnutý (age_requirements_ip_alias_enabled): tvar odpovědi není ověřený z původního serveru ani klienta, sleduj log a chování klienta.",
+            en: "The /rest/agerequirements/ip alias is enabled (age_requirements_ip_alias_enabled): the response shape is unverified against the original server and the client; watch the log and client behaviour.",
+        });
+    }
+    if config.friend_read_auth_mode != crate::config::FriendReadAuthMode::Enforce {
+        warnings.push(ConfigWarning {
+            code: "friend_read_auth_not_enforced",
+            cs: "Čtení přátel a pozvánek nevynucuje token vlastníka (friend_read_auth_mode není \"enforce\"): výchozí \"log\" jen loguje. Po ověření v logu, že klient token posílá, přepni na \"enforce\".",
+            en: "Reading friends and invitations does not enforce the owner's token (friend_read_auth_mode is not \"enforce\"): the default \"log\" only logs. After verifying in the log that the client sends the token, switch to \"enforce\".",
+        });
+    }
+    if config.enforce_whole_land_token_on_save {
+        warnings.push(ConfigWarning {
+            code: "whole_land_token_enforced",
+            cs: "WholeLandToken se při ukládání města vynucuje (enforce_whole_land_token_on_save): pokud ho klient neposílá konzistentně, město se neuloží.",
+            en: "The WholeLandToken is enforced when saving the town (enforce_whole_land_token_on_save): if the client does not send it consistently, the town will not save.",
+        });
+    }
+    if config
+        .trusted_proxies
+        .split(',')
+        .map(str::trim)
+        .any(|entry| !entry.is_empty() && !crate::rate_limit::is_valid_trusted_proxy(entry))
+    {
+        warnings.push(ConfigWarning {
+            code: "trusted_proxies_invalid",
+            cs: "trusted_proxies obsahuje neplatnou IP adresu nebo CIDR rozsah; neplatné záznamy se ignorují.",
+            en: "trusted_proxies contains an invalid IP address or CIDR range; invalid entries are ignored.",
+        });
+    }
     warnings
 }
 

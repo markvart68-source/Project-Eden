@@ -237,7 +237,7 @@ async fn search_personas(
     .await
 }
 
-async fn geo_age_requirements(State(state): State<AppState>) -> Response {
+fn geo_age_requirements_response(state: &AppState) -> Response {
     (
         StatusCode::OK,
         axum::Json(json!({
@@ -250,6 +250,29 @@ async fn geo_age_requirements(State(state): State<AppState>) -> Response {
         })),
     )
         .into_response()
+}
+
+async fn geo_age_requirements(State(state): State<AppState>) -> Response {
+    geo_age_requirements_response(&state)
+}
+
+/// GET /rest/agerequirements/ip – alias z analýzy klienta
+/// (dávka 4), výchozí vypnutý
+/// (`age_requirements_ip_alias_enabled`): původní server
+/// tenhle endpoint nemá a tvar odpovědi, jaký klient čeká,
+/// nelze ověřit. Zapnutý vrací stejnou odpověď jako
+/// geoagerequirements (země z konfigurace, ne podle IP)
+/// a každé volání zaloguje, aby šlo při testu s reálným
+/// klientem poznat, jestli mu tvar sedí. Vypnutý = 404
+/// jako dosud.
+pub async fn age_requirements_ip_alias(State(state): State<AppState>) -> Response {
+    if !state.config.age_requirements_ip_alias_enabled {
+        return (StatusCode::NOT_FOUND, "Do'h! Error 404").into_response();
+    }
+    tracing::info!(
+        "volán neověřený alias /rest/agerequirements/ip, vracím geoAgeRequirements odpověď"
+    );
+    geo_age_requirements_response(&state)
 }
 
 async fn links(

@@ -179,6 +179,12 @@ Main settings live in `config.toml`; see the commented
 | `town_backup_keep`, `town_backup_max_age_days` | cap on `.bak` town copies per player |
 | `town_history_enabled`, `town_history_keep`, `town_history_max_age_days`, `town_history_min_interval_secs` | town version history and restoring an earlier version |
 | `client_disconnect_tracking_enabled`, `client_disconnect_max_requests`, `client_disconnect_max_records`, `client_disconnect_max_age_days`, `client_disconnect_idle_secs` | client disconnect/crash tracking in the dashboard (in memory only, no tokens or e-mails) |
+| `age_requirements_ip_alias_enabled` | unverified `/rest/agerequirements/ip` alias (off by default) |
+| `friend_read_auth_mode` | friend/invitation read auth: `log` (default) / `enforce` / `off` |
+| `userdash_session_ttl_secs` | user dashboard cookie lifetime (default 48 h, 0 = browser session) |
+| `enforce_whole_land_token_on_save` | enforce the WholeLandToken on town save (off by default) |
+| `trusted_proxies` | trusted proxies for `x-forwarded-for` (IP/CIDR; empty = local/private only) |
+| `game_request_timeout_secs`, `game_max_concurrent_requests` | game request timeout and concurrency limit (0 = off) |
 
 Many options can also be edited in the admin dashboard under
 **Configuration**. Some changes apply after restart. Keep `admin_key`
