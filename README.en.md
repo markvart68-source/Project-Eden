@@ -11,35 +11,39 @@ Technical and developer documentation lives in [`docs/`](docs/README.md).
 The GitHub Wiki is a landing page for operators, players and developers
 and links into `docs/`, the versioned source of truth.
 
-## Alpha release v0.1.0-alpha.25
+## Alpha release v0.1.0-alpha.26
 
 The current alpha (30 Dec 2026) is compiled and packaged for Windows and
 Ubuntu, with no need to install Rust:
 
-- `Project-Eden-v0.1.0-alpha.25-windows-x64.zip` – unzip and double-click
+- `Project-Eden-v0.1.0-alpha.26-windows-x64.zip` – unzip and double-click
   `Project-Eden.exe`; the dashboard opens in your browser.
-- `Project-Eden-v0.1.0-alpha.25-ubuntu-x64.tar.gz` – unzip and run
+- `Project-Eden-v0.1.0-alpha.26-ubuntu-x64.tar.gz` – unzip and run
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – package checksums.
 - `sbom-server.cdx.json` and `sbom-launcher.cdx.json` – SBOM files;
   packages and SBOMs carry GitHub build-provenance attestation.
 
 Packages are in Releases:
-[v0.1.0-alpha.25](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.25).
+[v0.1.0-alpha.26](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.26).
 Changes and known limitations are in [CHANGELOG.md](CHANGELOG.md).
 
-New in alpha.25: five batches from analysing the real
-client. The missing endpoint and path aliases, unknown-route
-and telemetry aggregation, dynamic SystemMenus lookup for
-the title screen mod, a DLC package validator and menu
+New in alpha.26: SystemMenus package selection for the
+title screen mod on a complete DLC. Such a DLC holds many
+historical SystemMenus revisions and the mod refused to
+enable itself; now the newest DLC index and, within it,
+the highest revision win, so the mod enables and the
+client downloads the override package (together with the
+alpha.25 DLC index override fix: sizes in KB, original
+CRC and signature, `Version` +1). Alpha.25 before it
+brought five batches from analysing the real client: the
+missing endpoint and path aliases, unknown-route and
+telemetry aggregation, a DLC package validator and menu
 linter, mod manifest v2, robust friends and events, PNG
 avatars, player token rotation and performance switches
-(SQLite read pool, raw GET protoland), off by default. The
-title screen mod's DLC index override is fixed too: sizes
-in KB with the original CRC and signature, so the client
-actually downloads the package. The standalone patcher CLI
-binary is not in the packages; build it with cargo (see
-`docs/apk-patcher.md`).
+(SQLite read pool, raw GET protoland), off by default.
+The standalone patcher CLI binary is not in the packages;
+build it with cargo (see `docs/apk-patcher.md`).
 
 > The real 4.69.5 client was verified live: about 12 minutes
 > of gameplay, town repeatedly loaded and saved. The title

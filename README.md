@@ -11,34 +11,39 @@ Technická a vývojová dokumentace je v [`docs/`](docs/README.md).
 GitHub Wiki je rozcestník pro provozovatele, hráče i vývojáře a odkazuje
 do `docs/`, kde je zdroj pravdy verzovaný spolu s kódem.
 
-## Alpha release v0.1.0-alpha.25
+## Alpha release v0.1.0-alpha.26
 
 Aktuální alpha verze (30. 12. 2026) je zkompilovaná a zabalená pro Windows
 i Ubuntu, bez nutnosti instalovat Rust:
 
-- `Project-Eden-v0.1.0-alpha.25-windows-x64.zip` – rozbal a dvojklik
+- `Project-Eden-v0.1.0-alpha.26-windows-x64.zip` – rozbal a dvojklik
   na `Project-Eden.exe`, dashboard se otevře v prohlížeči.
-- `Project-Eden-v0.1.0-alpha.25-ubuntu-x64.tar.gz` – rozbal a spusť
+- `Project-Eden-v0.1.0-alpha.26-ubuntu-x64.tar.gz` – rozbal a spusť
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – kontrolní součty balíčků.
 - `sbom-server.cdx.json` a `sbom-launcher.cdx.json` – SBOM;
   balíčky i SBOM mají GitHub atestaci původu.
 
 Balíčky jsou v sekci Releases:
-[v0.1.0-alpha.25](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.25).
+[v0.1.0-alpha.26](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.26).
 Změny a známá omezení popisuje [CHANGELOG.md](CHANGELOG.md).
 
-Novinky alpha.25: pět dávek z analýzy reálného klienta.
-Chybějící endpoint a aliasy cest, agregace neznámých cest
-a telemetrie, dynamické hledání SystemMenus balíčku pro
-title screen mod, validátor DLC a linter menu definic,
-manifest modů v2, robustní přátelé a eventy, avatary jako
-PNG, rotace tokenu hráče a výkonové přepínače (čtecí pool
-SQLite, raw GET protoland), výchozí vypnuté. Opravený je
-i DLC index override title screen modu: velikosti v KB
-a původní CRC a podpis, takže si klient balíček stáhne.
-Samostatná CLI binárka patcheru v balíčcích není, staví se
-přes cargo (viz `docs/apk-patcher.md`).
+Novinky alpha.26: oprava výběru SystemMenus balíčku pro
+title screen mod na úplném DLC. Takové DLC obsahuje mnoho
+historických revizí SystemMenus a mod se kvůli tomu
+nezapnul; teď rozhodne nejnovější DLC index a v něm
+nejvyšší revize, takže se mod zapne a klient si override
+balíček stáhne (spolu s opravou DLC index override
+z alpha.25: velikosti v KB, původní CRC a podpis,
+`Version` +1). Alpha.25 předtím přinesla pět dávek
+z analýzy reálného klienta: chybějící endpoint a aliasy
+cest, agregaci neznámých cest a telemetrie, validátor DLC
+a linter menu definic, manifest modů v2, robustní přátele
+a eventy, avatary jako PNG, rotaci tokenu hráče
+a výkonové přepínače (čtecí pool SQLite, raw GET
+protoland), výchozí vypnuté. Samostatná CLI binárka
+patcheru v balíčcích není, staví se přes cargo (viz
+`docs/apk-patcher.md`).
 
 > Reálný klient 4.69.5 byl ověřený živě: asi 12 minut hraní,
 > město opakovaně načtené i uložené. Zobrazení title screen

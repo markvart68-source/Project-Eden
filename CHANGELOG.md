@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+## v0.1.0-alpha.26 — 2026-12-30
+
+### Fixed
+
+- Title screen mod no longer refuses to enable itself on
+  a complete DLC: such a DLC holds many historical
+  SystemMenus revisions (17 on the live server), and the
+  dynamic lookup treated several candidates as ambiguity,
+  so the mod stayed off and the client never downloaded
+  the override package. The lookup now picks the
+  SystemMenus package from the newest DLC index (client
+  version in the index name; an unversioned main index
+  counts as older) and, within the same index version,
+  the highest package revision; without an index the
+  highest revision on disk wins. Only a true tie — same
+  index version and same revision on several paths —
+  still blocks the mod with the reason in the log and
+  dashboard. Together with the alpha.25 DLC index
+  override fix (sizes in KB, original CRC/signature,
+  `Version` +1) the client should now download the
+  merged SystemMenus override and show the Project Eden
+  title screen; live verification in the client is still
+  pending.
+
 ## v0.1.0-alpha.25 — 2026-12-30
 
 ### Added

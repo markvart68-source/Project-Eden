@@ -273,8 +273,8 @@ pub struct ModInfo {
     /// při `generate_index_overrides = true`.
     pub preview: Vec<String>,
     /// Důvod, proč se zapnutý mod neservíruje (chybějící
-    /// závislost, revize DLC mimo rozsah, nejednoznačný
-    /// SystemMenus balíček).
+    /// závislost, revize DLC mimo rozsah, skutečně
+    /// nejednoznačný SystemMenus balíček).
     pub blocked_reason: Option<String>,
 }
 
@@ -887,8 +887,10 @@ fn scan_one_mod(canonical_root: &Path, folder: &str) -> ScannedMod {
     for warning in &info.warnings {
         tracing::warn!(folder, warning = %warning, "varování modu (linter/validace)");
     }
-    // Nejednoznačný SystemMenus: vestavěný mod se nezapne
-    // a důvod je vidět, dokud provozovatel DLC nesjednotí.
+    // Skutečně nejednoznačný SystemMenus (shoda verze
+    // indexu i revize na víc cestách): vestavěný mod se
+    // nezapne a důvod je vidět. Mnoho historických revizí
+    // v úplném DLC neblokuje, vybere se nejnovější.
     if info.builtin {
         let marker = canonical_root.join(crate::title_screen_mod::AMBIGUOUS_MARKER);
         if let Ok(reason) = std::fs::read_to_string(&marker) {

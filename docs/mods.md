@@ -186,12 +186,16 @@ rozhodne podle počtu barev a úrovní alfy; `--format
 
 Cesta SystemMenus balíčku vestavěného title screen modu
 se hledá **dynamicky z DLC indexů provozovatele**
-(složka i revize), ne natvrdo. Když indexy uvádějí víc
-různých SystemMenus balíčků, mod se **nezapne** a důvod
-je v logu i dashboardu (blokovaný mod), dokud DLC není
-sjednocené na jednu revizi. Stará cesta je jen fallback
-pro DLC bez indexu i balíčku; zastaralé override
-balíčky/indexy se při obnově uklidí.
+(složka i revize), ne natvrdo. Úplné DLC obsahuje mnoho
+historických revizí SystemMenus, takže rozhodne
+**nejnovější index** (verze klienta v názvu indexu)
+a v něm **nejvyšší revize** balíčku; bez indexu nejvyšší
+revize na disku. Mod se **nezapne** jen při skutečné
+nejednoznačnosti (shoda verze indexu i revize na víc
+cestách), důvod je pak v logu i dashboardu (blokovaný
+mod). Stará cesta je jen fallback pro DLC bez indexu
+i balíčku; zastaralé override balíčky/indexy se při
+obnově uklidí.
 
 ## Omezení
 
@@ -235,9 +239,13 @@ with a title-screen-only fallback and a warning when the
 original package is missing, and DLC index overrides with
 the new package size/CRC32 are generated so the client
 accepts the override. The SystemMenus path is found
-dynamically from the operator's DLC indexes; with
-several different SystemMenus packages the mod does not
-enable itself and reports the ambiguity. Manifest v2
+dynamically from the operator's DLC indexes: a complete
+DLC holds many historical SystemMenus revisions, so the
+newest index (client version in the index name) and,
+within it, the highest package revision win; without an
+index the highest revision on disk wins. Only a true tie
+(same index version and revision on several paths) keeps
+the mod from enabling itself, with the reason reported. Manifest v2
 adds target packages, a DLC revision range, dependencies
 and opt-in index-override generation with a change
 preview (`mods preview` previews without generating).

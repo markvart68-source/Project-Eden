@@ -30,10 +30,13 @@
 //!
 //! Cesta balíčku SystemMenus se hledá dynamicky z DLC
 //! indexů provozovatele ([`crate::dlc_tools::discover_system_menus`]),
-//! ne natvrdo: novější DLC má jinou složku/revizi. Při
-//! nejednoznačnosti (víc různých SystemMenus balíčků)
-//! se mod nezapne, důvod se zaloguje, zapíše do markeru
-//! a dashboard ho ukáže jako blokovaný. Stará cesta
+//! ne natvrdo: novější DLC má jinou složku/revizi a úplné
+//! DLC obsahuje mnoho historických revizí, takže rozhodne
+//! nejnovější index a v něm nejvyšší revize. Jen při
+//! skutečné nejednoznačnosti (shoda verze indexu i revize
+//! na víc cestách) se mod nezapne, důvod se zaloguje,
+//! zapíše do markeru a dashboard ho ukáže jako blokovaný.
+//! Stará cesta
 //! [`SYSTEM_MENUS_PACKAGE`] je jen fallback, když DLC
 //! žádný index ani balíček nemá (čerstvá instalace).
 
@@ -53,7 +56,8 @@ pub const MOD_FOLDER: &str = "project-eden-title-screen";
 pub const SYSTEM_MENUS_PACKAGE: &str =
     "4_62_FoodWars_K7U9NJ6IH37B/SystemMenus-r489034-ZQF3WHG4.zip";
 
-/// Marker nejednoznačného SystemMenus balíčku v kořeni
+/// Marker skutečně nejednoznačného SystemMenus balíčku
+/// (shoda verze indexu i revize na víc cestách) v kořeni
 /// mods složky (obsah = důvod pro dashboard). Dokud
 /// existuje, vestavěný mod se neservíruje.
 pub const AMBIGUOUS_MARKER: &str = ".project-eden-title-screen-ambiguous";
@@ -507,7 +511,8 @@ pub fn build_index_overrides(
 /// balíček SystemMenus sloučený s původním balíčkem
 /// z DLC složky a override DLC indexů s novou
 /// velikostí/CRC. Cesta balíčku se hledá dynamicky
-/// z DLC indexů provozovatele; při nejednoznačnosti
+/// z DLC indexů provozovatele (nejnovější index, v něm
+/// nejvyšší revize); při skutečné nejednoznačnosti
 /// (nebo balíčku v indexu bez určitelné složky) vrátí
 /// chybu a mod se nezapne.
 pub fn build_title_screen_mod_from_dlc(dlc_dir: Option<&Path>) -> Result<Vec<ModFile>, String> {
@@ -524,7 +529,7 @@ pub fn build_title_screen_mod_from_dlc(dlc_dir: Option<&Path>) -> Result<Vec<Mod
             }
             crate::dlc_tools::SystemMenusDiscovery::Ambiguous { candidates } => {
                 return Err(format!(
-                    "nejednoznačný SystemMenus balíček v DLC ({}), title screen mod se nezapne; sjednoť DLC na jednu revizi",
+                    "nejednoznačný SystemMenus balíček v DLC ({}): víc cest se stejnou nejvyšší revizí, title screen mod se nezapne; nech v DLC jen jeden z nich",
                     candidates.join(", ")
                 ));
             }
@@ -924,13 +929,16 @@ mod tests {
     }
 
     #[test]
-    fn ambiguous_system_menus_disables_mod_and_reports() {
-        let dir =
-            std::env::temp_dir().join(format!("eden-title-ambiguous-{}", uuid::Uuid::new_v4()));
+    fn many_system_menus_revisions_install_highest() {
+        // Úplné DLC s mnoha historickými revizemi (jako na
+        // VPS, 17 revizí) mod neblokuje: nainstaluje se
+        // override nejvyšší revize z nejnovějšího indexu.
+        let dir = std::env::temp_dir().join(format!("eden-title-many-{}", uuid::Uuid::new_v4()));
         let dlc = dir.join("dlc");
         for (folder, name) in [
-            ("a", "SystemMenus-r500000-XYZ.zip"),
-            ("b", "SystemMenus-r400000-OLD.zip"),
+            ("old", "SystemMenus-r309073-OLD.zip"),
+            ("mid", "SystemMenus-r400000-MID.zip"),
+            ("new", "SystemMenus-r489034-NEW.zip"),
         ] {
             let path = dlc.join(folder).join(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -938,11 +946,60 @@ mod tests {
         }
         std::fs::write(
             dlc.join("DLCIndex-Main.xml"),
-            b"<DlcIndex>              <Package><FileName val=\"Main:SystemMenus-r500000-XYZ.zip\" /></Package>              <Package><FileName val=\"Main:SystemMenus-r400000-OLD.zip\" /></Package>              </DlcIndex>",
+            b"<DlcIndex>\
+              <Package><FileName val=\"Main:SystemMenus-r309073-OLD.zip\" /></Package>\
+              <Package><FileName val=\"Main:SystemMenus-r400000-MID.zip\" /></Package>\
+              <Package><FileName val=\"Main:SystemMenus-r489034-NEW.zip\" /></Package>\
+              </DlcIndex>",
         )
         .unwrap();
         let mods_dir = dir.join("mods");
-        // Nejdřív platná instalace bez DLC, pak nejednoznačné DLC:
+        install_title_screen_mod_from_dlc(&mods_dir, Some(&dlc)).unwrap();
+        assert!(!mods_dir.join(AMBIGUOUS_MARKER).exists());
+        let manager = crate::mods::ModsManager::new(true, mods_dir.clone(), dlc.clone());
+        let snapshot = manager.snapshot();
+        let info = snapshot
+            .mods
+            .iter()
+            .find(|m| m.folder == MOD_FOLDER)
+            .expect("title screen mod v seznamu");
+        assert!(info.blocked_reason.is_none(), "{info:?}");
+        assert!(
+            info.active_overrides
+                .iter()
+                .any(|path| path == "new/SystemMenus-r489034-NEW.zip"),
+            "{:?}",
+            info.active_overrides
+        );
+        assert!(
+            manager
+                .override_path(Path::new("new/SystemMenus-r489034-NEW.zip"))
+                .is_some()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ambiguous_system_menus_disables_mod_and_reports() {
+        let dir =
+            std::env::temp_dir().join(format!("eden-title-ambiguous-{}", uuid::Uuid::new_v4()));
+        let dlc = dir.join("dlc");
+        for (folder, name) in [
+            ("a", "SystemMenus-r500000-XYZ.zip"),
+            ("b", "SystemMenus-r500000-OLD.zip"),
+        ] {
+            let path = dlc.join(folder).join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, fake_original_package()).unwrap();
+        }
+        std::fs::write(
+            dlc.join("DLCIndex-Main.xml"),
+            b"<DlcIndex>              <Package><FileName val=\"Main:SystemMenus-r500000-XYZ.zip\" /></Package>              <Package><FileName val=\"Main:SystemMenus-r500000-OLD.zip\" /></Package>              </DlcIndex>",
+        )
+        .unwrap();
+        let mods_dir = dir.join("mods");
+        // Nejdřív platná instalace bez DLC, pak DLC se shodou
+        // nejvyšší revize na dvou cestách:
         // mod se musí přestat servírovat a důvod být vidět.
         install_title_screen_mod(&mods_dir).unwrap();
         let err = install_title_screen_mod_from_dlc(&mods_dir, Some(&dlc)).unwrap_err();
