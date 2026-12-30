@@ -145,6 +145,46 @@ impl FriendReadAuthMode {
     }
 }
 
+/// Šablona města pro nového hráče (dávka 5): `minimal`
+/// (výchozí) = vlastní minimální `LandMessage` serveru
+/// (jen id, friendData a userData na úrovni 1) – nový hráč
+/// už nedostane kopii města jiného hráče. `copy` = původní
+/// chování originálu (zkopíruje první nalezené město
+/// z `data/`; hodí se, jen když si provozovatel vědomě
+/// připravil vzorové město jako prvního hráče – jinak nový
+/// hráč zdědí cizí město včetně jména a postupu).
+/// `empty` = prázdný land soubor, město si vytvoří klient
+/// (jako dosud veřejná registrace a server bez template).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NewPlayerTownTemplate {
+    Minimal,
+    Copy,
+    Empty,
+}
+
+impl std::str::FromStr for NewPlayerTownTemplate {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "minimal" => Ok(Self::Minimal),
+            "copy" => Ok(Self::Copy),
+            "empty" => Ok(Self::Empty),
+            other => Err(format!("neznámý new_player_town_template {other:?}")),
+        }
+    }
+}
+
+impl NewPlayerTownTemplate {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Minimal => "minimal",
+            Self::Copy => "copy",
+            Self::Empty => "empty",
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -571,6 +611,41 @@ pub struct Config {
     /// s `Retry-After`. Výchozích 256; DLC ani dashboardy se
     /// neomezují. 0 = vypnuto.
     pub game_max_concurrent_requests: u32,
+    /// Čtecí pool SQLite (dávka 5): počet dodatečných
+    /// read-only spojení, přes která jdou čistě čtecí
+    /// dotazy (uživatel podle tokenu/ID, přátelé, pozvánky,
+    /// žebříček…), aby nečekaly na mutex hlavního spojení,
+    /// když běží zápis. WAL režim už server používá, takže
+    /// čtenáři zapisujícího neblokují. 0 (výchozí) = pool
+    /// vypnutý, vše jako dosud přes jedno spojení; zapni
+    /// (typicky 2–4, strop 16) až když metriky
+    /// `db_lock_wait_ms` ukážou čekání na zámek. Disk
+    /// zůstává zdrojem pravdy, pool nic necachuje.
+    /// Platí po restartu.
+    pub db_read_pool_size: u32,
+    /// GET protoland vlastního města bez dekódování
+    /// a re-enkódování celého `LandMessage` (dávka 5):
+    /// uložené bajty se pošlou jak jsou, jen se na úrovni
+    /// protobuf drátů nahradí `id` a `allFriendActionsCount`
+    /// (neznámá pole novějšího klienta se tak zachovají).
+    /// false (výchozí) = dosavadní dekódování a re-enkódování;
+    /// zapni po ověření s reálným klientem. Návštěva města
+    /// přítele jde dál přes dekódování (doplňuje se seznam
+    /// návštěvníků) a poškozený drátový formát spadne zpět
+    /// na dekódovací cestu.
+    pub protoland_raw_enabled: bool,
+    /// Šablona města nového hráče, viz
+    /// [`NewPlayerTownTemplate`]. Výchozí `minimal`.
+    pub new_player_town_template: NewPlayerTownTemplate,
+    /// Agregace názvů telemetrických událostí (dávka 5):
+    /// false (výchozí) = dashboard a metriky ukazují jen
+    /// počty a velikosti podle endpointu a hrubého typu,
+    /// bez jakéhokoli obsahu. true = navíc se počítají
+    /// názvy událostí/metrik klienta (logEvent, pinEvents,
+    /// trackingmetrics), přísně omezené na vzor
+    /// `[A-Za-z0-9_.-]{1,64}` a strop různých názvů;
+    /// hodnoty, ID hráčů ani texty se nikdy neukládají.
+    pub telemetry_event_names_enabled: bool,
 }
 
 /// Debug záměrně nevypisuje tajemství (admin_key, jwt_secret,
@@ -711,6 +786,13 @@ impl Default for Config {
             trusted_proxies: String::new(),
             game_request_timeout_secs: 120,
             game_max_concurrent_requests: 256,
+            // Dávka 5: výkonové přepínače výchozí vypnuté
+            // (pool i raw protoland), šablona města
+            // minimální vlastní, názvy telemetrie ne.
+            db_read_pool_size: 0,
+            protoland_raw_enabled: false,
+            new_player_town_template: NewPlayerTownTemplate::Minimal,
+            telemetry_event_names_enabled: false,
         }
     }
 }
@@ -1204,6 +1286,19 @@ impl Config {
         }
         if let Ok(v) = std::env::var("GSR_GAME_MAX_CONCURRENT_REQUESTS") {
             self.game_max_concurrent_requests = parse_env("GSR_GAME_MAX_CONCURRENT_REQUESTS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_DB_READ_POOL_SIZE") {
+            self.db_read_pool_size = parse_env("GSR_DB_READ_POOL_SIZE", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_PROTOLAND_RAW_ENABLED") {
+            self.protoland_raw_enabled = parse_env("GSR_PROTOLAND_RAW_ENABLED", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_NEW_PLAYER_TOWN_TEMPLATE") {
+            self.new_player_town_template = parse_env("GSR_NEW_PLAYER_TOWN_TEMPLATE", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TELEMETRY_EVENT_NAMES_ENABLED") {
+            self.telemetry_event_names_enabled =
+                parse_env("GSR_TELEMETRY_EVENT_NAMES_ENABLED", &v)?;
         }
         Ok(())
     }

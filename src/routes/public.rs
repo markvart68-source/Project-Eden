@@ -496,12 +496,18 @@ async fn register(
             };
             match state.db.insert_user(&user) {
                 Ok(()) => {
-                    // Prázdné město + měna; šablonu cizího města
-                    // veřejná registrace záměrně nekopíruje.
+                    // Město podle new_player_town_template
+                    // (dávka 5) + měna; šablonu cizího města
+                    // veřejná registrace nikdy nekopíruje,
+                    // režim copy tu znamená minimální šablonu.
+                    let land_bytes = match state.config.new_player_town_template {
+                        crate::config::NewPlayerTownTemplate::Empty => Vec::new(),
+                        _ => crate::land_wire::minimal_town_bytes(&mayhem_id, Some(&user_name)),
+                    };
                     if let Err(err) = std::fs::create_dir_all(&player_dir)
                         .map_err(|e| e.to_string())
                         .and_then(|()| {
-                            crate::town_store::atomic_write(&land_path, &[])
+                            crate::town_store::atomic_write(&land_path, &land_bytes)
                                 .map_err(|e| e.to_string())
                         })
                         .and_then(|()| {

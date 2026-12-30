@@ -169,6 +169,8 @@ mod tests_auth;
 #[cfg(test)]
 mod tests_batch4;
 #[cfg(test)]
+mod tests_batch5;
+#[cfg(test)]
 mod tests_dashboard;
 #[cfg(test)]
 mod tests_database;

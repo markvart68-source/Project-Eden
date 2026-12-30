@@ -10,6 +10,14 @@
 //! Prometheus labelů. Souhrny ukazuje admin dashboard
 //! (General) a `/metrics`.
 //!
+//! Dávka 5 přidává agregáty telemetrie pro dashboard:
+//! k počtům podle endpointu a hrubého typu přibývají
+//! celkové a maximální velikosti těl (bez obsahu) a – jen
+//! při zapnutém `telemetry_event_names_enabled` – počty
+//! názvů událostí/metrik klienta. Názvy procházejí přísným
+//! vzorem a stropem různých hodnot, hodnoty, ID hráčů ani
+//! texty se nikdy neukládají.
+//!
 //! Dávka 2 přidává pozorovatelnost stahování DLC:
 //! dokončená a přerušená stažení, `404` na verzované
 //! indexy a detekci smyčky opakovaného stahování téhož
@@ -32,9 +40,25 @@ const UNKNOWN_SNAPSHOT_LIMIT: usize = 50;
 #[derive(Debug, Default)]
 pub struct Diagnostics {
     unknown: Mutex<HashMap<(String, String), u64>>,
-    telemetry: Mutex<HashMap<(&'static str, &'static str), u64>>,
+    telemetry: Mutex<HashMap<(&'static str, &'static str), TelemetryAgg>>,
+    telemetry_events: Mutex<HashMap<(&'static str, String), u64>>,
     dlc: Mutex<DlcDownloadStats>,
 }
+
+/// Agregát telemetrie jednoho (endpoint, hrubý typ):
+/// počet, celková a maximální velikost těla. Bez obsahu.
+#[derive(Debug, Default, Clone, Copy)]
+struct TelemetryAgg {
+    count: u64,
+    total_bytes: u64,
+    max_bytes: u64,
+}
+
+/// Max. různých (endpoint, název události) v agregaci
+/// názvů telemetrie; další spadnou do `{other}`.
+const MAX_TELEMETRY_EVENT_KEYS: usize = 200;
+/// Kolik názvů událostí dashboard nejvýše vypíše.
+const TELEMETRY_EVENT_SNAPSHOT_LIMIT: usize = 50;
 
 /// Agregace stahování DLC bez IP/hráčů: počty podle
 /// výsledku a druhu, `404` verzovaných indexů podle
@@ -84,6 +108,19 @@ pub struct UnknownRouteCount {
 pub struct TelemetryCount {
     pub endpoint: &'static str,
     pub kind: &'static str,
+    pub count: u64,
+    /// Celková velikost těl (bajty na drátu).
+    pub total_bytes: u64,
+    /// Největší tělo.
+    pub max_bytes: u64,
+}
+
+/// Počet jednoho názvu telemetrické události/metriky
+/// (jen při `telemetry_event_names_enabled`).
+#[derive(Debug, Clone, Serialize)]
+pub struct TelemetryEventCount {
+    pub endpoint: &'static str,
+    pub name: String,
     pub count: u64,
 }
 
@@ -138,12 +175,84 @@ impl Diagnostics {
     /// Počítadlo telemetrie: pevný endpoint + hrubý typ,
     /// nikdy obsah těla, jména metrik ani ID hráčů.
     pub fn record_telemetry(&self, endpoint: &'static str, kind: &'static str) {
-        let mut telemetry = self
-            .telemetry
+        self.record_telemetry_bytes(endpoint, kind, 0);
+    }
+
+    /// Jako [`Self::record_telemetry`], navíc velikost těla
+    /// pro agregáty dashboardu a histogram
+    /// `telemetry_body_bytes` (dávka 5). Velikost je délka
+    /// těla na drátu, obsah se nečte ani neukládá.
+    pub fn record_telemetry_bytes(
+        &self,
+        endpoint: &'static str,
+        kind: &'static str,
+        body_bytes: usize,
+    ) {
+        {
+            let mut telemetry = self
+                .telemetry
+                .lock()
+                .expect("diagnostics mutex je otrávený");
+            let agg = telemetry.entry((endpoint, kind)).or_default();
+            agg.count += 1;
+            agg.total_bytes += body_bytes as u64;
+            agg.max_bytes = agg.max_bytes.max(body_bytes as u64);
+        }
+        crate::metrics::record_telemetry(endpoint, kind);
+        crate::metrics::record_telemetry_body(endpoint, body_bytes);
+    }
+
+    /// Název telemetrické události/metriky (dávka 5), volá
+    /// se jen při zapnutém `telemetry_event_names_enabled`.
+    /// Název musí projít přísným vzorem
+    /// ([`sanitize_telemetry_event_name`]), jinak se
+    /// zahodí; počet různých názvů je omezený, přebytek
+    /// spadne do `{other}`. Hodnoty ani ID se sem nikdy
+    /// nedostanou.
+    pub fn record_telemetry_event(&self, endpoint: &'static str, raw_name: &str) {
+        let Some(name) = sanitize_telemetry_event_name(raw_name) else {
+            return;
+        };
+        let name = {
+            let mut events = self
+                .telemetry_events
+                .lock()
+                .expect("diagnostics mutex je otrávený");
+            let key = (endpoint, name);
+            if events.contains_key(&key) || events.len() < MAX_TELEMETRY_EVENT_KEYS {
+                *events.entry(key.clone()).or_default() += 1;
+                key.1
+            } else {
+                *events.entry((endpoint, "{other}".to_owned())).or_default() += 1;
+                "{other}".to_owned()
+            }
+        };
+        crate::metrics::record_telemetry_event(endpoint, &name);
+    }
+
+    /// Názvy telemetrických událostí podle počtu
+    /// (dashboard); prázdné, dokud nejsou zapnuté.
+    pub fn telemetry_events_snapshot(&self) -> Vec<TelemetryEventCount> {
+        let events = self
+            .telemetry_events
             .lock()
             .expect("diagnostics mutex je otrávený");
-        *telemetry.entry((endpoint, kind)).or_default() += 1;
-        crate::metrics::record_telemetry(endpoint, kind);
+        let mut rows: Vec<TelemetryEventCount> = events
+            .iter()
+            .map(|((endpoint, name), count)| TelemetryEventCount {
+                endpoint,
+                name: name.clone(),
+                count: *count,
+            })
+            .collect();
+        rows.sort_by(|a, b| {
+            b.count
+                .cmp(&a.count)
+                .then_with(|| a.endpoint.cmp(b.endpoint))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        rows.truncate(TELEMETRY_EVENT_SNAPSHOT_LIMIT);
+        rows
     }
 
     /// Zaznamená výsledek DLC požadavku. `result` je
@@ -255,15 +364,43 @@ impl Diagnostics {
             .expect("diagnostics mutex je otrávený");
         let mut rows: Vec<TelemetryCount> = telemetry
             .iter()
-            .map(|((endpoint, kind), count)| TelemetryCount {
+            .map(|((endpoint, kind), agg)| TelemetryCount {
                 endpoint,
                 kind,
-                count: *count,
+                count: agg.count,
+                total_bytes: agg.total_bytes,
+                max_bytes: agg.max_bytes,
             })
             .collect();
         rows.sort_by(|a, b| a.endpoint.cmp(b.endpoint).then_with(|| a.kind.cmp(b.kind)));
         rows
     }
+}
+
+/// Přísný vzor názvu telemetrické události/metriky:
+/// 1–64 znaků `[A-Za-z0-9_.-]`, aspoň jedno písmeno
+/// (čistě číselný „název“ je nejspíš ID) a žádné `..`
+/// ani tečka na začátku/konci. Cokoli jiného (e-mail,
+/// mezery, lomítka, dlouhý token) se zahodí a nikdy se
+/// neuloží ani neloguje.
+pub fn sanitize_telemetry_event_name(raw: &str) -> Option<String> {
+    let name = raw.trim();
+    if name.is_empty() || name.len() > 64 {
+        return None;
+    }
+    if name.starts_with('.') || name.ends_with('.') || name.contains("..") {
+        return None;
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return None;
+    }
+    if !name.chars().any(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    Some(name.to_owned())
 }
 
 fn unix_now() -> i64 {
@@ -385,6 +522,20 @@ pub fn config_warnings(config: &Config) -> Vec<ConfigWarning> {
             code: "whole_land_token_enforced",
             cs: "WholeLandToken se při ukládání města vynucuje (enforce_whole_land_token_on_save): pokud ho klient neposílá konzistentně, město se neuloží.",
             en: "The WholeLandToken is enforced when saving the town (enforce_whole_land_token_on_save): if the client does not send it consistently, the town will not save.",
+        });
+    }
+    if config.new_player_town_template == crate::config::NewPlayerTownTemplate::Copy {
+        warnings.push(ConfigWarning {
+            code: "new_player_town_template_copy",
+            cs: "Šablona města nového hráče je \"copy\" (new_player_town_template): nový hráč dostane kopii prvního nalezeného města z data/. To dává smysl jen s vědomě připraveným vzorovým městem, jinak nový hráč zdědí cizí město včetně jména a postupu. Výchozí \"minimal\" použije vlastní minimální šablonu serveru.",
+            en: "The new-player town template is \"copy\" (new_player_town_template): a new player receives a copy of the first town found in data/. That only makes sense with a deliberately prepared template town; otherwise a new player inherits someone else's town including name and progress. The default \"minimal\" uses the server's own minimal template.",
+        });
+    }
+    if config.telemetry_event_names_enabled {
+        warnings.push(ConfigWarning {
+            code: "telemetry_event_names_enabled",
+            cs: "Agregace názvů telemetrických událostí je zapnutá (telemetry_event_names_enabled): dashboard a metriky ukazují názvy událostí/metrik klienta (přísný vzor a strop různých názvů, bez hodnot a ID). Když názvy nepotřebuješ, vypni ji.",
+            en: "Telemetry event-name aggregation is enabled (telemetry_event_names_enabled): the dashboard and metrics show client event/metric names (strict pattern and a cap on distinct names, no values or IDs). Turn it off if you do not need the names.",
         });
     }
     if config
@@ -529,5 +680,34 @@ mod tests {
             "{codes:?}"
         );
         assert!(!codes.contains(&"dashboard_http"), "{codes:?}");
+    }
+
+    #[test]
+    fn telemetry_aggregates_bytes_and_event_names() {
+        let diagnostics = Diagnostics::default();
+        diagnostics.record_telemetry_bytes("pinEvents", "json", 100);
+        diagnostics.record_telemetry_bytes("pinEvents", "json", 300);
+        diagnostics.record_telemetry_bytes("devices", "json", 10);
+        let snapshot = diagnostics.telemetry_snapshot();
+        let pin = snapshot.iter().find(|r| r.endpoint == "pinEvents").unwrap();
+        assert_eq!(pin.count, 2);
+        assert_eq!(pin.total_bytes, 400);
+        assert_eq!(pin.max_bytes, 300);
+
+        // Názvy: platné projdou, ID/e-mail/token se zahodí.
+        diagnostics.record_telemetry_event("pinEvents", "level_up");
+        diagnostics.record_telemetry_event("pinEvents", "level_up");
+        diagnostics.record_telemetry_event("pinEvents", "homer@example.com");
+        diagnostics.record_telemetry_event("pinEvents", "3042000000000000");
+        diagnostics.record_telemetry_event("pinEvents", "a b");
+        diagnostics.record_telemetry_event("trackingmetrics", "town.saved-2");
+        let events = diagnostics.telemetry_events_snapshot();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].name, "level_up");
+        assert_eq!(events[0].count, 2);
+        assert!(sanitize_telemetry_event_name("ok_name-1.2").is_some());
+        assert!(sanitize_telemetry_event_name(".hidden").is_none());
+        assert!(sanitize_telemetry_event_name("a..b").is_none());
+        assert!(sanitize_telemetry_event_name(&"x".repeat(65)).is_none());
     }
 }

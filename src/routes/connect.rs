@@ -90,7 +90,11 @@ fn sig_string(sig: &Value, key: &str) -> Option<String> {
 }
 
 /// Inicializace souborů nového hráče jako initializePlayerData:
-/// land zkopírovaný z prvního nalezeného template, donuty
+/// land podle `new_player_town_template` (dávka 5: výchozí
+/// vlastní minimální šablona serveru, ne kopie města jiného
+/// hráče jako originál; `copy` původní chování vrací pro
+/// provozovatele s vědomě připraveným vzorovým městem,
+/// `empty` nechá město vytvořit klient), donuty
 /// inicializované přes currency_store (donuts.txt + .currency).
 /// Vrací (landSavePath, currencySavePath) jako posix cesty.
 pub(crate) fn initialize_player_data(
@@ -103,43 +107,60 @@ pub(crate) fn initialize_player_data(
     let currency_path = player_dir.join(format!("{mayhem_id}.currency"));
     let result = (|| -> std::io::Result<()> {
         std::fs::create_dir_all(&player_dir)?;
-        // Template: první adresář s <dir>.land (originál bral pořadí
-        // readdir, tady deterministicky seřazené).
-        let mut template: Option<PathBuf> = None;
-        let mut dirs: Vec<PathBuf> = std::fs::read_dir(data_dir)
-            .map(|entries| {
-                entries
-                    .filter_map(|entry| entry.ok().map(|e| e.path()))
-                    .filter(|path| path.is_dir())
-                    .collect()
-            })
-            .unwrap_or_default();
-        dirs.sort();
-        for dir in dirs {
-            if dir == player_dir {
-                continue;
+        let land_bytes = match state.config.new_player_town_template {
+            crate::config::NewPlayerTownTemplate::Minimal => {
+                tracing::info!(mayhem_id, "land inicializován z minimální šablony serveru");
+                crate::land_wire::minimal_town_bytes(mayhem_id, None)
             }
-            if let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
-                let candidate = dir.join(format!("{name}.land"));
-                if candidate.is_file() {
-                    template = Some(candidate);
-                    break;
+            crate::config::NewPlayerTownTemplate::Empty => {
+                tracing::info!(
+                    mayhem_id,
+                    "land inicializován prázdný (město vytvoří klient)"
+                );
+                Vec::new()
+            }
+            crate::config::NewPlayerTownTemplate::Copy => {
+                // Původní chování originálu: první adresář
+                // s <dir>.land (originál bral pořadí readdir,
+                // tady deterministicky seřazené). Jen na
+                // výslovnou volbu provozovatele – jinak by
+                // nový hráč zdědil cizí město.
+                let mut template: Option<PathBuf> = None;
+                let mut dirs: Vec<PathBuf> = std::fs::read_dir(data_dir)
+                    .map(|entries| {
+                        entries
+                            .filter_map(|entry| entry.ok().map(|e| e.path()))
+                            .filter(|path| path.is_dir())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                dirs.sort();
+                for dir in dirs {
+                    if dir == player_dir {
+                        continue;
+                    }
+                    if let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
+                        let candidate = dir.join(format!("{name}.land"));
+                        if candidate.is_file() {
+                            template = Some(candidate);
+                            break;
+                        }
+                    }
+                }
+                match template {
+                    Some(template_path) => {
+                        tracing::info!(mayhem_id, template = %template_path.display(), "land inicializován z template (copy)");
+                        std::fs::read(&template_path)?
+                    }
+                    None => {
+                        tracing::warn!(mayhem_id, "žádný template land, vytvářím minimální");
+                        crate::land_wire::minimal_town_bytes(mayhem_id, None)
+                    }
                 }
             }
-        }
-        match template {
-            Some(template_path) => {
-                let template_bytes = std::fs::read(&template_path)?;
-                crate::town_store::atomic_write(&land_path, &template_bytes)
-                    .map_err(|err| std::io::Error::other(err.to_string()))?;
-                tracing::info!(mayhem_id, template = %template_path.display(), "land inicializován z template");
-            }
-            None => {
-                tracing::warn!(mayhem_id, "žádný template land, vytvářím prázdný");
-                crate::town_store::atomic_write(&land_path, &[])
-                    .map_err(|err| std::io::Error::other(err.to_string()))?;
-            }
-        }
+        };
+        crate::town_store::atomic_write(&land_path, &land_bytes)
+            .map_err(|err| std::io::Error::other(err.to_string()))?;
         // Donuty: donuts.txt + .currency se starting_donuts.
         crate::currency_store::load(mayhem_id, &currency_path, state.config.starting_donuts)?;
         Ok(())

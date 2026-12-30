@@ -29,6 +29,16 @@ pub fn handle() -> &'static PrometheusHandle {
                 &[10.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0],
             )
             .expect("platné buckety histogramu")
+            .set_buckets_for_metric(
+                Matcher::Full("db_lock_wait_ms".to_owned()),
+                &[0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0, 50.0, 100.0],
+            )
+            .expect("platné buckety histogramu")
+            .set_buckets_for_metric(
+                Matcher::Full("telemetry_body_bytes".to_owned()),
+                &[64.0, 256.0, 1024.0, 4096.0, 16384.0, 65536.0, 262144.0],
+            )
+            .expect("platné buckety histogramu")
             .install_recorder()
             .expect("metrics recorder jde nainstalovat jen jednou");
         describe();
@@ -93,6 +103,41 @@ fn describe() {
         "town_viewer_layout_cache_bytes",
         "Estimated bytes held in the town viewer layout cache"
     );
+    // Dávka 5: výkon databáze a města. db_lock_wait_ms je
+    // podklad pro rozhodnutí, jestli zapnout čtecí pool
+    // (db_read_pool_size); label kind = main/read_pool.
+    metrics::describe_histogram!(
+        "db_lock_wait_ms",
+        "Wait for a SQLite connection lock in ms by kind (main/read_pool)"
+    );
+    metrics::describe_counter!(
+        "db_read_queries_total",
+        "Read-only SQLite queries by source (main/read_pool)"
+    );
+    metrics::describe_gauge!(
+        "db_read_pool_size",
+        "Configured SQLite read pool connections (0 = off)"
+    );
+    metrics::describe_counter!(
+        "protoland_raw_total",
+        "Own-town GET protoland raw passthrough by result (hit/fallback)"
+    );
+    metrics::describe_counter!(
+        "friend_data_cache_hits_total",
+        "Decoded friendData cache hits"
+    );
+    metrics::describe_counter!(
+        "friend_data_cache_misses_total",
+        "Decoded friendData cache misses"
+    );
+    metrics::describe_histogram!(
+        "telemetry_body_bytes",
+        "Telemetry request body size in bytes by endpoint (no content)"
+    );
+    metrics::describe_counter!(
+        "telemetry_events_total",
+        "Telemetry event names by endpoint (only when telemetry_event_names_enabled)"
+    );
 }
 
 /// Zaznamená jeden HTTP požadavek jako middleware originálu.
@@ -138,6 +183,45 @@ pub fn record_dlc_loop(package: &str) {
     handle();
     let labels = [("package", package.to_owned())];
     metrics::counter!("dlc_download_loops_total", &labels).increment(1);
+}
+
+/// Čekání na zámek SQLite spojení (dávka 5): `kind` je
+/// pevný výčet main/read_pool. Podle histogramu jde
+/// poznat, jestli má smysl zapnout `db_read_pool_size`.
+pub fn record_db_lock_wait(kind: &'static str, wait_ms: f64) {
+    handle();
+    let labels = [("kind", kind.to_owned())];
+    metrics::histogram!("db_lock_wait_ms", &labels).record(wait_ms);
+}
+
+/// Čtecí dotaz a jeho zdroj (main/read_pool).
+pub fn record_db_read(source: &'static str) {
+    handle();
+    let labels = [("source", source.to_owned())];
+    metrics::counter!("db_read_queries_total", &labels).increment(1);
+}
+
+/// Raw passthrough vlastního města (hit/fallback).
+pub fn record_protoland_raw(result: &'static str) {
+    handle();
+    let labels = [("result", result.to_owned())];
+    metrics::counter!("protoland_raw_total", &labels).increment(1);
+}
+
+/// Velikost těla telemetrie podle pevného endpointu.
+pub fn record_telemetry_body(endpoint: &'static str, bytes: usize) {
+    handle();
+    let labels = [("endpoint", endpoint.to_owned())];
+    metrics::histogram!("telemetry_body_bytes", &labels).record(bytes as f64);
+}
+
+/// Název telemetrické události (jen při zapnutém
+/// `telemetry_event_names_enabled`, název prošel přísným
+/// vzorem a stropem různých názvů v diagnostics).
+pub fn record_telemetry_event(endpoint: &'static str, name: &str) {
+    handle();
+    let labels = [("endpoint", endpoint.to_owned()), ("name", name.to_owned())];
+    metrics::counter!("telemetry_events_total", &labels).increment(1);
 }
 
 pub fn render(uptime_secs: u64) -> String {

@@ -566,3 +566,51 @@ trusted_proxies = ""
 # dashboards are not limited.
 game_request_timeout_secs = 120
 game_max_concurrent_requests = 256
+# Čtecí pool SQLite: počet dodatečných read-only spojení
+# pro čistě čtecí dotazy (WAL), aby nečekaly na zámek
+# hlavního spojení během zápisu. 0 = vypnutý (výchozí);
+# zapni typicky 2-4 (strop 16) až když metriky
+# db_lock_wait_ms v /metrics ukážou čekání na zámek.
+# Platí po restartu.
+# EN: SQLite read pool: extra read-only connections for
+# pure reads (WAL) so they do not wait on the main
+# connection lock during writes. 0 = off (default);
+# enable 2-4 (max 16) only when db_lock_wait_ms in
+# /metrics shows lock waiting. Applies after restart.
+db_read_pool_size = 0
+# GET protoland vlastního města bez dekódování a
+# re-enkódování celého města: uložené bajty se pošlou
+# jak jsou, jen se nahradí id a allFriendActionsCount
+# (neznámá pole novějšího klienta se zachovají).
+# Výchozí vypnuté, zapni po ověření s reálným klientem.
+# Návštěva města přítele jde dál přes dekódování.
+# EN: Own-town GET protoland without decoding and
+# re-encoding the whole town: stored bytes are sent
+# as-is, only id and allFriendActionsCount are patched
+# (unknown newer-client fields are preserved). Off by
+# default; enable after verifying with the real client.
+protoland_raw_enabled = false
+# Šablona města nového hráče: "minimal" (výchozí) =
+# vlastní minimální město serveru (úroveň 1), nový hráč
+# nedostane kopii cizího města. "copy" = původní chování
+# (kopie prvního města z data/, jen s vědomě připraveným
+# vzorovým městem). "empty" = prázdný land, město si
+# vytvoří klient.
+# EN: New-player town template: "minimal" (default) =
+# the server's own minimal town (level 1), no copy of
+# someone else's town. "copy" = original behaviour
+# (copy of the first town in data/, only with a
+# deliberately prepared template town). "empty" = empty
+# land, the client creates the town.
+new_player_town_template = "minimal"
+# Agregace názvů telemetrických událostí/metrik klienta
+# pro dashboard a metriky. Výchozí vypnuté (jen počty a
+# velikosti těl podle endpointu a typu, bez obsahu).
+# Zapnuté počítá i názvy (přísný vzor, strop různých
+# názvů, bez hodnot a ID).
+# EN: Aggregate client telemetry event/metric names for
+# the dashboard and metrics. Off by default (counts and
+# body sizes by endpoint and kind only, no content).
+# When on, names are counted too (strict pattern, cap
+# on distinct names, no values or IDs).
+telemetry_event_names_enabled = false

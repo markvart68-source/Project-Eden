@@ -17,11 +17,31 @@
 //! Limit je v MiB (`town_cache_mb`, výchozí 64, 0 = vypnuto).
 //! Evikce je LRU podle posledního použití; město větší než
 //! celý limit se necachuje.
+//!
+//! Dávka 5: u každého cachovaného města se drží i
+//! dekódovaný souhrn pro friendData (viz [`FriendSummary`]),
+//! aby seznam přátel nemusel při každém požadavku
+//! dekódovat celá města až 50 přátel. Souhrn žije a umírá
+//! s položkou cache: nové bajty města (uložení, ruční
+//! editace poznaná podle mtime/velikosti, evikce) souhrn
+//! vždy zahodí, takže nemůže přežít změnu města. Při
+//! vypnuté cache (`town_cache_mb = 0`) se souhrn
+//! necachuje a dekóduje se jako dosud.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
+
+/// Dekódovaný souhrn města pro friendData odpovědi:
+/// `friendData` z landu a úroveň z `userData` (záloha,
+/// když friendData úroveň nemá). Doplnění jména/úrovně/
+/// posledního hraní z účtu dělá dál volající, protože
+/// závisí na aktuálním záznamu uživatele, ne na městě.
+pub struct FriendSummary {
+    pub friend_data: Option<crate::proto::data::land_message::FriendData>,
+    pub land_level: Option<i32>,
+}
 
 struct Entry {
     path: PathBuf,
@@ -29,6 +49,9 @@ struct Entry {
     modified: Option<SystemTime>,
     len: u64,
     last_used: u64,
+    /// Souhrn pro friendData spočítaný z `bytes`; nové
+    /// bajty položky ho vždy vynulují.
+    friend_summary: Option<Arc<FriendSummary>>,
 }
 
 struct Inner {
@@ -154,6 +177,7 @@ impl TownCache {
                 modified,
                 len,
                 last_used,
+                friend_summary: None,
             },
         );
         // LRU evikce, dokud se nevejdeme do limitu. Právě
@@ -171,6 +195,55 @@ impl TownCache {
             Self::remove(&mut inner, &oldest);
         }
         Self::record_gauges(&inner);
+    }
+
+    /// Souhrn města pro friendData (dávka 5): při zásahu
+    /// bez dekódování celého města, jinak město přečte
+    /// (přes [`Self::read`], takže platí stejná kontrola
+    /// mtime/velikosti), dekóduje a souhrn uloží k položce.
+    /// `None` = město neexistuje, je prázdné, nebo nejde
+    /// dekódovat (volající pak použije minimální záznam
+    /// jako dosud). Při vypnuté cache se dekóduje pokaždé.
+    pub fn friend_summary(&self, mayhem_id: &str, path: &Path) -> Option<Arc<FriendSummary>> {
+        use prost::Message;
+        let bytes = self.read(mayhem_id, path).ok()?;
+        if bytes.is_empty() {
+            return None;
+        }
+        if self.enabled() {
+            let inner = self.lock();
+            if let Some(entry) = inner.entries.get(mayhem_id)
+                && Arc::ptr_eq(&entry.bytes, &bytes)
+                && let Some(summary) = &entry.friend_summary
+            {
+                metrics::counter!("friend_data_cache_hits_total").increment(1);
+                return Some(Arc::clone(summary));
+            }
+        }
+        metrics::counter!("friend_data_cache_misses_total").increment(1);
+        let land = crate::proto::data::LandMessage::decode(&bytes[..]).ok()?;
+        let land_level = land
+            .user_data
+            .as_ref()
+            .and_then(|user_data| user_data.level)
+            .filter(|level| *level > 0)
+            .map(|level| level as i32);
+        let summary = Arc::new(FriendSummary {
+            friend_data: land.friend_data,
+            land_level,
+        });
+        if self.enabled() {
+            let mut inner = self.lock();
+            // Ulož jen když položka pořád drží tytéž bajty,
+            // ze kterých souhrn vznikl (město se mezitím
+            // mohlo uložit znovu).
+            if let Some(entry) = inner.entries.get_mut(mayhem_id)
+                && Arc::ptr_eq(&entry.bytes, &bytes)
+            {
+                entry.friend_summary = Some(Arc::clone(&summary));
+            }
+        }
+        Some(summary)
     }
 
     /// Zahodí město hráče (smazání účtu/města, inicializace
@@ -320,6 +393,62 @@ mod tests {
         cache.store("111", &path, b"v2");
         assert_eq!(&*cache.read("111", &path).unwrap(), b"v2");
         assert!(cache.is_empty());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn friend_summary_cached_and_invalidated_with_town() {
+        use prost::Message;
+        let dir = temp_dir();
+        let path = dir.join("111.land");
+        let town = |level: i32| {
+            crate::proto::data::LandMessage {
+                id: Some("111".to_owned()),
+                friend_data: Some(crate::proto::data::land_message::FriendData {
+                    name: Some("Homer".to_owned()),
+                    level: Some(level),
+                    ..Default::default()
+                }),
+                user_data: Some(crate::proto::data::land_message::UserData {
+                    level: Some(level as u32),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }
+            .encode_to_vec()
+        };
+        std::fs::write(&path, town(5)).unwrap();
+        let cache = TownCache::new(1);
+        let first = cache.friend_summary("111", &path).unwrap();
+        assert_eq!(first.friend_data.as_ref().unwrap().level, Some(5));
+        assert_eq!(first.land_level, Some(5));
+        // Druhé volání je zásah cache (stejná Arc, bez dekódování).
+        let second = cache.friend_summary("111", &path).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+
+        // Uložení nového města souhrn invaliduje.
+        let new_bytes = town(6);
+        std::fs::write(&path, &new_bytes).unwrap();
+        cache.store("111", &path, &new_bytes);
+        let third = cache.friend_summary("111", &path).unwrap();
+        assert_eq!(third.friend_data.as_ref().unwrap().level, Some(6));
+        assert!(!Arc::ptr_eq(&first, &third));
+
+        // Ruční editace (jiná velikost) se pozná podle statu.
+        std::fs::write(&path, town(7)).unwrap();
+        // town(7) má stejnou velikost jako town(6); přidej
+        // neznámé pole, aby se změnila velikost i mtime.
+        let mut edited = town(7);
+        edited.extend_from_slice(&[0xa2, 0x06, 3, b'a', b'b', b'c']);
+        std::fs::write(&path, &edited).unwrap();
+        let fourth = cache.friend_summary("111", &path).unwrap();
+        assert_eq!(fourth.friend_data.as_ref().unwrap().level, Some(7));
+
+        // Neexistující a poškozené město = None (minimální záznam).
+        assert!(cache.friend_summary("999", &dir.join("999.land")).is_none());
+        let bad = dir.join("222.land");
+        std::fs::write(&bad, [0x12, 0xff, 0xff, 0x03]).unwrap();
+        assert!(cache.friend_summary("222", &bad).is_none());
         std::fs::remove_dir_all(dir).ok();
     }
 }

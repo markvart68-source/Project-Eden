@@ -6,9 +6,21 @@
 //! jedna vestavěná databáze, synchronní API obalené `Mutex`em a volané
 //! přes `spawn_blocking` je pro tento server jednodušší a bez nutnosti
 //! mít při kompilaci dostupnou databázi pro kontrolu dotazů.
+//!
+//! Dávka 5 přidává volitelný čtecí pool (`db_read_pool_size`,
+//! výchozí 0 = vypnutý): čistě čtecí dotazy (viz `read_lock`)
+//! pak běží přes dodatečná read-only spojení a nečekají na
+//! mutex hlavního spojení během zápisu. WAL režim (už
+//! z originálu) znamená, že čtenáři zapisujícího neblokují
+//! a naopak. Zápisy, transakce a SQL konzole jdou dál jen
+//! přes hlavní spojení, disk zůstává zdrojem pravdy a pool
+//! nic necachuje – každý dotaz čte aktuální stav z WAL.
+//! Jestli pool zapnout, ukážou metriky `db_lock_wait_ms`
+//! a `db_read_queries_total` v `/metrics`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -79,17 +91,52 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+/// Strop čtecího poolu; víc spojení pro jeden herní server
+/// nedává smysl a každé drží vlastní page cache.
+pub const MAX_DB_READ_POOL_SIZE: u32 = 16;
+
 pub struct Database {
     conn: Mutex<Connection>,
+    /// Read-only spojení čtecího poolu (dávka 5); prázdné =
+    /// pool vypnutý a čtení jde přes hlavní spojení.
+    read_pool: Vec<Mutex<Connection>>,
+    /// Round-robin výběr spojení z poolu.
+    read_counter: AtomicUsize,
     /// Cesta k souboru databáze (None = v paměti); pro reopen
     /// po obnově zálohy, kdy se soubor na disku vymění.
     path: Option<PathBuf>,
+}
+
+/// Guard čtecího dotazu: buď hlavní spojení (pool vypnutý),
+/// nebo jedno spojení z poolu. Deref na `Connection`, takže
+/// čtecí metody vypadají stejně jako dřív.
+pub enum DbReadGuard<'a> {
+    Main(std::sync::MutexGuard<'a, Connection>),
+    Pooled(std::sync::MutexGuard<'a, Connection>),
+}
+
+impl std::ops::Deref for DbReadGuard<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        match self {
+            DbReadGuard::Main(guard) | DbReadGuard::Pooled(guard) => guard,
+        }
+    }
 }
 
 impl Database {
     /// Otevře (a případně vytvoří) databázi, nastaví pragmy jako originál
     /// a zajistí schéma. Volat mimo async kontext nebo přes `spawn_blocking`.
     pub fn open(path: &Path) -> Result<Self, DbError> {
+        Self::open_with_read_pool(path, 0)
+    }
+
+    /// Jako [`Self::open`], navíc s čtecím poolem o
+    /// `read_pool_size` read-only spojeních (0 = vypnutý,
+    /// strop [`MAX_DB_READ_POOL_SIZE`]). Když se pool
+    /// nepodaří otevřít, server běží dál bez něj (jen
+    /// varování v logu) – výkonová volba nesmí shodit start.
+    pub fn open_with_read_pool(path: &Path, read_pool_size: u32) -> Result<Self, DbError> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).map_err(|source| DbError::CreateDir {
                 path: parent.to_owned(),
@@ -97,7 +144,64 @@ impl Database {
             })?;
         }
         let conn = Connection::open(path)?;
-        Self::init(conn, Some(path.to_owned()))
+        let mut db = Self::init(conn, Some(path.to_owned()))?;
+        db.read_pool = Self::open_read_pool(path, read_pool_size);
+        // Recorder musí běžet dřív, jinak se gauge ztratí
+        // (databáze se otevírá před startem HTTP vrstvy).
+        crate::metrics::handle();
+        metrics::gauge!("db_read_pool_size").set(db.read_pool.len() as f64);
+        Ok(db)
+    }
+
+    /// Otevře read-only spojení poolu. Hlavní spojení už
+    /// běží a databáze je ve WAL, takže read-only otevření
+    /// vidí aktuální data včetně WAL. `query_only` je
+    /// pojistka navíc: přes pool se nikdy nezapíše, i kdyby
+    /// čtecí metoda omylem obsahovala zápis.
+    fn open_read_pool(path: &Path, size: u32) -> Vec<Mutex<Connection>> {
+        let size = size.min(MAX_DB_READ_POOL_SIZE);
+        let mut pool = Vec::new();
+        for _ in 0..size {
+            let opened = Connection::open_with_flags(
+                path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .and_then(|conn| {
+                conn.busy_timeout(std::time::Duration::from_millis(5_000))?;
+                conn.execute_batch(
+                    "PRAGMA query_only = ON;
+                     PRAGMA cache_size = -16000;
+                     PRAGMA temp_store = MEMORY;
+                     PRAGMA mmap_size = 30000000;",
+                )?;
+                Ok(conn)
+            });
+            match opened {
+                Ok(conn) => pool.push(Mutex::new(conn)),
+                Err(err) => {
+                    tracing::warn!(
+                        %err,
+                        opened = pool.len(),
+                        requested = size,
+                        "čtecí pool SQLite se nepodařilo celý otevřít, pokračuji s otevřenou částí"
+                    );
+                    break;
+                }
+            }
+        }
+        if !pool.is_empty() {
+            tracing::info!(
+                size = pool.len(),
+                "čtecí pool SQLite zapnutý (WAL, read-only)"
+            );
+        }
+        pool
+    }
+
+    /// Počet spojení čtecího poolu (0 = vypnutý).
+    pub fn read_pool_size(&self) -> usize {
+        self.read_pool.len()
     }
 
     /// Databáze v paměti – pro testy.
@@ -109,6 +213,8 @@ impl Database {
         Self::setup(&conn, path.as_deref())?;
         Ok(Self {
             conn: Mutex::new(conn),
+            read_pool: Vec::new(),
+            read_counter: AtomicUsize::new(0),
             path,
         })
     }
@@ -350,11 +456,52 @@ impl Database {
         let conn = Connection::open(path)?;
         Self::setup(&conn, Some(path))?;
         *self.lock() = conn;
+        // Pool musí číst z vyměněného souboru, ne ze starého
+        // inode: každé spojení se otevře znovu. Když se
+        // znovuotevření nepodaří, spojení se zahodí a čtení
+        // spadne na hlavní spojení (správně, jen pomaleji).
+        for slot in &self.read_pool {
+            match Self::open_read_pool(path, 1).pop() {
+                Some(fresh) => {
+                    *slot.lock().expect("databázový mutex je otrávený") =
+                        fresh.into_inner().expect("databázový mutex je otrávený");
+                }
+                None => {
+                    tracing::warn!(
+                        "spojení čtecího poolu se po obnově zálohy nepodařilo znovu otevřít"
+                    );
+                }
+            }
+        }
         Ok(())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.conn.lock().expect("databázový mutex je otrávený")
+        let started = std::time::Instant::now();
+        let guard = self.conn.lock().expect("databázový mutex je otrávený");
+        crate::metrics::record_db_lock_wait("main", started.elapsed().as_secs_f64() * 1000.0);
+        guard
+    }
+
+    /// Spojení pro čistě čtecí dotaz (dávka 5): z poolu,
+    /// když je zapnutý, jinak hlavní. Jen pro metody bez
+    /// zápisu a bez transakce – zápis přes pool by
+    /// `query_only` odmítl, transakce přes víc spojení
+    /// nedává smysl. Čtení vidí poslední commitnutý stav
+    /// (WAL), stejně jako dřív přes hlavní spojení.
+    fn read_lock(&self) -> DbReadGuard<'_> {
+        if self.read_pool.is_empty() {
+            crate::metrics::record_db_read("main");
+            return DbReadGuard::Main(self.lock());
+        }
+        crate::metrics::record_db_read("read_pool");
+        let index = self.read_counter.fetch_add(1, Ordering::Relaxed) % self.read_pool.len();
+        let started = std::time::Instant::now();
+        let guard = self.read_pool[index]
+            .lock()
+            .expect("databázový mutex je otrávený");
+        crate::metrics::record_db_lock_wait("read_pool", started.elapsed().as_secs_f64() * 1000.0);
+        DbReadGuard::Pooled(guard)
     }
 
     /// Cesta k souboru databáze (None = v paměti, testy).
@@ -384,19 +531,19 @@ impl Database {
 
     /// Ověří, že databáze odpovídá (pro health endpoint).
     pub fn ping(&self) -> Result<(), DbError> {
-        self.lock().query_row("SELECT 1", [], |_| Ok(()))?;
+        self.read_lock().query_row("SELECT 1", [], |_| Ok(()))?;
         Ok(())
     }
 
     pub fn journal_mode(&self) -> Result<String, DbError> {
         Ok(self
-            .lock()
+            .read_lock()
             .query_row("PRAGMA journal_mode", [], |row| row.get(0))?)
     }
 
     pub fn user_count(&self) -> Result<i64, DbError> {
         Ok(self
-            .lock()
+            .read_lock()
             .query_row("SELECT COUNT(*) FROM UserData", [], |row| row.get(0))?)
     }
 
@@ -542,7 +689,7 @@ impl Database {
         sql: &str,
         params: impl rusqlite::Params,
     ) -> Result<Option<UserRecord>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let user = conn
             .query_row(sql, params, |row| {
                 Ok(UserRecord {
@@ -633,7 +780,7 @@ impl Database {
         query: &str,
     ) -> Result<Vec<UserRecord>, DbError> {
         let offset = (page.max(1) - 1) * page_size.max(1);
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(
             "SELECT MayhemId, UserId, UserName, UserEmail, UserCred,
                     UserAccessToken, UserAccessCode, UserRefreshToken,
@@ -763,7 +910,7 @@ impl Database {
         status: &str,
         inbound: bool,
     ) -> Result<Vec<UserRecord>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let sql = if inbound {
             "SELECT u.MayhemId, u.UserId, u.UserName, u.UserEmail, u.UserCred,
                     u.UserAccessToken, u.UserAccessCode, u.UserRefreshToken,
@@ -827,7 +974,7 @@ impl Database {
     // --- Přátelé a pozvánky (tabulka Friends) ---
 
     pub fn accepted_friends_count(&self, owner_mayhem_id: &str) -> Result<i64, DbError> {
-        Ok(self.lock().query_row(
+        Ok(self.read_lock().query_row(
             "SELECT COUNT(*) FROM Friends WHERE ownerMayhemId = ?1 AND status = 'accepted'",
             params![owner_mayhem_id],
             |row| row.get(0),
@@ -880,7 +1027,7 @@ impl Database {
         sql: &str,
         params: impl rusqlite::Params,
     ) -> Result<Vec<FriendEntry>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(sql)?;
         let rows = stmt.query_map(params, |row| {
             Ok(FriendEntry {
@@ -910,7 +1057,7 @@ impl Database {
         &self,
         owner_mayhem_id: &str,
     ) -> Result<Vec<FriendLandEntry>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(
             "SELECT other_id, u.LandSavePath, u.UserName, u.LastPlayedTime, MIN(created_at)
              FROM (
@@ -947,7 +1094,7 @@ impl Database {
     /// směrech (přijetí pozvánky vytváří oba řádky, starší
     /// data můžou mít jen jeden), bez citlivých sloupců.
     pub fn accepted_town_friends(&self, owner_mayhem_id: &str) -> Result<Vec<TownFriend>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(
             "SELECT MayhemId, UserName, LandSavePath FROM UserData
              WHERE MayhemId != ?1 AND MayhemId IN (
@@ -973,7 +1120,7 @@ impl Database {
     /// přijetí pozvánky ale zakládá oba řádky).
     pub fn is_accepted_friend_either_way(&self, a: &str, b: &str) -> Result<bool, DbError> {
         let found: Option<i64> = self
-            .lock()
+            .read_lock()
             .query_row(
                 "SELECT 1 FROM Friends WHERE status = 'accepted' AND \
                  ((ownerMayhemId = ?1 AND friendMayhemId = ?2) \
@@ -987,7 +1134,7 @@ impl Database {
 
     pub fn is_accepted_friend(&self, owner: &str, friend: &str) -> Result<bool, DbError> {
         let found: Option<i64> = self
-            .lock()
+            .read_lock()
             .query_row(
                 "SELECT 1 FROM Friends WHERE ownerMayhemId = ?1 AND friendMayhemId = ?2                  AND status = 'accepted' LIMIT 1",
                 params![owner, friend],
@@ -1000,7 +1147,7 @@ impl Database {
     /// Status vztahu owner → friend, pokud existuje.
     pub fn friend_status(&self, owner: &str, friend: &str) -> Result<Option<String>, DbError> {
         let status = self
-            .lock()
+            .read_lock()
             .query_row(
                 "SELECT status FROM Friends WHERE ownerMayhemId = ?1 AND friendMayhemId = ?2 LIMIT 1",
                 params![owner, friend],
@@ -1013,7 +1160,7 @@ impl Database {
     /// Status vztahu v obou směrech (kontrola duplicity pozvánky).
     pub fn friend_status_either_way(&self, a: &str, b: &str) -> Result<Option<String>, DbError> {
         let status = self
-            .lock()
+            .read_lock()
             .query_row(
                 "SELECT status FROM Friends WHERE (ownerMayhemId = ?1 AND friendMayhemId = ?2)                  OR (ownerMayhemId = ?2 AND friendMayhemId = ?1) LIMIT 1",
                 params![a, b],
@@ -1490,7 +1637,7 @@ impl Database {
 
     /// Stav čekajícího kódu pro testy/diagnostiku bez hashe.
     pub fn verification_code_state(&self, email: &str) -> Result<Option<(i64, i64)>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let row = conn
             .query_row(
                 "SELECT expires_at, attempts FROM VerificationCodes WHERE email = ?1",
@@ -1528,7 +1675,7 @@ impl Database {
              FROM UserData WHERE UserEmail = ?1 OR UserName = ?1
              ORDER BY UserName COLLATE NOCASE, MayhemId LIMIT 50"
         };
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(sql)?;
         let rows = stmt.query_map(params![value], |row| {
             Ok(UserRecord {
@@ -1631,7 +1778,7 @@ impl Database {
         owner_mayhem_id: &str,
         max_results: i64,
     ) -> Result<Vec<FriendVisit>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(
             "SELECT visitorMayhemId, visitTime, actions FROM FriendVisits
              WHERE landOwnerMayhemId = ?1 ORDER BY visitTime DESC LIMIT ?2",
@@ -1656,7 +1803,7 @@ impl Database {
         owner_mayhem_id: &str,
         max_results: i64,
     ) -> Result<Vec<FriendAction>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let (sql, values): (&str, Vec<rusqlite::types::Value>) = match visitor_mayhem_id {
             Some(visitor) => (
                 "SELECT visitorName, buildingInstance, actionType, isBuilding, actionTime
@@ -1698,7 +1845,7 @@ impl Database {
         &self,
         owner_mayhem_id: &str,
     ) -> Result<(i64, Option<i64>, i64), DbError> {
-        Ok(self.lock().query_row(
+        Ok(self.read_lock().query_row(
             "SELECT COUNT(*), MAX(actionTime), COUNT(DISTINCT visitorMayhemId)
              FROM FriendActions WHERE landOwnerMayhemId = ?1",
             params![owner_mayhem_id],
@@ -1732,7 +1879,7 @@ impl Database {
     /// `x-admin-key` přístup k nastavení zabezpečení.
     /// Stávající účet z doby před rolemi je díky migraci admin.
     pub fn admin_account(&self) -> Result<Option<AdminAccount>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(&format!(
             "SELECT {ADMIN_ACCOUNT_COLUMNS} FROM AdminAccount
              ORDER BY created_at ASC, rowid ASC LIMIT 1"
@@ -1741,7 +1888,7 @@ impl Database {
     }
 
     pub fn admin_account_by_email(&self, email: &str) -> Result<Option<AdminAccount>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(&format!(
             "SELECT {ADMIN_ACCOUNT_COLUMNS} FROM AdminAccount WHERE email = ?1"
         ))?;
@@ -1753,7 +1900,7 @@ impl Database {
     /// Všechny účty dashboardu (nejstarší první), bez hashů
     /// hesel v odpovědi API – ty si hlídá volající.
     pub fn admin_accounts(&self) -> Result<Vec<AdminAccount>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(&format!(
             "SELECT {ADMIN_ACCOUNT_COLUMNS} FROM AdminAccount
              ORDER BY created_at ASC, rowid ASC"
@@ -2037,7 +2184,7 @@ impl Database {
     /// Všechna MayhemId existujících hráčů (pro hromadné akce
     /// „všem“), seřazená podle UserId.
     pub fn all_mayhem_ids(&self) -> Result<Vec<String>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(
             "SELECT MayhemId FROM UserData
              WHERE MayhemId IS NOT NULL AND MayhemId != ''
@@ -2052,7 +2199,7 @@ impl Database {
     /// i noví hráči fungují beze změny.
     pub fn player_access(&self, mayhem_id: &str) -> Result<PlayerAccess, DbError> {
         let access = self
-            .lock()
+            .read_lock()
             .query_row(
                 "SELECT mayhem_id, banned, ban_reason, banned_at, banned_by, whitelisted,
                         approval_status, moderated_by, moderated_at
@@ -2081,7 +2228,7 @@ impl Database {
 
     /// Ban/whitelist stav všech hráčů se záznamem (výpis v dashboardu).
     pub fn all_player_access(&self) -> Result<Vec<PlayerAccess>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(
             "SELECT mayhem_id, banned, ban_reason, banned_at, banned_by, whitelisted,
                     approval_status, moderated_by, moderated_at
@@ -2290,7 +2437,7 @@ impl Database {
     /// pokud nějakou dostal. Pro testy a přehled.
     pub fn last_daily_reward_day(&self, mayhem_id: &str) -> Result<Option<String>, DbError> {
         let day = self
-            .lock()
+            .read_lock()
             .query_row(
                 "SELECT last_daily_reward_day FROM PlayerRewards WHERE mayhem_id = ?1",
                 params![mayhem_id],
@@ -2304,7 +2451,7 @@ impl Database {
     /// (MayhemId/cesta jsou jen pro interní načtení úrovně,
     /// do žebříčku se nikdy neposílají). Jen hráči se jménem.
     pub fn leaderboard_players(&self) -> Result<Vec<(String, String, Option<String>)>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(
             "SELECT UserName, MayhemId, LandSavePath FROM UserData
              WHERE UserName IS NOT NULL AND TRIM(UserName) != ''
@@ -2362,7 +2509,7 @@ impl Database {
         limit: i64,
         mayhem_id: Option<&str>,
     ) -> Result<Vec<PlayerLogin>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(
             "SELECT id, mayhem_id, user_id, user_name, ip, method, result, created_at
              FROM PlayerLogins
@@ -2419,7 +2566,7 @@ impl Database {
 
     /// Posledních `limit` záznamů audit logu, nejnovější první.
     pub fn list_audit_log(&self, limit: i64) -> Result<Vec<AuditEntry>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(
             "SELECT id, actor, role, action, detail, created_at
              FROM AdminAuditLog ORDER BY id DESC LIMIT ?1",
@@ -2465,7 +2612,7 @@ impl Database {
 
     /// Všechny naplánované eventy, seřazené podle začátku.
     pub fn list_event_schedules(&self) -> Result<Vec<EventSchedule>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(
             "SELECT id, name, lobby_time_ms, starts_at, ends_at, enabled,
                     created_by, created_at, updated_at
@@ -2525,7 +2672,7 @@ impl Database {
                 new_accounts: 0,
             })
             .collect();
-        let conn = self.lock();
+        let conn = self.read_lock();
         // Aktivní hráči: unikátní MayhemId na den i za celé období.
         let mut per_day: Vec<std::collections::HashSet<String>> =
             (0..days).map(|_| Default::default()).collect();
@@ -3488,6 +3635,62 @@ mod tests {
         drop(db);
         let db = Database::open(&path).unwrap();
         assert_eq!(db.admin_accounts().unwrap().len(), 1);
+        drop(db);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn read_pool_reads_see_writes_and_reopen_works() {
+        let dir = std::env::temp_dir().join(format!("gsr-db-pool-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("users.db");
+        // Strop poolu a výchozí vypnutý pool.
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.read_pool_size(), 0);
+        drop(db);
+        let db = Database::open_with_read_pool(&path, 100).unwrap();
+        assert_eq!(db.read_pool_size(), MAX_DB_READ_POOL_SIZE as usize);
+        drop(db);
+
+        let db = Database::open_with_read_pool(&path, 2).unwrap();
+        assert_eq!(db.read_pool_size(), 2);
+        assert_eq!(db.journal_mode().unwrap(), "wal");
+        db.insert_user(&UserRecord {
+            mayhem_id: Some("111".to_owned()),
+            user_id: Some(1001),
+            user_name: Some("Homer".to_owned()),
+            user_access_token: Some("token-a".to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+        // Čtení přes pool vidí zápis hlavního spojení (WAL).
+        for _ in 0..4 {
+            let user = db.user_by_access_token("token-a").unwrap().unwrap();
+            assert_eq!(user.user_name.as_deref(), Some("Homer"));
+        }
+        assert_eq!(db.user_count().unwrap(), 1);
+        assert!(db.accepted_friends_with_land("111").unwrap().is_empty());
+        // Zápis po čtení je přes pool hned vidět.
+        db.update_last_played("111", 12345).unwrap();
+        assert_eq!(
+            db.user_by_mayhem_id("111")
+                .unwrap()
+                .unwrap()
+                .last_played_time,
+            Some(12345)
+        );
+        // Reopen (obnova zálohy) znovu otevře i pool.
+        db.checkpoint().unwrap();
+        db.reopen().unwrap();
+        assert_eq!(db.read_pool_size(), 2);
+        assert_eq!(
+            db.user_by_access_token("token-a")
+                .unwrap()
+                .unwrap()
+                .mayhem_id
+                .as_deref(),
+            Some("111")
+        );
         drop(db);
         std::fs::remove_dir_all(dir).ok();
     }

@@ -13,7 +13,6 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use prost::Message;
 use serde_json::{Value, json};
 
 use super::common::{
@@ -132,22 +131,20 @@ fn friend_data_for(
     user_name: Option<&str>,
     last_played_time: Option<i64>,
 ) -> data::land_message::FriendData {
-    let land = land_save_path
+    // Dekódovaný souhrn z town cache (dávka 5): seznam
+    // přátel nedekóduje celá města při každém požadavku.
+    // Souhrn se invaliduje spolu s městem v cache.
+    let summary = land_save_path
         .filter(|path| !path.is_empty())
         .and_then(|path| {
             state
                 .town_cache
-                .read(mayhem_id, std::path::Path::new(path))
-                .ok()
-        })
-        .and_then(|bytes| data::LandMessage::decode(&bytes[..]).ok());
-    let land_level = land
-        .as_ref()
-        .and_then(|land| land.user_data.as_ref())
-        .and_then(|user_data| user_data.level)
-        .filter(|level| *level > 0)
-        .map(|level| level as i32);
-    let mut friend_data = land.and_then(|land| land.friend_data).unwrap_or_default();
+                .friend_summary(mayhem_id, std::path::Path::new(path))
+        });
+    let land_level = summary.as_ref().and_then(|summary| summary.land_level);
+    let mut friend_data = summary
+        .and_then(|summary| summary.friend_data.clone())
+        .unwrap_or_default();
     if friend_data
         .name
         .as_deref()

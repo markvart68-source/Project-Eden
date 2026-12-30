@@ -15,8 +15,8 @@ use prost::Message;
 
 use super::common::{
     LAND_UPDATE_RESPONSE, authenticate, bad_token, blocking, decode_request_body, internal_error,
-    missing_token, not_found_mayhem, now_ms, protobuf_response, request_token, xml_error,
-    xml_response,
+    missing_token, not_found_mayhem, now_ms, protobuf_bytes, protobuf_response, request_token,
+    xml_error, xml_response,
 };
 use super::event::clear_events_file;
 use crate::app::AppState;
@@ -230,6 +230,42 @@ async fn get_land(
             Ok(bytes) if !bytes.is_empty() => bytes,
             _ => return land_not_found(),
         };
+        // Souhrn akcí přátel z DB/.events (allFriendActionsCount)
+        // se plní i vlastníkovi při načtení vlastního města,
+        // ne jen návštěvě přítele.
+        let summary = crate::friend_visits::get_friend_actions_summary(
+            &state.db,
+            &state.config.data_directory,
+            &owner_mayhem_id,
+        );
+        let friend_actions = data::land_message::FriendActionCount {
+            time: Some(summary.last_action_time),
+            count: Some(summary.total_actions as i32),
+            ..Default::default()
+        };
+        // Dávka 5: vlastní město bez dekódování a re-enkódování
+        // (protoland_raw_enabled, výchozí vypnuté). Uložené
+        // bajty se pošlou jak jsou, jen se na úrovni drátů
+        // nahradí id a allFriendActionsCount; neznámá pole
+        // novějšího klienta se zachovají. Poškozený drátový
+        // formát spadne na dekódovací cestu níže, která ho
+        // odmítne jako dosud. Návštěva přítele raw cestu
+        // nepoužívá (doplňuje se seznam návštěvníků).
+        if is_own_land && state.config.protoland_raw_enabled {
+            match crate::land_wire::patch_own_land(&bytes, &land_id, &friend_actions) {
+                Some(patched) => {
+                    crate::metrics::record_protoland_raw("hit");
+                    return protobuf_bytes(patched);
+                }
+                None => {
+                    crate::metrics::record_protoland_raw("fallback");
+                    tracing::warn!(
+                        land_id,
+                        "raw protoland: drátový formát města není v pořádku, dekóduji jako dosud"
+                    );
+                }
+            }
+        }
         let mut land = match data::LandMessage::decode(&bytes[..]) {
             Ok(land) => land,
             Err(err) => {
@@ -254,19 +290,7 @@ async fn get_land(
             }
             land.friend_list_data = visitor_friend_list(&state, &owner_mayhem_id);
         }
-        // Souhrn akcí přátel z DB/.events (allFriendActionsCount)
-        // se plní i vlastníkovi při načtení vlastního města,
-        // ne jen návštěvě přítele.
-        let summary = crate::friend_visits::get_friend_actions_summary(
-            &state.db,
-            &state.config.data_directory,
-            &owner_mayhem_id,
-        );
-        land.all_friend_actions_count = Some(data::land_message::FriendActionCount {
-            time: Some(summary.last_action_time),
-            count: Some(summary.total_actions as i32),
-            ..Default::default()
-        });
+        land.all_friend_actions_count = Some(friend_actions);
         protobuf_response(&land)
     })
     .await

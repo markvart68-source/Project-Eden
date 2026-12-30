@@ -89,6 +89,40 @@ Technický přehled struktury serveru, modulů a provozních částí. Uživatel
   integrity čtou dál přímo z disku. Metriky
   `town_cache_hits_total`/`town_cache_misses_total`/
   `town_cache_entries`/`town_cache_bytes` v `/metrics`.
+  U každého cachovaného města se drží i dekódovaný
+  souhrn pro friendData (friendData + úroveň z userData),
+  takže seznam přátel nedekóduje celá města při každém
+  požadavku; souhrn se invaliduje spolu s položkou cache
+  (`friend_data_cache_hits_total`/`_misses_total`).
+- **Výkonové přepínače (dávka 5):** vše výchozí vypnuté
+  nebo konzervativní, zapíná se podle provozu a metrik.
+  Čtecí pool SQLite (`db_read_pool_size`, výchozí 0,
+  strop 16): čistě čtecí dotazy jdou přes dodatečná
+  read-only spojení nad WAL a nečekají na zámek hlavního
+  spojení během zápisu; zápisy, transakce a SQL konzole
+  zůstávají na hlavním spojení a disk je zdrojem pravdy
+  (pool nic necachuje). Podklad pro zapnutí je histogram
+  `db_lock_wait_ms` (label main/read_pool) a čítač
+  `db_read_queries_total` v `/metrics`. Raw protoland
+  (`protoland_raw_enabled`, výchozí vypnuté): GET
+  vlastního města pošle uložené bajty bez dekódování
+  a re-enkódování, jen na úrovni protobuf drátů nahradí
+  `id` a `allFriendActionsCount` – neznámá pole
+  novějšího klienta se zachovají, poškozený drát spadne
+  zpět na dekódovací cestu a návštěva přítele jde dál
+  přes dekódování (`protoland_raw_total` hit/fallback).
+  Šablona města nového hráče
+  (`new_player_town_template`): výchozí `minimal` je
+  vlastní minimální město serveru (úroveň 1) místo
+  kopie cizího města; `copy` vrací původní chování pro
+  vědomě připravené vzorové město, `empty` nechá město
+  vytvořit klient. Telemetrie se agreguje pro dashboard
+  jen jako souhrny: počty a velikosti těl podle endpointu
+  a hrubého typu (`telemetry_body_bytes`), názvy
+  událostí/metrik jen při zapnutém
+  `telemetry_event_names_enabled` (přísný vzor, strop
+  různých názvů, bez hodnot a ID). eaProxy, synergy ani
+  refresh-token toky se záměrně neportují od oka.
 - **Metriky (modul 27):** `GET /metrics` ve formátu
   Prometheus přes metrics + metrics-exporter-prometheus.
   Názvy a labely jako prom-client originálu:

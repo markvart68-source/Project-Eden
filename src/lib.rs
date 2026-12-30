@@ -52,6 +52,7 @@ pub mod game_data;
 pub mod game_names;
 pub mod importer;
 pub mod integrity;
+pub mod land_wire;
 pub mod logging;
 pub mod mayhem_id;
 pub mod metrics;

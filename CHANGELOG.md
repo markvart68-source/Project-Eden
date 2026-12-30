@@ -4,6 +4,41 @@
 
 ### Added
 
+- Client-analysis batch 5 (performance, only where
+  operation shows the need, behind switches; disk stays
+  the source of truth): optional SQLite read pool over
+  WAL (`db_read_pool_size`, default 0 = off, max 16;
+  pure reads use extra read-only connections, writes,
+  transactions and the SQL console stay on the main
+  connection; decide from the new `db_lock_wait_ms`
+  histogram and `db_read_queries_total` in `/metrics`).
+  Own-town GET protoland without decode/re-encode
+  (`protoland_raw_enabled`, default off): stored bytes
+  are sent as-is with only `id` and
+  `allFriendActionsCount` patched at the protobuf wire
+  level, preserving unknown newer-client fields;
+  malformed wire falls back to the decoding path and
+  friend visits still decode
+  (`protoland_raw_total` hit/fallback). Decoded
+  friendData is cached with the town cache entry
+  (invalidated together with the town), so the friend
+  list no longer decodes whole towns per request
+  (`friend_data_cache_hits_total`/`_misses_total`).
+  New players get the server's own minimal town
+  template (level 1) instead of a copy of someone
+  else's town (`new_player_town_template`: `minimal`
+  default, `copy` restores the original behaviour for
+  a deliberately prepared template town, `empty` lets
+  the client create the town; public registration
+  never copies). Telemetry aggregates for the
+  dashboard: counts plus total/max body sizes by
+  endpoint and coarse kind (`telemetry_body_bytes`),
+  and event/metric names only behind
+  `telemetry_event_names_enabled` (default off, strict
+  name pattern and a cap on distinct names, never
+  values or IDs). eaProxy, synergy and refresh-token
+  flows are deliberately not ported by guesswork.
+
 - Client-analysis batch 4 (registration, avatars and
   security behind switches; all defaults keep current
   behaviour): `GET /rest/agerequirements/ip` alias behind

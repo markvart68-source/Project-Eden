@@ -219,6 +219,7 @@ async fn general_statistics(State(state): State<AppState>, headers: HeaderMap) -
         "configWarnings": crate::diagnostics::config_warnings(&state.config),
         "unknownRoutes": state.diagnostics.unknown_snapshot(),
         "telemetry": state.diagnostics.telemetry_snapshot(),
+        "telemetryEvents": state.diagnostics.telemetry_events_snapshot(),
         "dlcDownloads": state.diagnostics.dlc_snapshot(),
     }))
     .into_response()
