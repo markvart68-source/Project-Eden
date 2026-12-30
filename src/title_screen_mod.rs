@@ -1,10 +1,10 @@
-//! Ukázkový mod title screenu Project Eden.
+//! Vestavěný mod title screenu Project Eden.
 //!
 //! Návrh (Simpsonovi a Eden, nápis PROJECT EDEN TSO
 //! SERVER) je v repozitáři jako base64 PNG v
 //! `examples/mods/project-eden-title-screen/source/` — celý
-//! návrh, pozadí bez UI prvků a samotné logo. Příkaz
-//! Stačí zapnout `mods_enabled`: server mod sám nainstaluje
+//! návrh, pozadí bez UI prvků a samotné logo. Stačí
+//! zapnout `mods_enabled`: server mod sám nainstaluje
 //! a zapne (viz [`crate::mods::ModsManager`]), ruční příkaz
 //! `mods install-title-screen` zůstává jako volitelná
 //! předinstalace. Generuje se manifest, `.rgb` grafika ve
