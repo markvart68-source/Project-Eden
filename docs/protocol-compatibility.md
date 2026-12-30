@@ -31,8 +31,13 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
   (`use_tsto_api`, reqwest, `POST https://tsto.app/api/auth/sendCode`
   dle dokumentace https://tsto.app/docs; z odpovědi se ukládá
   jen hash kódu s expirací a limitem pokusů) nebo SMTP
-  (`use_smtp`, lettre). Token progreg musí patřit účtu se
-  stejným e-mailem. Bez SMTP/TSTO, nebo při selhání odeslání,
+  (`use_smtp`, lettre). Token progreg smí být anonymní token zařízení
+  (klient 4.69.5 ho posílá při registraci, kód jde jen
+  vlastníkovi schránky) nebo token účtu se stejným
+  e-mailem; token jiného registrovaného účtu se odmítne.
+  Tělo může být gzip/deflate a token i v herních
+  hlavičkách; odmítnutí se loguje s redigovaným důvodem
+  bez hodnot tokenů, e-mailů a kódů. Bez SMTP/TSTO, nebo při selhání odeslání,
   se použije `verification_fallback_code` z konfigurace
   (výchozí prázdný/vypnutý, pro testování a výpadek služeb);
   bez něj explicitní žádost o kód vrací 503 místo prázdného

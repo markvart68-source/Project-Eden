@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Fixed
+
+- `progreg/code` no longer rejects the real client's
+  registration flow with 400: client 4.69.5 calls it with the
+  anonymous device token while the e-mail account was just
+  created/converted, so an anonymous token may now request a
+  code for a registered e-mail (the code only reaches the
+  mailbox owner and rate limits apply, as in the original,
+  which never checked token/e-mail match). A token belonging
+  to a different registered account is still rejected.
+  Gzip/deflate JSON bodies and game auth headers
+  (`nucleus_token` etc.) are accepted, `codeType` is
+  case-insensitive, and every rejection logs a redacted
+  reason (`missing_token`, `invalid_json`,
+  `invalid_code_type`, `missing_email`, `invalid_email`,
+  `invalid_token`, `unknown_email`, `token_email_mismatch`)
+  without token, e-mail or code values.
+
 ### Added
 
 - Built-in title screen mod: just enabling mods

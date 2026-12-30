@@ -792,7 +792,7 @@ async fn userdash_registration_and_login_code_flow() {
 }
 
 #[tokio::test]
-async fn progreg_code_requires_matching_token() {
+async fn progreg_code_token_rules_and_client_shape() {
     let (base_url, _requests) = tsto_mock(11223).await;
     let fx = tsto_fixture(base_url);
     seed_user(&fx, "111", 1001, "Homer", "token-a");
@@ -821,6 +821,86 @@ async fn progreg_code_requires_matching_token() {
     .await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
     assert!(body.is_empty());
+
+    // Reálný klient 4.69.5 volá progreg/code ještě s anonymním
+    // tokenem zařízení (živý log alpha.23: 400). Anonymní token
+    // smí požádat o kód pro registrovaný e-mail, kód jde jen
+    // vlastníkovi schránky.
+    fx.state
+        .db
+        .insert_user(&UserRecord {
+            mayhem_id: Some("333".to_owned()),
+            user_id: Some(1003),
+            user_access_token: Some("token-anon".to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+    let (status, body) = call(
+        &fx.app,
+        "POST",
+        "/proxy/identity/progreg/code",
+        &[("authorization", "Bearer token-anon")],
+        Body::from(r#"{"codeType":"EMAIL","email":"Homer@Example.cz"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+
+    // Gzipované JSON tělo a token v herní hlavičce projdou také.
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(
+        &mut encoder,
+        br#"{"codeType":"email","email":"homer@example.cz"}"#,
+    )
+    .unwrap();
+    let gzipped = encoder.finish().unwrap();
+    let (status, body) = call(
+        &fx.app,
+        "POST",
+        "/proxy/identity/progreg/code",
+        &[
+            ("nucleus_token", "token-anon"),
+            ("content-encoding", "gzip"),
+            ("content-type", "application/json"),
+        ],
+        Body::from(gzipped),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+
+    // Špatný token, neznámý e-mail a chybějící pole dál 400.
+    for (headers, payload, expected) in [
+        (
+            vec![("authorization", "Bearer token-x")],
+            r#"{"codeType":"EMAIL","email":"homer@example.cz"}"#,
+            "Invalid token",
+        ),
+        (
+            vec![("authorization", "Bearer token-anon")],
+            r#"{"codeType":"EMAIL","email":"nikdo@example.cz"}"#,
+            "Invalid email",
+        ),
+        (
+            vec![("authorization", "Bearer token-anon")],
+            r#"{"codeType":"EMAIL"}"#,
+            "Missing Field: email",
+        ),
+        (
+            vec![("authorization", "Bearer token-anon")],
+            r#"{"email":"homer@example.cz"}"#,
+            "Invalid codeType",
+        ),
+    ] {
+        let (status, body) = call(
+            &fx.app,
+            "POST",
+            "/proxy/identity/progreg/code",
+            &headers,
+            Body::from(payload),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
+        assert_eq!(json(&body)["message"], expected, "{payload}");
+    }
 }
 
 #[tokio::test]

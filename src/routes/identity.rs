@@ -17,7 +17,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use serde_json::{Value, json};
 
-use super::common::{blocking, internal_error, iso8601_utc, now_ms, now_secs};
+use super::common::{blocking, decode_request_body, internal_error, iso8601_utc, now_ms, now_secs};
 use crate::app::AppState;
 use crate::db::UserRecord;
 
@@ -272,20 +272,42 @@ async fn links(
     .await
 }
 
+/// Redigovaný důvod odmítnutí progreg/code: jen název důvodu,
+/// nikdy hodnoty tokenů, e-mailů ani kódů (živý log alpha.23
+/// ukázal 400 bez důvodu, takže nešlo poznat příčinu).
+fn progreg_reject(reason: &'static str, text: &str) -> Response {
+    tracing::warn!(reason, "progreg/code odmítnut");
+    message(StatusCode::BAD_REQUEST, text)
+}
+
 /// POST /progreg/code – ověřovací kód e-mailem (TSTO API / SMTP).
-/// Token musí patřit účtu se stejným e-mailem, nebo anonymnímu
-/// účtu, který se právě registroval; cizí e-mail se odmítne.
+/// Klient 4.69.5 volá endpoint ještě s anonymním tokenem
+/// zařízení (registrace právě vytvořila/převedla účet), takže
+/// anonymní token smí požádat o kód pro registrovaný e-mail –
+/// kód jde jen vlastníkovi schránky a platí rate limity, stejně
+/// jako v originálu, který shodu tokenu a e-mailu nekontroloval.
+/// Token jiného registrovaného účtu se odmítne. Tělo může být
+/// gzip/deflate (klient komprimuje i JSON), token přijímáme
+/// z Authorization i herních hlaviček (nucleus_token apod.).
 /// Bez nastavené služby jasná 503 místo prázdného 200.
 async fn progreg_code(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let Some(token) = bearer_token(&headers) else {
-        return message(StatusCode::BAD_REQUEST, "No Authorization Header");
+    let Some(token) = bearer_token(&headers).or_else(|| invitation_token(&headers)) else {
+        return progreg_reject("missing_token", "No Authorization Header");
     };
-    let parsed: Value = match serde_json::from_slice(body.trim_ascii()) {
+    let decoded = match decode_request_body(&headers, &body, 64 * 1024) {
+        Ok(decoded) => decoded,
+        Err(_) => return progreg_reject("invalid_body_encoding", "Invalid JSON"),
+    };
+    let parsed: Value = match serde_json::from_slice(decoded.trim_ascii()) {
         Ok(value) => value,
-        Err(_) => return message(StatusCode::BAD_REQUEST, "Invalid JSON"),
+        Err(_) => return progreg_reject("invalid_json", "Invalid JSON"),
     };
-    if parsed.get("codeType").and_then(Value::as_str) != Some("EMAIL") {
-        return message(StatusCode::BAD_REQUEST, "Invalid codeType");
+    let code_type_ok = parsed
+        .get("codeType")
+        .and_then(Value::as_str)
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("EMAIL"));
+    if !code_type_ok {
+        return progreg_reject("invalid_code_type", "Invalid codeType");
     }
     let Some(raw_email) = parsed
         .get("email")
@@ -293,11 +315,11 @@ async fn progreg_code(State(state): State<AppState>, headers: HeaderMap, body: B
         .filter(|v| !v.trim().is_empty())
         .map(str::to_owned)
     else {
-        return message(StatusCode::BAD_REQUEST, "Missing Field: email");
+        return progreg_reject("missing_email", "Missing Field: email");
     };
     let email = crate::verification::normalize_email(&raw_email);
     if !crate::verification::valid_email(&email) {
-        return message(StatusCode::BAD_REQUEST, "Invalid email");
+        return progreg_reject("invalid_email", "Invalid email");
     }
 
     let check_state = state.clone();
@@ -310,13 +332,17 @@ async fn progreg_code(State(state): State<AppState>, headers: HeaderMap, body: B
     .await
     .unwrap_or((None, None));
     let Some(token_user) = checked.0 else {
-        return message(StatusCode::BAD_REQUEST, "Invalid token");
+        return progreg_reject("invalid_token", "Invalid token");
     };
     let Some(email_user) = checked.1 else {
-        return message(StatusCode::BAD_REQUEST, "Invalid email");
+        return progreg_reject("unknown_email", "Invalid email");
     };
-    if token_user.mayhem_id != email_user.mayhem_id {
-        return message(StatusCode::BAD_REQUEST, "Invalid email");
+    let token_is_anonymous = token_user
+        .user_email
+        .as_deref()
+        .is_none_or(|v| v.trim().is_empty());
+    if token_user.mayhem_id != email_user.mayhem_id && !token_is_anonymous {
+        return progreg_reject("token_email_mismatch", "Invalid email");
     }
 
     if let Some(retry_after) = crate::rate_limit::check_code_email_limit(&state, &email) {
