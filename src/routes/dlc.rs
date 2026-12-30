@@ -618,8 +618,12 @@ async fn serve_dlc(
     // a manifest completeness check se na override nevztahuje
     // (mod může balíček záměrně nahradit jinou velikostí).
     // Range/ETag řeší stejné serve_local_file jako u DLC.
+    // Override z modu má no-cache: po zapnutí/vypnutí modu
+    // klient ani proxy nesmí držet starou verzi balíčku,
+    // revalidace přes ETag vrátí levné 304.
     if let Some(override_path) = state.mods.override_path(&relative)
-        && let Some(response) = serve_local_file(&override_path, &headers, cache_control).await
+        && let Some(response) =
+            serve_local_file(&override_path, &headers, INDEX_CACHE_CONTROL).await
     {
         metrics::counter!("dlc_requests_total", "result" => "mod_override").increment(1);
         return response;

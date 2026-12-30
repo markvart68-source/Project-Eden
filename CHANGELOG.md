@@ -4,18 +4,30 @@
 
 ### Added
 
-- Example title screen mod: `project-eden-server mods
-  install-title-screen` generates
-  `mods/project-eden-title-screen/` with the Project Eden
-  TSO Server title screen (own artwork, no DLC/EA assets):
-  background and logo as DLC `.rgb` (RGBA4444) in
+- Built-in title screen mod: just enabling mods
+  (`mods_enabled = true`) installs and enables the
+  Project Eden TSO Server title screen mod
+  (`mods/project-eden-title-screen/`, own artwork, no
+  DLC/EA assets) with no manual command or extra dashboard
+  toggle; turning mods off stops serving it. The dashboard
+  Mods section shows it as built-in and it can be disabled
+  separately, which is remembered (opt-out marker) so
+  re-enabling mods does not turn it back on. Background
+  and logo are DLC `.rgb` (RGBA4444) in
   `iphone`/`ipad`/`ipad3`/`retina` variants with `.txt`
-  dimensions, `titlescreen.mnt`/`.mns` layout (buttons,
-  player name, level and progress drawn dynamically by
-  the client, not baked into the background) and a
-  SystemMenus override package. The mod is disabled by
-  default and should be enabled only after verifying in
-  a real client. Source artwork lives as base64 PNG in
+  dimensions and a `titlescreen.mnt`/`.mns` layout
+  (buttons, player name, level and progress drawn
+  dynamically by the client, not baked into the
+  background). The SystemMenus override package is merged
+  with the original package from the DLC folder so login
+  and account-creation menus keep working (entry `0`
+  preserved; title-screen-only fallback with a warning
+  when the original is missing), DLC index overrides with
+  the new package size/CRC32 are generated so the client
+  accepts the override, and mod override responses carry
+  `Cache-Control: no-cache`. `mods install-title-screen`
+  remains as an optional pre-install. Source artwork
+  lives as base64 PNG in
   `examples/mods/project-eden-title-screen/source/`; see
   its README. The `.rgb` encoder (RGBA8888 and RGBA4444)
   round-trips through the existing decoder.

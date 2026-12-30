@@ -1,4 +1,4 @@
-# Project Eden title screen (ukázkový mod)
+# Project Eden title screen (vestavěný mod)
 
 Vlastní title screen s nápisem **PROJECT EDEN TSO SERVER**
 (Springfield propletený zahradou Edenu, donutový strom
@@ -8,17 +8,26 @@ neobsahuje žádná DLC data ani grafiku EA.
 
 ## Instalace
 
+Stačí zapnout mods: `mods_enabled = true` v `config.toml`
+(nebo v admin dashboardu v sekci **Mody**). Mod se sám
+nainstaluje do `mods/project-eden-title-screen/` a zapne;
+vypnutí `mods_enabled` ho zase vypne. Samostatně ho jde
+vypnout v dashboardu a volba se pamatuje (opt-out marker
+`.project-eden-title-screen-opt-out`), takže opětovné
+zapnutí mods ho znovu nezapne.
+
+Volitelná předinstalace příkazem:
+
 ```sh
 project-eden-server mods install-title-screen
 ```
 
-Příkaz vygeneruje mod do `mods/project-eden-title-screen/`
 (cestu jde změnit `--mods-dir <cesta>`, výchozí je
-`mods_directory` z konfigurace):
+`mods_directory` z konfigurace). Vygeneruje:
 
 ```text
 mods/project-eden-title-screen/
-  mod.toml                  # enabled = false
+  mod.toml                  # enabled = true
   dlc/
     title-screen/
       titlescreen.mnt       # layout (tlačítka/jméno/level/progress dynamicky)
@@ -42,29 +51,24 @@ pozadí bez UI a loga, `logo.png.b64` logo s nápisem),
 aby šel upravovat bez binárních souborů v repozitáři.
 Celý původní návrh se do repozitáře nebalí.
 
-## Zapnutí a omezení
+## Sloučení s DLC a omezení
 
-Mod se instaluje **vypnutý** a mody celkově jsou výchozí
-vypnuté (`mods_enabled = false`). Zapnutí:
+Override balíček SystemMenus se při instalaci/obnově
+sloučí s původním balíčkem z DLC složky: ostatní menu
+(login, vytvoření účtu) zůstanou, nahradí se jen title
+screen komponenty a položka `0` (BGrm index) se
+převezme. Když původní balíček v DLC chybí, použije se
+fallback jen s title screen komponentami a zaloguje se
+varování (login menu pak může chybět).
 
-1. `mods_enabled = true` v `config.toml` (nebo dashboard).
-2. V admin dashboardu v sekci **Mody** zapnout
-   „Project Eden title screen“ (platí hned, bez restartu).
+Zároveň se vygenerují override DLC indexů, které
+balíček uvádějí, s novou velikostí a CRC32, aby klient
+override přijal místo opakovaného stahování; hlavní
+MasterDLCIndex se nepřepisuje. Override odpovědi mají
+`Cache-Control: no-cache` (revalidace přes ETag).
 
-Omezení, kvůli kterým je mod výchozí vypnutý:
+Zbývající omezení k živému ověření v reálném klientovi:
 
-- Override balíček SystemMenus obsahuje jen title screen
-  komponenty (`titlescreen.mnt/.mns`, pozadí, logo), ne
-  ostatní menu z původního balíčku (login, vytvoření
-  účtu). Klient může chybějící menu postrádat.
-- Klient si balíčky ověřuje proti DLC indexu
-  (velikost/CRC); override s jinou velikostí může
-  odmítnout nebo stahovat dokola. Pak je potřeba přepsat
-  i odpovídající index, viz `docs/mods.md`.
-- Balíček má strukturu DLC balíčků (vnější zip, položka
-  `1` = vnořený zip komponent), ale bez položky `0`
-  (BGrm index). Jestli ji klient vyžaduje, ukáže až živý
-  test.
 - Layout v `titlescreen.mnt` je vlastní návrh podle
   formátu menu definic z gamescripts; přesné názvy
   komponent, které klient na title screenu hledá, nejsou
@@ -73,23 +77,22 @@ Omezení, kvůli kterým je mod výchozí vypnutý:
 - Splash screen před připojením se nemění, ten je v APK
   klienta a mění ho jen APK patcher.
 
-Před zapnutím na veřejném serveru ověř v reálném
-klientovi: stažení balíčku, zobrazení pozadí a loga,
-funkční login/anonymní hraní a tap to continue.
+Ověř v klientovi: stažení balíčku, zobrazení pozadí
+a loga, funkční login/anonymní hraní a tap to continue.
 
 ## English summary
 
-Example mod with the Project Eden TSO Server title screen
-(own artwork, no DLC/EA assets). Install with
-`project-eden-server mods install-title-screen`; it
-generates `mods/project-eden-title-screen/` with a
-manifest (disabled by default), `.rgb` background/logo in
-device variants with `.txt` dimensions, `titlescreen.mnt`
-/`.mns`, and a SystemMenus override package. Buttons,
-player name, level and progress are not baked into the
-background; the client draws them dynamically. Enable
-only after verifying in a real client: the override
-package contains only title screen components, the client
-verifies packages against the DLC index (size/CRC), the
-BGrm index entry is not generated, and the layout
-component names are not yet verified against the client.
+Built-in mod with the Project Eden TSO Server title
+screen (own artwork, no DLC/EA assets). Just enable mods
+(`mods_enabled = true`): the mod installs itself into
+`mods/project-eden-title-screen/` and turns on; turning
+mods off stops serving it, and disabling it separately
+in the dashboard is remembered (opt-out marker). The
+SystemMenus override package is merged with the original
+package from the DLC folder (login/account menus kept,
+entry `0` preserved; title-screen-only fallback with a
+warning when missing) and DLC index overrides with the
+new size/CRC32 are generated. Buttons, player name,
+level and progress are not baked into the background;
+the client draws them dynamically. Layout component
+names are not yet verified against a real client.

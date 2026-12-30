@@ -8,6 +8,13 @@
 //! (`mods_enabled = false`, výchozí) chování serveru nemění:
 //! index se sice načte pro dashboard, ale nic se z něj neservíruje.
 //!
+//! Vestavěný title screen mod Project Eden se při zapnutí
+//! `mods_enabled` sám nainstaluje a zapne (stačí zapnout
+//! mods); samostatné vypnutí v dashboardu se pamatuje
+//! opt-out markerem a opětovné zapnutí mods ho nepřepíše.
+//! Vypnutí `mods_enabled` přestane servírovat všechny mody
+//! včetně title screenu.
+//!
 //! Bezpečnost: povolené jsou jen bezpečné relativní cesty
 //! a přípony herních DLC komponent; config, data, databáze,
 //! města, tokeny ani spustitelné soubory přepsat nejdou.
@@ -31,7 +38,9 @@ Sem patří mody: každá podsložka je jeden mod s manifestem mod.toml
 které zrcadlí relativní cesty DLC a přepíšou je (menu/title screen
 balíčky, ikony, gamescripts). Původní DLC se nemění.
 Mody jsou výchozí vypnuté: zapni mods_enabled = true v config.toml
-(nebo v admin dashboardu v sekci Mody). Vyšší priority vyhrává,
+(nebo v admin dashboardu v sekci Mody). Vestavěný title screen
+mod Project Eden se pak sám nainstaluje a zapne; samostatně ho
+jde vypnout v dashboardu a volba se pamatuje. Vyšší priority vyhrává,
 při shodě rozhoduje abecední pořadí složky. Mod nesmí přepsat
 config, data, databázi, města, tokeny ani spustitelné soubory.
 Detail: docs/mods.md. Tento soubor můžeš smazat.
@@ -42,7 +51,10 @@ Mods go here: each subfolder is one mod with a mod.toml manifest
 that mirror DLC relative paths and override them (menu/title screen
 packages, icons, gamescripts). The original DLC is never changed.
 Mods are off by default: set mods_enabled = true in config.toml
-(or use the Mods section of the admin dashboard). Higher priority
+(or use the Mods section of the admin dashboard). The built-in
+Project Eden title screen mod then installs and enables itself;
+it can be disabled separately in the dashboard and that choice
+is remembered. Higher priority
 wins; ties are broken by folder name. A mod cannot override the
 config, data, database, towns, tokens or executable files.
 Details: docs/mods.md. You can delete this file.
@@ -159,6 +171,9 @@ pub struct ModInfo {
     pub active_overrides: Vec<String>,
     /// Ignorované soubory modu s důvodem (`cesta: důvod`).
     pub invalid_files: Vec<String>,
+    /// Vestavěný mod serveru (title screen): při zapnutých
+    /// mods se sám nainstaluje a zapne, dashboard to ukazuje.
+    pub builtin: bool,
 }
 
 /// Konflikt: víc zapnutých modů přepisuje stejnou DLC cestu.
@@ -206,13 +221,22 @@ struct ModsInner {
 /// obnovit bez restartu (včetně přepnutí modů i celku).
 pub struct ModsManager {
     directory: PathBuf,
+    /// DLC složka pro sloučení vestavěného title screen
+    /// modu s původním SystemMenus balíčkem a indexy.
+    dlc_directory: PathBuf,
     inner: Mutex<ModsInner>,
 }
 
 impl ModsManager {
     /// Načte index z adresáře (chybějící adresář = prázdný
-    /// index, vytvoří ho až start serveru v `main`).
-    pub fn new(enabled: bool, directory: PathBuf) -> Self {
+    /// index, vytvoří ho až start serveru v `main`). Při
+    /// zapnutých mods se vestavěný title screen mod sám
+    /// nainstaluje a zapne, pokud ho provozovatel dřív
+    /// samostatně nevypnul (opt-out marker).
+    pub fn new(enabled: bool, directory: PathBuf, dlc_directory: PathBuf) -> Self {
+        if enabled {
+            ensure_title_screen_mod(&directory, &dlc_directory);
+        }
         let index = scan_mods(&directory, enabled);
         if enabled {
             tracing::info!(
@@ -225,6 +249,7 @@ impl ModsManager {
         }
         Self {
             directory,
+            dlc_directory,
             inner: Mutex::new(ModsInner { enabled, index }),
         }
     }
@@ -239,7 +264,13 @@ impl ModsManager {
 
     /// Živě zapne/vypne mody jako celek a přepočítá index
     /// (perzistenci do configu řeší volající dashboard).
+    /// Zapnutí samo nainstaluje a zapne vestavěný title
+    /// screen mod (kromě pamatovaného opt-outu); vypnutí
+    /// přestane servírovat všechny mody včetně něj.
     pub fn set_enabled(&self, enabled: bool) {
+        if enabled {
+            ensure_title_screen_mod(&self.directory, &self.dlc_directory);
+        }
         let index = scan_mods(&self.directory, enabled);
         let mut inner = self.inner.lock().expect("mods mutex je otrávený");
         inner.enabled = enabled;
@@ -247,8 +278,13 @@ impl ModsManager {
     }
 
     /// Obnoví index z disku bez restartu; vrací nový stav.
+    /// Při zapnutých mods zároveň obnoví vestavěný title
+    /// screen mod (sloučení s aktuálním DLC/indexy).
     pub fn reload(&self) -> ModsSnapshot {
         let enabled = self.is_enabled();
+        if enabled {
+            ensure_title_screen_mod(&self.directory, &self.dlc_directory);
+        }
         let index = scan_mods(&self.directory, enabled);
         {
             let mut inner = self.inner.lock().expect("mods mutex je otrávený");
@@ -341,7 +377,51 @@ impl ModsManager {
                 std::fs::remove_file(&tmp_path).ok();
                 format!("mod.toml nelze uložit: {err}")
             })?;
+        // Vestavěný title screen: samostatné vypnutí se
+        // pamatuje opt-out markerem, aby ho zapnutí mods
+        // znovu nezapnulo; zapnutí marker smaže a mod
+        // obnoví sloučený s aktuálním DLC.
+        if folder == crate::title_screen_mod::MOD_FOLDER {
+            let marker = self.directory.join(crate::title_screen_mod::OPT_OUT_MARKER);
+            if enabled {
+                std::fs::remove_file(&marker).ok();
+                ensure_title_screen_mod(&self.directory, &self.dlc_directory);
+            } else if let Err(err) = std::fs::write(
+                &marker,
+                "Title screen mod byl samostatně vypnut v dashboardu.\n",
+            ) {
+                tracing::warn!(%err, "opt-out marker title screen modu nelze uložit");
+            }
+        }
         Ok(self.reload())
+    }
+}
+
+/// Nainstaluje/obnoví vestavěný title screen mod zapnutý,
+/// pokud ho provozovatel samostatně nevypnul (opt-out
+/// marker v kořeni mods složky). Chyba instalace se jen
+/// zaloguje: zapnutí mods kvůli ní nesmí spadnout.
+fn ensure_title_screen_mod(directory: &Path, dlc_directory: &Path) {
+    if directory
+        .join(crate::title_screen_mod::OPT_OUT_MARKER)
+        .exists()
+    {
+        return;
+    }
+    if let Err(err) = ensure_mods_directory(directory) {
+        tracing::warn!(%err, directory = %directory.display(), "mods složku nelze vytvořit, title screen mod se nenainstaluje");
+        return;
+    }
+    match crate::title_screen_mod::install_title_screen_mod_from_dlc(directory, Some(dlc_directory))
+    {
+        Ok((mod_dir, count)) => tracing::info!(
+            mod_dir = %mod_dir.display(),
+            files = count,
+            "vestavěný title screen mod nainstalován a zapnutý (stačí mods_enabled)"
+        ),
+        Err(err) => {
+            tracing::warn!(%err, "vestavěný title screen mod se nepodařilo nainstalovat")
+        }
     }
 }
 
@@ -608,6 +688,7 @@ fn scan_one_mod(canonical_root: &Path, folder: &str) -> ScannedMod {
         overrides: Vec::new(),
         active_overrides: Vec::new(),
         invalid_files: Vec::new(),
+        builtin: folder == crate::title_screen_mod::MOD_FOLDER,
     };
     let invalid = |info: ModInfo, error: String| {
         tracing::warn!(folder, %error, "neplatný mod se ignoruje");
@@ -860,7 +941,7 @@ mod tests {
             "name = \"C\"\npriority = 99\n",
             &[("Other-1.zip", &zip_bytes(&[("a.xml", b"c")]))],
         );
-        let manager = ModsManager::new(true, tmp.dir.clone());
+        let manager = ModsManager::new(true, tmp.dir.clone(), tmp.dir.join("dlc"));
         // Shodná priorita: abecedně dřívější složka vyhrává.
         let winner = manager
             .override_path(Path::new("Package-1.zip"))
@@ -891,7 +972,7 @@ mod tests {
     fn disabled_mods_and_disabled_mod_do_not_serve() {
         let tmp = temp_mods();
         write_mod(&tmp.dir, "mod", "name = \"M\"\n", &[("icon.png", b"png")]);
-        let manager = ModsManager::new(false, tmp.dir.clone());
+        let manager = ModsManager::new(false, tmp.dir.clone(), tmp.dir.join("dlc"));
         assert!(manager.override_path(Path::new("icon.png")).is_none());
         assert!(manager.snapshot().mods[0].active_overrides.is_empty());
         manager.set_enabled(true);
@@ -920,7 +1001,7 @@ mod tests {
         write_mod(&tmp.dir, "prekle", "name = \"X\"\npriorty = 5\n", &[]);
         // Platný minimální manifest: enabled/priority výchozí.
         write_mod(&tmp.dir, "ok", "name = \"OK\"\n", &[("a.txt", b"a")]);
-        let manager = ModsManager::new(true, tmp.dir.clone());
+        let manager = ModsManager::new(true, tmp.dir.clone(), tmp.dir.join("dlc"));
         let snapshot = manager.snapshot();
         let by_folder = |folder: &str| {
             snapshot
@@ -963,7 +1044,7 @@ mod tests {
                 ("noext", b"x"),
             ],
         );
-        let manager = ModsManager::new(true, tmp.dir.clone());
+        let manager = ModsManager::new(true, tmp.dir.clone(), tmp.dir.join("dlc"));
         let snapshot = manager.snapshot();
         let module = &snapshot.mods[0];
         assert_eq!(module.overrides, vec!["ok.zip"]);
@@ -991,7 +1072,7 @@ mod tests {
             tmp.dir.join("mod/dlc/alias.txt"),
         )
         .unwrap();
-        let manager = ModsManager::new(true, tmp.dir.clone());
+        let manager = ModsManager::new(true, tmp.dir.clone(), tmp.dir.join("dlc"));
         assert!(manager.override_path(Path::new("link.txt")).is_none());
         assert!(
             manager
@@ -1021,11 +1102,107 @@ mod tests {
                 ("Broken-1.zip", b"not a zip"),
             ],
         );
-        let manager = ModsManager::new(true, tmp.dir.clone());
+        let manager = ModsManager::new(true, tmp.dir.clone(), tmp.dir.join("dlc"));
         assert!(manager.override_path(Path::new("Bomb-1.zip")).is_none());
         assert!(manager.override_path(Path::new("Evil-1.zip")).is_none());
         assert!(manager.override_path(Path::new("Broken-1.zip")).is_none());
         assert!(manager.override_path(Path::new("Good-1.zip")).is_some());
         assert_eq!(manager.snapshot().mods[0].invalid_files.len(), 3);
+    }
+
+    #[test]
+    fn enabling_mods_installs_and_enables_title_screen() {
+        let tmp = temp_mods();
+        let mods_dir = tmp.dir.join("mods");
+        // Vypnuté mods: title screen se neinstaluje.
+        let manager = ModsManager::new(false, mods_dir.clone(), tmp.dir.join("dlc"));
+        assert!(manager.snapshot().mods.is_empty());
+        assert!(!mods_dir.join(crate::title_screen_mod::MOD_FOLDER).exists());
+        // Zapnutí mods stačí: mod se sám nainstaluje, zapne
+        // a servíruje override balíček.
+        manager.set_enabled(true);
+        let snapshot = manager.snapshot();
+        let info = snapshot
+            .mods
+            .iter()
+            .find(|m| m.folder == crate::title_screen_mod::MOD_FOLDER)
+            .expect("title screen mod po zapnutí mods");
+        assert!(info.valid, "error: {:?}", info.error);
+        assert!(info.enabled);
+        assert!(info.builtin);
+        assert!(
+            info.active_overrides
+                .iter()
+                .any(|path| path.ends_with("SystemMenus-r489034-ZQF3WHG4.zip")),
+            "{:?}",
+            info.active_overrides
+        );
+        assert!(
+            manager
+                .override_path(Path::new(crate::title_screen_mod::SYSTEM_MENUS_PACKAGE))
+                .is_some()
+        );
+        // Vypnutí mods_enabled mod zase vypne (neservíruje se).
+        manager.set_enabled(false);
+        assert!(
+            manager
+                .override_path(Path::new(crate::title_screen_mod::SYSTEM_MENUS_PACKAGE))
+                .is_none()
+        );
+        let snapshot = manager.snapshot();
+        let info = snapshot
+            .mods
+            .iter()
+            .find(|m| m.folder == crate::title_screen_mod::MOD_FOLDER)
+            .unwrap();
+        assert!(info.active_overrides.is_empty());
+    }
+
+    #[test]
+    fn separate_title_screen_disable_is_remembered() {
+        let tmp = temp_mods();
+        let mods_dir = tmp.dir.join("mods");
+        let manager = ModsManager::new(true, mods_dir.clone(), tmp.dir.join("dlc"));
+        // Samostatné vypnutí v dashboardu.
+        let snapshot = manager
+            .set_mod_enabled(crate::title_screen_mod::MOD_FOLDER, false)
+            .unwrap();
+        let info = snapshot
+            .mods
+            .iter()
+            .find(|m| m.folder == crate::title_screen_mod::MOD_FOLDER)
+            .unwrap();
+        assert!(!info.enabled);
+        assert!(info.active_overrides.is_empty());
+        // Vypnutí a opětovné zapnutí mods ho znovu nezapne.
+        manager.set_enabled(false);
+        manager.set_enabled(true);
+        let snapshot = manager.snapshot();
+        let info = snapshot
+            .mods
+            .iter()
+            .find(|m| m.folder == crate::title_screen_mod::MOD_FOLDER)
+            .unwrap();
+        assert!(!info.enabled, "opt-out se musí pamatovat");
+        assert!(
+            manager
+                .override_path(Path::new(crate::title_screen_mod::SYSTEM_MENUS_PACKAGE))
+                .is_none()
+        );
+        // Ruční zapnutí opt-out smaže a mod zase servíruje.
+        let snapshot = manager
+            .set_mod_enabled(crate::title_screen_mod::MOD_FOLDER, true)
+            .unwrap();
+        let info = snapshot
+            .mods
+            .iter()
+            .find(|m| m.folder == crate::title_screen_mod::MOD_FOLDER)
+            .unwrap();
+        assert!(info.enabled);
+        assert!(
+            manager
+                .override_path(Path::new(crate::title_screen_mod::SYSTEM_MENUS_PACKAGE))
+                .is_some()
+        );
     }
 }

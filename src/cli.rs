@@ -556,11 +556,14 @@ fn run_command(parsed: &Parsed, out: &mut dyn Write, err: &mut dyn Write) -> i32
             let mods_dir = option(rest, "--mods-dir")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| config.mods_directory.clone());
-            match crate::title_screen_mod::install_title_screen_mod(&mods_dir) {
+            match crate::title_screen_mod::install_title_screen_mod_from_dlc(
+                &mods_dir,
+                Some(&config.dlc_directory),
+            ) {
                 Ok((mod_dir, count)) => {
                     let _ = writeln!(
                         out,
-                        "Title screen mod nainstalován do {} ({count} souborů). Je vypnutý (enabled = false); zapni ho v dashboardu v sekci Mody až po ověření v klientovi a nezapomeň mods_enabled = true.",
+                        "Title screen mod nainstalován do {} ({count} souborů) a je zapnutý. Stačí mods_enabled = true (při zapnutí mods se nainstaluje i sám); samostatně ho jde vypnout v dashboardu v sekci Mody.",
                         mod_dir.display()
                     );
                     0

@@ -4,20 +4,28 @@
 //! SERVER) je v repozitáři jako base64 PNG v
 //! `examples/mods/project-eden-title-screen/source/` — celý
 //! návrh, pozadí bez UI prvků a samotné logo. Příkaz
-//! `mods install-title-screen` z něj vygeneruje hotový mod
-//! do mods složky: manifest, `.rgb` grafiku ve variantách
-//! pro zařízení, `titlescreen.mnt`/`.mns` a override balíček
-//! SystemMenus. Tlačítka, jméno, level a progress v návrhu
-//! nejsou zapečené do pozadí, vykresluje je klient dynamicky
-//! podle layoutu v `.mnt`.
+//! Stačí zapnout `mods_enabled`: server mod sám nainstaluje
+//! a zapne (viz [`crate::mods::ModsManager`]), ruční příkaz
+//! `mods install-title-screen` zůstává jako volitelná
+//! předinstalace. Generuje se manifest, `.rgb` grafika ve
+//! variantách pro zařízení, `titlescreen.mnt`/`.mns`
+//! a override balíček SystemMenus. Tlačítka, jméno, level
+//! a progress v návrhu nejsou zapečené do pozadí, vykresluje
+//! je klient dynamicky podle layoutu v `.mnt`.
 //!
-//! Mod se instaluje **vypnutý** (`enabled = false`):
-//! override balíček SystemMenus obsahuje jen title screen
-//! komponenty, ne ostatní menu z původního balíčku
-//! (login/vytvoření účtu), a klient si balíčky ověřuje proti
-//! DLC indexu (velikost/CRC). Zapnutí proto patří až po
-//! živém ověření v reálném klientovi; viz
-//! `examples/mods/project-eden-title-screen/README.md`.
+//! Override balíček se **sloučí s původním balíčkem**
+//! SystemMenus z DLC složky: ostatní menu (login, vytvoření
+//! účtu…) zůstanou, nahradí se jen title screen komponenty
+//! a položka `0` (BGrm index) se převezme. Když původní
+//! balíček v DLC chybí, použije se bezpečný fallback jen
+//! s title screen komponentami a zaloguje se varování.
+//! Zároveň se vygenerují override DLC indexů, které balíček
+//! uvádějí, s novou velikostí a CRC32, aby klient override
+//! přijal místo opakovaného stahování; hlavní MasterDLCIndex
+//! se nikdy nepřepisuje pod cizím názvem (viz alpha.21).
+//! Samostatné vypnutí modu v dashboardu se pamatuje
+//! (opt-out marker), takže opětovné zapnutí mods ho
+//! znovu nezapne proti vůli provozovatele.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -38,15 +46,22 @@ const BACKGROUND_PNG_B64: &str =
 const LOGO_PNG_B64: &str =
     include_str!("../examples/mods/project-eden-title-screen/source/logo.png.b64");
 
-/// Manifest generovaného modu (vypnutý, dokud ho provozovatel
-/// po živém ověření nezapne v dashboardu nebo ručně).
+/// Manifest generovaného modu. Mod je zapnutý: stačí
+/// zapnout `mods_enabled` a title screen se použije.
+/// Samostatně ho jde vypnout v dashboardu (opt-out se
+/// pamatuje, viz [`crate::mods`]).
 pub const MANIFEST_TOML: &str = "\
 name = \"Project Eden title screen\"
 version = \"1.0\"
-description = \"Vlastní title screen Project Eden TSO Server (pozadí a logo jako .rgb, layout titlescreen.mnt). Experimentální: zapnout až po ověření v klientovi.\"
+description = \"Vlastní title screen Project Eden TSO Server (pozadí a logo jako .rgb, layout titlescreen.mnt). Součást zapnutých mods: nainstaluje a zapne se sám při mods_enabled = true, samostatně jde vypnout v dashboardu.\"
 priority = 10
-enabled = false
+enabled = true
 ";
+
+/// Marker samostatného vypnutí title screen modu
+/// v kořeni mods složky. Když existuje, zapnutí
+/// `mods_enabled` mod znovu nezapne.
+pub const OPT_OUT_MARKER: &str = ".project-eden-title-screen-opt-out";
 
 /// Layout title screenu pro klienta (`.mnt`): pozadí a logo
 /// z modu, tlačítka/jméno/level/progress vykresluje klient
@@ -230,25 +245,18 @@ fn resize(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
 
 /// Jeden soubor generovaného modu (relativní cesta v modu,
 /// obsah).
+#[derive(Clone)]
 pub struct ModFile {
     pub path: PathBuf,
     pub bytes: Vec<u8>,
 }
 
-/// Sestaví všechny soubory title screen modu v paměti:
-/// manifest, `.rgb` pozadí a logo ve variantách pro
-/// zařízení (každé s `.txt` rozměry), `titlescreen.mnt/.mns`
-/// a override balíček SystemMenus (vnější zip s položkami
-/// `0` a `1` jako DLC balíčky; `1` je vnořený zip
-/// s komponentami v kořenu).
-pub fn build_title_screen_mod() -> Result<Vec<ModFile>, String> {
+/// Komponenty title screenu do override balíčku
+/// (layout, styly, retina pozadí a logo s rozměry).
+fn title_package_entries() -> Result<Vec<(String, Vec<u8>)>, String> {
     let background = decode_b64_png(BACKGROUND_PNG_B64)?;
     let logo = decode_b64_png(LOGO_PNG_B64)?;
-    let mut files = vec![ModFile {
-        path: PathBuf::from("mod.toml"),
-        bytes: MANIFEST_TOML.as_bytes().to_vec(),
-    }];
-    let mut package_entries: Vec<(String, Vec<u8>)> = vec![
+    let mut entries = vec![
         (
             "titlescreen.mnt".to_owned(),
             TITLESCREEN_MNT.as_bytes().to_vec(),
@@ -258,99 +266,419 @@ pub fn build_title_screen_mod() -> Result<Vec<ModFile>, String> {
             TITLESCREEN_MNS.as_bytes().to_vec(),
         ),
     ];
-    for (variant, width, height) in VARIANTS {
-        let bg = resize(&background, width, height);
-        let logo_width = (logo.width * width / background.width).max(1);
-        let logo_height = (logo.height * height / background.height).max(1);
-        let logo_variant = resize(&logo, logo_width, logo_height);
-        for (name, image) in [
-            ("BSE_EDEN_TitleBackground", &bg),
-            ("BSE_EDEN_TitleLogo", &logo_variant),
-        ] {
-            let rgb = encode_rgb4444(image)?;
-            // Round-trip kontrola vlastním dekodérem.
-            let decoded = decode_rgb(&rgb)?;
-            if decoded.width != image.width || decoded.height != image.height {
-                return Err(format!("rgb round-trip failed for {name}-{variant}"));
-            }
-            let dimensions = format!("{},{}", image.width, image.height);
-            files.push(ModFile {
-                path: PathBuf::from(format!("dlc/title-screen/{variant}/{name}.rgb")),
-                bytes: rgb.clone(),
-            });
-            files.push(ModFile {
-                path: PathBuf::from(format!("dlc/title-screen/{variant}/{name}.txt")),
-                bytes: dimensions.clone().into_bytes(),
-            });
-            if variant == "retina" {
-                package_entries.push((format!("{name}.rgb"), rgb));
-                package_entries.push((format!("{name}.txt"), dimensions.into_bytes()));
-            }
+    for (name, image) in [
+        ("BSE_EDEN_TitleBackground", &background),
+        ("BSE_EDEN_TitleLogo", &logo),
+    ] {
+        let rgb = encode_rgb4444(image)?;
+        let decoded = decode_rgb(&rgb)?;
+        if decoded.width != image.width || decoded.height != image.height {
+            return Err(format!("rgb round-trip failed for {name}"));
         }
+        entries.push((format!("{name}.rgb"), rgb));
+        entries.push((
+            format!("{name}.txt"),
+            format!("{},{}", image.width, image.height).into_bytes(),
+        ));
     }
-    files.push(ModFile {
-        path: PathBuf::from("dlc/title-screen/titlescreen.mnt"),
-        bytes: TITLESCREEN_MNT.as_bytes().to_vec(),
-    });
-    files.push(ModFile {
-        path: PathBuf::from("dlc/title-screen/titlescreen.mns"),
-        bytes: TITLESCREEN_MNS.as_bytes().to_vec(),
-    });
-    // Override balíček SystemMenus ve struktuře DLC balíčků:
-    // vnější zip s položkou 1 (vnořený zip komponent).
-    // Položka 0 (BGrm index) se negeneruje; klient ji podle
-    // dosavadních vzorků používá jako index položek a její
-    // absence patří k věcem k živému ověření.
-    let mut inner = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    Ok(entries)
+}
+
+/// Základní soubory modu bez override balíčku a indexů:
+/// manifest, `.rgb` varianty pro zařízení, layout.
+/// Sestavení (resize + encode) se cachuje, protože se mod
+/// generuje při každém zapnutí mods.
+fn base_mod_files() -> Result<Vec<ModFile>, String> {
+    static CACHE: std::sync::OnceLock<Result<Vec<ModFile>, String>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let background = decode_b64_png(BACKGROUND_PNG_B64)?;
+            let logo = decode_b64_png(LOGO_PNG_B64)?;
+            let mut files = vec![ModFile {
+                path: PathBuf::from("mod.toml"),
+                bytes: MANIFEST_TOML.as_bytes().to_vec(),
+            }];
+            for (variant, width, height) in VARIANTS {
+                let bg = resize(&background, width, height);
+                let logo_width = (logo.width * width / background.width).max(1);
+                let logo_height = (logo.height * height / background.height).max(1);
+                let logo_variant = resize(&logo, logo_width, logo_height);
+                for (name, image) in [
+                    ("BSE_EDEN_TitleBackground", &bg),
+                    ("BSE_EDEN_TitleLogo", &logo_variant),
+                ] {
+                    let rgb = encode_rgb4444(image)?;
+                    let decoded = decode_rgb(&rgb)?;
+                    if decoded.width != image.width || decoded.height != image.height {
+                        return Err(format!("rgb round-trip failed for {name}-{variant}"));
+                    }
+                    files.push(ModFile {
+                        path: PathBuf::from(format!("dlc/title-screen/{variant}/{name}.rgb")),
+                        bytes: rgb,
+                    });
+                    files.push(ModFile {
+                        path: PathBuf::from(format!("dlc/title-screen/{variant}/{name}.txt")),
+                        bytes: format!("{},{}", image.width, image.height).into_bytes(),
+                    });
+                }
+            }
+            files.push(ModFile {
+                path: PathBuf::from("dlc/title-screen/titlescreen.mnt"),
+                bytes: TITLESCREEN_MNT.as_bytes().to_vec(),
+            });
+            files.push(ModFile {
+                path: PathBuf::from("dlc/title-screen/titlescreen.mns"),
+                bytes: TITLESCREEN_MNS.as_bytes().to_vec(),
+            });
+            Ok(files)
+        })
+        .clone()
+}
+
+fn zip_bytes(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
-    for (name, bytes) in &package_entries {
-        inner
+    for (name, bytes) in entries {
+        writer
             .start_file(name, options)
             .map_err(|err| format!("zip: {err}"))?;
-        inner
+        writer
             .write_all(bytes)
             .map_err(|err| format!("zip: {err}"))?;
     }
-    let inner = inner
+    Ok(writer
         .finish()
         .map_err(|err| format!("zip: {err}"))?
-        .into_inner();
-    let mut outer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    outer
-        .start_file("1", options)
+        .into_inner())
+}
+
+/// Přečte položky zipu (název, obsah) s limity proti
+/// zip bombě; adresáře přeskočí.
+fn read_zip_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec()))
         .map_err(|err| format!("zip: {err}"))?;
-    outer
-        .write_all(&inner)
-        .map_err(|err| format!("zip: {err}"))?;
-    let outer = outer
-        .finish()
-        .map_err(|err| format!("zip: {err}"))?
-        .into_inner();
+    if archive.len() > 10_000 {
+        return Err("zip má příliš mnoho položek".to_owned());
+    }
+    let mut entries = Vec::new();
+    let mut total: u64 = 0;
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|err| format!("zip: {err}"))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let name = entry
+            .name()
+            .map(|name| name.into_owned())
+            .map_err(|err| format!("zip: neplatný název položky: {err}"))?;
+        total = total.saturating_add(entry.size());
+        if total > 2 * 1024 * 1024 * 1024 {
+            return Err("zip je rozbaleně příliš velký".to_owned());
+        }
+        let mut content = Vec::new();
+        entry
+            .by_ref()
+            .take(512 * 1024 * 1024)
+            .read_to_end(&mut content)
+            .map_err(|err| format!("zip: {err}"))?;
+        entries.push((name, content));
+    }
+    Ok(entries)
+}
+
+/// Je položka původního balíčku title screen komponenta,
+/// kterou mod nahrazuje?
+fn is_replaced_component(name: &str) -> bool {
+    let base = name.rsplit('/').next().unwrap_or(name);
+    base.eq_ignore_ascii_case("titlescreen.mnt")
+        || base.eq_ignore_ascii_case("titlescreen.mns")
+        || base.starts_with("BSE_EDEN_Title")
+}
+
+/// Sestaví override balíček SystemMenus: sloučí původní
+/// balíček z DLC (ostatní menu, položka `0`) s title
+/// screen komponentami modu. Bez původního balíčku
+/// (nebo při jeho nečitelnosti) vrátí fallback jen
+/// s komponentami modu a `merged = false`.
+/// Vrací (balíček, délka vnořeného zipu, sloučeno).
+pub fn build_override_package(original: Option<&[u8]>) -> Result<(Vec<u8>, u64, bool), String> {
+    let title_entries = title_package_entries()?;
+    let mut outer_extra: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut inner_entries: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut merged = false;
+    if let Some(original) = original {
+        match read_zip_entries(original) {
+            Ok(outer) => {
+                let inner_bytes = outer
+                    .iter()
+                    .find(|(name, _)| name == "1")
+                    .map(|(_, bytes)| bytes.clone());
+                match inner_bytes {
+                    Some(inner_bytes) => match read_zip_entries(&inner_bytes) {
+                        Ok(entries) => {
+                            // Položka 0 (BGrm index) a případné
+                            // další vnější položky se převezmou.
+                            outer_extra =
+                                outer.into_iter().filter(|(name, _)| name != "1").collect();
+                            inner_entries = entries
+                                .into_iter()
+                                .filter(|(name, _)| !is_replaced_component(name))
+                                .collect();
+                            merged = true;
+                        }
+                        Err(err) => {
+                            tracing::warn!(%err, "vnořený zip původního SystemMenus nelze přečíst, title screen mod použije fallback bez ostatních menu");
+                        }
+                    },
+                    None => {
+                        // Prostý zip bez struktury 0/1: položky
+                        // jsou přímo komponenty.
+                        inner_entries = outer
+                            .into_iter()
+                            .filter(|(name, _)| !is_replaced_component(name))
+                            .collect();
+                        merged = true;
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(%err, "původní SystemMenus balíček nelze přečíst, title screen mod použije fallback bez ostatních menu");
+            }
+        }
+    }
+    inner_entries.extend(title_entries);
+    let inner = zip_bytes(&inner_entries)?;
+    let inner_len = inner.len() as u64;
+    let mut outer_entries = outer_extra;
+    outer_entries.push(("1".to_owned(), inner));
+    Ok((zip_bytes(&outer_entries)?, inner_len, merged))
+}
+
+/// Přepíše v bloku `<Package>…</Package>`, který uvádí
+/// daný balíček, velikost a CRC na hodnoty override
+/// balíčku. `None`, když index balíček neuvádí.
+fn patch_index_xml(
+    xml: &str,
+    package_name: &str,
+    size: u64,
+    uncompressed: u64,
+    crc32: u32,
+) -> Option<String> {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    let mut patched = false;
+    while let Some(start) = rest.find("<Package") {
+        let Some(end_rel) = rest[start..].find("</Package>") else {
+            break;
+        };
+        let end = start + end_rel + "</Package>".len();
+        out.push_str(&rest[..start]);
+        let block = &rest[start..end];
+        if block.contains(package_name) {
+            let mut block = block.to_owned();
+            for (tag, value) in [
+                ("FileSize", size),
+                ("UncompressedFileSize", uncompressed),
+                ("IndexFileCRC", u64::from(crc32)),
+            ] {
+                if let Some(tag_start) = block.find(&format!("<{tag} "))
+                    && let Some(val_rel) = block[tag_start..].find("val=\"")
+                {
+                    let val_start = tag_start + val_rel + "val=\"".len();
+                    if let Some(val_end_rel) = block[val_start..].find('"') {
+                        block.replace_range(val_start..val_start + val_end_rel, &value.to_string());
+                    }
+                }
+            }
+            out.push_str(&block);
+            patched = true;
+        } else {
+            out.push_str(block);
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    patched.then_some(out)
+}
+
+/// Vygeneruje override DLC indexů z DLC složky, které
+/// uvádějí SystemMenus balíček, s novou velikostí/CRC
+/// override balíčku (cache-busting: klient pak override
+/// přijme místo opakovaného stahování původního).
+/// Prohledá kořen DLC a podsložku `dlc/` (verzované
+/// indexy). Index, který balíček neuvádí (např. hlavní
+/// MasterDLCIndex), se nepřepisuje.
+pub fn build_index_overrides(dlc_dir: &Path, package: &[u8], inner_len: u64) -> Vec<ModFile> {
+    let package_name = SYSTEM_MENUS_PACKAGE
+        .rsplit('/')
+        .next()
+        .unwrap_or(SYSTEM_MENUS_PACKAGE);
+    let size = package.len() as u64;
+    let crc32 = crate::dlc_check::crc32_bytes(package);
+    let mut files = Vec::new();
+    for sub in ["", "dlc"] {
+        let dir = if sub.is_empty() {
+            dlc_dir.to_path_buf()
+        } else {
+            dlc_dir.join(sub)
+        };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        paths.sort();
+        for path in paths {
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let lower = name.to_ascii_lowercase();
+            if !lower.starts_with("dlcindex")
+                || !(lower.ends_with(".zip") || lower.ends_with(".xml"))
+                || !path.is_file()
+            {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            if bytes.len() > 64 * 1024 * 1024 {
+                continue;
+            }
+            let patched: Option<Vec<u8>> = if lower.ends_with(".xml") {
+                String::from_utf8(bytes).ok().and_then(|xml| {
+                    patch_index_xml(&xml, package_name, size, inner_len, crc32)
+                        .map(String::into_bytes)
+                })
+            } else {
+                read_zip_entries(&bytes).ok().and_then(|entries| {
+                    let mut changed = false;
+                    let mut out_entries = Vec::new();
+                    for (entry_name, content) in entries {
+                        let patched_entry =
+                            String::from_utf8(content.clone()).ok().and_then(|xml| {
+                                patch_index_xml(&xml, package_name, size, inner_len, crc32)
+                            });
+                        match patched_entry {
+                            Some(xml) => {
+                                changed = true;
+                                out_entries.push((entry_name, xml.into_bytes()));
+                            }
+                            None => out_entries.push((entry_name, content)),
+                        }
+                    }
+                    if changed {
+                        zip_bytes(&out_entries).ok()
+                    } else {
+                        None
+                    }
+                })
+            };
+            if let Some(bytes) = patched {
+                let relative = if sub.is_empty() {
+                    PathBuf::from(name)
+                } else {
+                    PathBuf::from(sub).join(name)
+                };
+                tracing::info!(
+                    index = %relative.display(),
+                    "title screen mod přepisuje DLC index (nová velikost/CRC SystemMenus)"
+                );
+                files.push(ModFile {
+                    path: PathBuf::from("dlc").join(relative),
+                    bytes,
+                });
+            }
+        }
+    }
+    files
+}
+
+/// Sestaví všechny soubory title screen modu v paměti:
+/// manifest (zapnutý), `.rgb` varianty, layout, override
+/// balíček SystemMenus sloučený s původním balíčkem
+/// z DLC složky (je-li `dlc_dir` dané a balíček existuje)
+/// a override DLC indexů s novou velikostí/CRC.
+pub fn build_title_screen_mod_from_dlc(dlc_dir: Option<&Path>) -> Result<Vec<ModFile>, String> {
+    let mut files = base_mod_files()?;
+    let original = dlc_dir.and_then(|dir| {
+        let path = dir.join(SYSTEM_MENUS_PACKAGE);
+        match std::fs::read(&path) {
+            Ok(bytes) if bytes.len() <= 512 * 1024 * 1024 => Some(bytes),
+            Ok(_) => {
+                tracing::warn!(path = %path.display(), "původní SystemMenus balíček je příliš velký, title screen mod použije fallback");
+                None
+            }
+            Err(_) => None,
+        }
+    });
+    if dlc_dir.is_some() && original.is_none() {
+        tracing::warn!(
+            package = SYSTEM_MENUS_PACKAGE,
+            "původní SystemMenus balíček v DLC chybí, title screen mod použije fallback jen s title screen komponentami (login menu může chybět)"
+        );
+    }
+    let (package, inner_len, merged) = build_override_package(original.as_deref())?;
+    if merged {
+        tracing::info!(
+            "title screen mod sloučen s původním SystemMenus balíčkem (ostatní menu zachována)"
+        );
+    }
     files.push(ModFile {
         path: PathBuf::from("dlc").join(SYSTEM_MENUS_PACKAGE),
-        bytes: outer,
+        bytes: package.clone(),
     });
+    if let Some(dlc_dir) = dlc_dir {
+        files.extend(build_index_overrides(dlc_dir, &package, inner_len));
+    }
     Ok(files)
 }
 
-/// Nainstaluje title screen mod do mods složky
-/// (`<mods_dir>/project-eden-title-screen/`). Existující
-/// soubory modu přepíše, cizí soubory nechá být. Vrací
-/// cestu modu a počet zapsaných souborů.
-pub fn install_title_screen_mod(mods_dir: &Path) -> Result<(PathBuf, usize), String> {
-    let files = build_title_screen_mod()?;
+/// Sestaví mod bez DLC složky (fallback balíček jen
+/// s title screen komponentami, bez override indexů).
+pub fn build_title_screen_mod() -> Result<Vec<ModFile>, String> {
+    build_title_screen_mod_from_dlc(None)
+}
+
+fn write_mod_files(mods_dir: &Path, files: &[ModFile]) -> Result<PathBuf, String> {
     let mod_dir = mods_dir.join(MOD_FOLDER);
-    for file in &files {
+    for file in files {
         let target = mod_dir.join(&file.path);
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|err| format!("{}: {err}", parent.display()))?;
         }
-        std::fs::write(&target, &file.bytes)
-            .map_err(|err| format!("{}: {err}", target.display()))?;
+        // Atomický zápis: klient ani indexace nikdy neuvidí
+        // rozepsaný balíček.
+        let tmp = target.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&tmp, &file.bytes)
+            .and_then(|()| std::fs::rename(&tmp, &target))
+            .map_err(|err| {
+                std::fs::remove_file(&tmp).ok();
+                format!("{}: {err}", target.display())
+            })?;
     }
-    Ok((mod_dir, files.len()))
+    Ok(mod_dir)
+}
+
+/// Nainstaluje (nebo obnoví) title screen mod do mods
+/// složky sloučený s DLC z `dlc_dir`, zapnutý. Existující
+/// soubory modu přepíše, cizí soubory nechá být. Vrací
+/// cestu modu a počet zapsaných souborů.
+pub fn install_title_screen_mod_from_dlc(
+    mods_dir: &Path,
+    dlc_dir: Option<&Path>,
+) -> Result<(PathBuf, usize), String> {
+    let files = build_title_screen_mod_from_dlc(dlc_dir)?;
+    let count = files.len();
+    Ok((write_mod_files(mods_dir, &files)?, count))
+}
+
+/// Nainstaluje title screen mod bez DLC složky (fallback).
+pub fn install_title_screen_mod(mods_dir: &Path) -> Result<(PathBuf, usize), String> {
+    install_title_screen_mod_from_dlc(mods_dir, None)
 }
 
 #[cfg(test)]
@@ -397,10 +725,11 @@ mod tests {
         }
         assert!(paths.contains(&"dlc/title-screen/titlescreen.mnt".to_owned()));
         assert!(paths.contains(&format!("dlc/{SYSTEM_MENUS_PACKAGE}")));
-        // Manifest je platný a mod je výchozí vypnutý.
+        // Manifest je platný a mod je zapnutý: stačí
+        // zapnout mods_enabled.
         let manifest = files.iter().find(|f| f.path.ends_with("mod.toml")).unwrap();
         let text = String::from_utf8(manifest.bytes.clone()).unwrap();
-        assert!(text.contains("enabled = false"));
+        assert!(text.contains("enabled = true"));
         // .rgb varianty jdou dekódovat vlastním dekodérem
         // a .txt rozměry sedí.
         let rgb = files
@@ -439,28 +768,151 @@ mod tests {
         );
     }
 
+    fn fake_original_package() -> Vec<u8> {
+        let inner = zip_bytes(&[
+            ("titlescreen.mnt".to_owned(), b"old-layout".to_vec()),
+            ("welcometoorigin.mnt".to_owned(), b"login".to_vec()),
+            ("tntcreateaccount.mnt".to_owned(), b"create".to_vec()),
+            ("BSE_TITL_Old.rgb".to_owned(), b"old-rgb".to_vec()),
+        ])
+        .unwrap();
+        zip_bytes(&[
+            ("0".to_owned(), b"bgrm-index".to_vec()),
+            ("1".to_owned(), inner),
+        ])
+        .unwrap()
+    }
+
     #[test]
-    fn install_writes_mod_and_index_sees_it_disabled() {
-        let dir =
-            std::env::temp_dir().join(format!("eden-title-screen-mod-{}", std::process::id()));
+    fn override_package_merges_original_menus() {
+        let original = fake_original_package();
+        let (package, _inner_len, merged) = build_override_package(Some(&original)).unwrap();
+        assert!(merged);
+        let outer = read_zip_entries(&package).unwrap();
+        // Položka 0 (BGrm index) se převzala.
+        assert!(
+            outer
+                .iter()
+                .any(|(name, bytes)| name == "0" && bytes == b"bgrm-index")
+        );
+        let inner_bytes = outer
+            .iter()
+            .find(|(name, _)| name == "1")
+            .map(|(_, bytes)| bytes.clone())
+            .unwrap();
+        let inner = read_zip_entries(&inner_bytes).unwrap();
+        let names: Vec<&str> = inner.iter().map(|(name, _)| name.as_str()).collect();
+        // Login a vytvoření účtu z původního balíčku zůstaly.
+        assert!(names.contains(&"welcometoorigin.mnt"), "{names:?}");
+        assert!(names.contains(&"tntcreateaccount.mnt"), "{names:?}");
+        assert!(names.contains(&"BSE_TITL_Old.rgb"), "{names:?}");
+        // Title screen je nový z modu, starý layout zmizel.
+        let layout = inner
+            .iter()
+            .find(|(name, _)| name == "titlescreen.mnt")
+            .map(|(_, bytes)| bytes.clone())
+            .unwrap();
+        assert_eq!(layout, TITLESCREEN_MNT.as_bytes());
+        assert!(names.contains(&"BSE_EDEN_TitleBackground.rgb"));
+        // Bez původního balíčku fallback jen s komponentami.
+        let (package, _, merged) = build_override_package(None).unwrap();
+        assert!(!merged);
+        let outer = read_zip_entries(&package).unwrap();
+        assert!(!outer.iter().any(|(name, _)| name == "0"));
+    }
+
+    #[test]
+    fn index_overrides_patch_size_and_crc() {
+        let dir = std::env::temp_dir().join(format!("eden-title-index-{}", uuid::Uuid::new_v4()));
+        let dlc = dir.join("dlc");
+        std::fs::create_dir_all(dlc.join("dlc")).unwrap();
+        // Původní balíček v DLC.
+        let package_path = dlc.join(SYSTEM_MENUS_PACKAGE);
+        std::fs::create_dir_all(package_path.parent().unwrap()).unwrap();
+        std::fs::write(&package_path, fake_original_package()).unwrap();
+        // Verzovaný index uvádí balíček se starou velikostí/CRC.
+        let index_xml = "<DlcIndex><Package><FileSize val=\"111\" />\
+            <UncompressedFileSize val=\"222\" /><IndexFileCRC val=\"333\" />\
+            <FileName val=\"4_62:SystemMenus-r489034-ZQF3WHG4.zip\" /></Package>\
+            <Package><FileSize val=\"5\" /><FileName val=\"Main:other.zip\" /></Package></DlcIndex>";
+        let index_zip = zip_bytes(&[(
+            "DLCIndex-v4_69.xml".to_owned(),
+            index_xml.as_bytes().to_vec(),
+        )])
+        .unwrap();
+        std::fs::write(
+            dlc.join("dlc/DLCIndex-v4_69_UNTROUBLEDVASES_PATCH2-r1.zip"),
+            &index_zip,
+        )
+        .unwrap();
+        // Hlavní MasterDLCIndex balíček neuvádí: nepřepíše se.
+        let master = zip_bytes(&[(
+            "DLCIndex.xml".to_owned(),
+            b"<DlcIndex><Package><FileName val=\"Main:DLCIndex-v4_69.zip\" /></Package></DlcIndex>"
+                .to_vec(),
+        )])
+        .unwrap();
+        std::fs::write(dlc.join("DLCIndex.zip"), &master).unwrap();
+
+        let files = build_title_screen_mod_from_dlc(Some(&dlc)).unwrap();
+        let package = files
+            .iter()
+            .find(|f| f.path.ends_with("SystemMenus-r489034-ZQF3WHG4.zip"))
+            .unwrap();
+        let index_override = files
+            .iter()
+            .find(|f| {
+                f.path
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .ends_with("dlc/dlc/DLCIndex-v4_69_UNTROUBLEDVASES_PATCH2-r1.zip")
+            })
+            .expect("override verzovaného indexu");
+        let entries = read_zip_entries(&index_override.bytes).unwrap();
+        let xml = String::from_utf8(entries[0].1.clone()).unwrap();
+        assert!(
+            xml.contains(&format!("FileSize val=\"{}\"", package.bytes.len())),
+            "{xml}"
+        );
+        assert!(
+            xml.contains(&format!(
+                "IndexFileCRC val=\"{}\"",
+                crate::dlc_check::crc32_bytes(&package.bytes)
+            )),
+            "{xml}"
+        );
+        // Ostatní balíčky v indexu se nemění.
+        assert!(xml.contains("FileSize val=\"5\""), "{xml}");
+        // Master index override nevznikl.
+        assert!(
+            !files.iter().any(|f| f.path.ends_with("dlc/DLCIndex.zip")),
+            "{:?}",
+            files.iter().map(|f| &f.path).collect::<Vec<_>>()
+        );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_writes_mod_enabled_and_serving() {
+        let dir =
+            std::env::temp_dir().join(format!("eden-title-screen-mod-{}", uuid::Uuid::new_v4()));
         let (mod_dir, count) = install_title_screen_mod(&dir).unwrap();
         assert!(count > 10);
         assert!(mod_dir.join("mod.toml").is_file());
-        // Index modů mod vidí, je platný, ale vypnutý,
-        // takže se z něj nic neservíruje ani při zapnutých
-        // modech celkově.
-        let manager = crate::mods::ModsManager::new(true, dir.clone());
+        // Zapnuté mods: mod je platný, zapnutý a servíruje se.
+        let manager = crate::mods::ModsManager::new(true, dir.clone(), dir.join("dlc"));
         let snapshot = manager.snapshot();
         assert_eq!(snapshot.mods.len(), 1);
         let info = &snapshot.mods[0];
         assert!(info.valid, "error: {:?}", info.error);
-        assert!(!info.enabled);
-        assert!(info.active_overrides.is_empty());
+        assert!(info.enabled);
+        assert!(info.builtin);
         assert!(
-            info.overrides
+            info.active_overrides
                 .iter()
-                .any(|path| path.ends_with("SystemMenus-r489034-ZQF3WHG4.zip"))
+                .any(|path| path.ends_with("SystemMenus-r489034-ZQF3WHG4.zip")),
+            "{:?}",
+            info.active_overrides
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

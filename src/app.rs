@@ -136,6 +136,7 @@ impl AppState {
         let mods = Arc::new(crate::mods::ModsManager::new(
             config.mods_enabled,
             config.mods_directory.clone(),
+            config.dlc_directory.clone(),
         ));
         let state = Self {
             updater,

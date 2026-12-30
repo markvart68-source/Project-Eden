@@ -18,14 +18,14 @@ const MODS_TEXT = document.documentElement.lang === 'en' ? {
   directory: 'Mods folder', on: 'on', off: 'off', invalid: 'invalid',
   priority: 'priority', overrides: 'Overrides', active: 'Serving',
   invalidFiles: 'Ignored files', conflicts: 'Conflicts',
-  wins: 'wins over', enable: 'Enable', disable: 'Disable',
+  wins: 'wins over', enable: 'Enable', disable: 'Disable', builtin: 'built-in, part of enabled mods',
   reloaded: 'Mod index reloaded.', saved: 'Saved.'
 } : {
   empty: 'Žádné mody. Každý mod patří do vlastní podsložky mods složky s manifestem mod.toml a override soubory pod dlc/.',
   directory: 'Složka modů', on: 'zapnutý', off: 'vypnutý', invalid: 'neplatný',
   priority: 'priorita', overrides: 'Přepisuje', active: 'Servíruje se',
   invalidFiles: 'Ignorované soubory', conflicts: 'Konflikty',
-  wins: 'vyhrává nad', enable: 'Zapnout', disable: 'Vypnout',
+  wins: 'vyhrává nad', enable: 'Zapnout', disable: 'Vypnout', builtin: 'vestavěný, součást zapnutých mods',
   reloaded: 'Index modů obnoven.', saved: 'Uloženo.'
 };
 function renderMods(data) {
@@ -39,6 +39,7 @@ function renderMods(data) {
     for (const mod of data.mods) {
       const state = !mod.valid ? MODS_TEXT.invalid : (mod.enabled ? MODS_TEXT.on : MODS_TEXT.off);
       html += '<tr><td><strong>' + esc(mod.name) + '</strong> <code>' + esc(mod.folder) + '</code>'
+        + (mod.builtin ? ' <em>(' + esc(MODS_TEXT.builtin) + ')</em>' : '')
         + (mod.version ? ' ' + esc(mod.version) : '')
         + '<br>' + esc(state) + ' · ' + esc(MODS_TEXT.priority) + ' ' + esc(mod.priority)
         + (mod.description ? '<br>' + esc(mod.description) : '')

@@ -210,9 +210,26 @@ async fn dashboard_toggle_mod_and_global_with_audit() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(value["data"]["enabled"], true);
-    assert_eq!(
-        value["data"]["mods"][0]["active_overrides"],
-        json!(["Package-1.txt"])
+    let mods = value["data"]["mods"].as_array().unwrap();
+    let title_mod = mods.iter().find(|m| m["folder"] == "title-mod").unwrap();
+    assert_eq!(title_mod["active_overrides"], json!(["Package-1.txt"]));
+    // Zapnutí mods samo nainstalovalo a zapnulo vestavěný
+    // title screen mod; dashboard ho ukazuje jako builtin.
+    let builtin = mods
+        .iter()
+        .find(|m| m["folder"] == "project-eden-title-screen")
+        .expect("vestavěný title screen mod po zapnutí mods");
+    assert_eq!(builtin["builtin"], true);
+    assert_eq!(builtin["enabled"], true);
+    assert!(
+        builtin["active_overrides"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|path| path
+                .as_str()
+                .is_some_and(|path| path.ends_with("SystemMenus-r489034-ZQF3WHG4.zip"))),
+        "{builtin}"
     );
     let saved = std::fs::read_to_string(&fx.config_path).unwrap();
     assert!(saved.contains("mods_enabled = true"), "{saved}");
@@ -229,7 +246,11 @@ async fn dashboard_toggle_mod_and_global_with_audit() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(value["data"]["mods"][0]["enabled"], false);
+    let mods = value["data"]["mods"].as_array().unwrap();
+    assert_eq!(
+        mods.iter().find(|m| m["folder"] == "title-mod").unwrap()["enabled"],
+        false
+    );
     let manifest = std::fs::read_to_string(fx.mods_dir.join("title-mod/mod.toml")).unwrap();
     assert!(manifest.contains("enabled = false"), "{manifest}");
     assert!(manifest.contains("name = \"Title mod\""), "{manifest}");
@@ -244,7 +265,7 @@ async fn dashboard_toggle_mod_and_global_with_audit() {
     let (status, value) =
         call_admin_json(&fx.app, "POST", "/dashboard/api/mods/reload", json!({})).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(value["data"]["mods"].as_array().unwrap().len(), 2);
+    assert_eq!(value["data"]["mods"].as_array().unwrap().len(), 3);
     let (status, _, body) = call(&fx.app, "GET", "/dlc/Extra-1.txt", &[], Body::empty()).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, b"extra");

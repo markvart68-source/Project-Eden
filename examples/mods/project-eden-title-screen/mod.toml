@@ -1,5 +1,5 @@
 name = "Project Eden title screen"
 version = "1.0"
-description = "Vlastní title screen Project Eden TSO Server (pozadí a logo jako .rgb, layout titlescreen.mnt). Experimentální: zapnout až po ověření v klientovi."
+description = "Vlastní title screen Project Eden TSO Server (pozadí a logo jako .rgb, layout titlescreen.mnt). Součást zapnutých mods: nainstaluje a zapne se sám při mods_enabled = true, samostatně jde vypnout v dashboardu."
 priority = 10
-enabled = false
+enabled = true
