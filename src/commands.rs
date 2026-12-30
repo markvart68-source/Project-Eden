@@ -276,6 +276,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         "project-eden-server dlc index"
     ),
     cmd!(
+        "Mody",
+        "Mods",
+        ["mods", "install-title-screen"],
+        "mods install-title-screen [--mods-dir <cesta>] [--config <config.toml>]",
+        "Nainstaluje ukázkový mod title screenu Project Eden (pozadí a logo jako .rgb ve variantách pro zařízení, titlescreen.mnt/.mns a override balíček SystemMenus) do mods složky. Mod je výchozí vypnutý; zapnutí patří až po ověření v reálném klientovi.",
+        "Install the example Project Eden title screen mod (background and logo as .rgb in device variants, titlescreen.mnt/.mns and a SystemMenus override package) into the mods folder. The mod is disabled by default; enable it only after verifying in a real client.",
+        "project-eden-server mods install-title-screen"
+    ),
+    cmd!(
         "Eventy",
         "Events",
         ["event", "list"],

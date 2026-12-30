@@ -58,6 +58,7 @@ pub mod routes;
 pub mod session;
 pub mod sprite_names;
 pub mod stats;
+pub mod title_screen_mod;
 pub mod tls;
 pub mod town_analysis;
 pub mod town_backup;

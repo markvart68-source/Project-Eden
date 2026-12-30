@@ -92,6 +92,22 @@ bombě: nejvíc 10 000 položek, rozbaleně nejvíc 2 GiB, podezřelý
 kompresní poměr a zakázané položky balíček zneplatní. Jeden
 override soubor smí mít nejvíc 512 MiB.
 
+## Ukázkový mod: Project Eden title screen
+
+Příkaz `project-eden-server mods install-title-screen`
+vygeneruje do mods složky ukázkový mod
+`project-eden-title-screen` s vlastním title screenem
+PROJECT EDEN TSO SERVER: pozadí a logo jako `.rgb`
+(RGBA4444) ve variantách `iphone`/`ipad`/`ipad3`/`retina`
+s `.txt` rozměry, `titlescreen.mnt`/`.mns` a override
+balíček SystemMenus. Tlačítka, jméno, level a progress
+nejsou zapečené do pozadí, vykresluje je klient
+dynamicky. Mod je výchozí vypnutý a patří zapnout až po
+ověření v reálném klientovi (override balíček obsahuje
+jen title screen komponenty a klient ověřuje balíčky
+proti DLC indexu). Detail:
+`examples/mods/project-eden-title-screen/README.md`.
+
 ## Omezení
 
 - Mod mění jen to, co klient stahuje z `/dlc/...`. Herní logika,

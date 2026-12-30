@@ -190,6 +190,55 @@ pub fn decode_rgb(bytes: &[u8]) -> Result<RgbaImage, String> {
     Ok(image)
 }
 
+/// Zakóduje RGBA8888 obrázek do `.rgb` formátu DLC
+/// (hlavička 8 B, formát 0x00 = RGBA8888). Obrácená operace
+/// k [`decode_rgb`]; používá ji generátor title screen modu.
+pub fn encode_rgb8888(image: &RgbaImage) -> Result<Vec<u8>, String> {
+    let width = u16::try_from(image.width).map_err(|_| "rgb: width too large".to_owned())?;
+    let height = u16::try_from(image.height).map_err(|_| "rgb: height too large".to_owned())?;
+    if width == 0 || height == 0 {
+        return Err("rgb: empty image".to_owned());
+    }
+    let expected = (image.width * image.height * 4) as usize;
+    if image.pixels.len() != expected {
+        return Err("rgb: pixel buffer size mismatch".to_owned());
+    }
+    let mut out = Vec::with_capacity(8 + expected);
+    out.extend_from_slice(&[0, 0, 0, 0x00]);
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&height.to_le_bytes());
+    out.extend_from_slice(&image.pixels);
+    Ok(out)
+}
+
+/// Zakóduje RGBA8888 obrázek do `.rgb` formátu RGBA4444
+/// (formát 0x20, 2 B/pixel, nibbly R,G,B,A od nejvyššího).
+/// Poloviční velikost proti RGBA8888 za cenu barevné hloubky;
+/// takhle jsou uložené menu grafiky v DLC.
+pub fn encode_rgb4444(image: &RgbaImage) -> Result<Vec<u8>, String> {
+    let width = u16::try_from(image.width).map_err(|_| "rgb: width too large".to_owned())?;
+    let height = u16::try_from(image.height).map_err(|_| "rgb: height too large".to_owned())?;
+    if width == 0 || height == 0 {
+        return Err("rgb: empty image".to_owned());
+    }
+    let expected = (image.width * image.height * 4) as usize;
+    if image.pixels.len() != expected {
+        return Err("rgb: pixel buffer size mismatch".to_owned());
+    }
+    let mut out = Vec::with_capacity(8 + expected / 2);
+    out.extend_from_slice(&[0, 0, 0, 0x20]);
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&height.to_le_bytes());
+    for pixel in image.pixels.as_chunks::<4>().0 {
+        let value = (u16::from(pixel[0] >> 4) << 12)
+            | (u16::from(pixel[1] >> 4) << 8)
+            | (u16::from(pixel[2] >> 4) << 4)
+            | u16::from(pixel[3] >> 4);
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    Ok(out)
+}
+
 fn crc32(bytes: &[u8]) -> u32 {
     let mut table = [0u32; 256];
     for (index, entry) in table.iter_mut().enumerate() {
@@ -1543,6 +1592,34 @@ mod tests {
         assert!(decode_rgb(&[0, 0, 0, 0x7f, 1, 0, 1, 0, 0, 0]).is_err());
         assert!(decode_rgb(&rgb4444(4, 4, &[0; 3])).is_err());
         assert!(decode_rgb(&[]).is_err());
+    }
+
+    #[test]
+    fn encode_rgb_round_trips_through_decoder() {
+        let original = decode_rgb(&rgb8888(
+            2,
+            2,
+            &[255, 202, 26, 255, 1, 2, 3, 4, 0, 0, 0, 0, 17, 34, 51, 136],
+        ))
+        .unwrap();
+        // RGBA8888 je bezeztrátový.
+        let encoded = encode_rgb8888(&original).unwrap();
+        assert_eq!(decode_rgb(&encoded).unwrap(), original);
+        // RGBA4444 kvantuje na nibbly (x >> 4) * 17.
+        let encoded = encode_rgb4444(&original).unwrap();
+        assert_eq!(encoded.len(), 8 + 2 * 2 * 2);
+        let decoded = decode_rgb(&encoded).unwrap();
+        assert_eq!(&decoded.pixels[0..4], &[255, 204, 17, 255]);
+        assert_eq!(&decoded.pixels[4..8], &[0, 0, 0, 0]);
+        assert_eq!(&decoded.pixels[12..16], &[17, 34, 51, 136]);
+        // Prázdný obrázek a nesedící buffer se odmítnou.
+        let empty = RgbaImage {
+            width: 0,
+            height: 1,
+            pixels: Vec::new(),
+        };
+        assert!(encode_rgb8888(&empty).is_err());
+        assert!(encode_rgb4444(&empty).is_err());
     }
 
     #[test]

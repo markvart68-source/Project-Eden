@@ -1,0 +1,5 @@
+name = "Project Eden title screen"
+version = "1.0"
+description = "Vlastní title screen Project Eden TSO Server (pozadí a logo jako .rgb, layout titlescreen.mnt). Experimentální: zapnout až po ověření v klientovi."
+priority = 10
+enabled = false

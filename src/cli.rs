@@ -32,6 +32,7 @@ const TOP_LEVEL: &[&str] = &[
     "crash",
     "event",
     "db",
+    "mods",
     "help",
     "completions",
 ];
@@ -551,6 +552,26 @@ fn run_command(parsed: &Parsed, out: &mut dyn Write, err: &mut dyn Write) -> i32
             }
         }
         ("dlc", _) => usage(err, &["dlc"], english),
+        ("mods", "install-title-screen") => {
+            let mods_dir = option(rest, "--mods-dir")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| config.mods_directory.clone());
+            match crate::title_screen_mod::install_title_screen_mod(&mods_dir) {
+                Ok((mod_dir, count)) => {
+                    let _ = writeln!(
+                        out,
+                        "Title screen mod nainstalován do {} ({count} souborů). Je vypnutý (enabled = false); zapni ho v dashboardu v sekci Mody až po ověření v klientovi a nezapomeň mods_enabled = true.",
+                        mod_dir.display()
+                    );
+                    0
+                }
+                Err(message) => {
+                    let _ = writeln!(err, "Instalace title screen modu selhala: {message}");
+                    1
+                }
+            }
+        }
+        ("mods", _) => usage(err, &["mods"], english),
         ("update", "check") => cmd_update_check(&config, out, err),
         ("update", _) => usage(err, &["update"], english),
         ("logs", "tail") => {

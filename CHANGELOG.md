@@ -4,6 +4,22 @@
 
 ### Added
 
+- Example title screen mod: `project-eden-server mods
+  install-title-screen` generates
+  `mods/project-eden-title-screen/` with the Project Eden
+  TSO Server title screen (own artwork, no DLC/EA assets):
+  background and logo as DLC `.rgb` (RGBA4444) in
+  `iphone`/`ipad`/`ipad3`/`retina` variants with `.txt`
+  dimensions, `titlescreen.mnt`/`.mns` layout (buttons,
+  player name, level and progress drawn dynamically by
+  the client, not baked into the background) and a
+  SystemMenus override package. The mod is disabled by
+  default and should be enabled only after verifying in
+  a real client. Source artwork lives as base64 PNG in
+  `examples/mods/project-eden-title-screen/source/`; see
+  its README. The `.rgb` encoder (RGBA8888 and RGBA4444)
+  round-trips through the existing decoder.
+
 - Mods: optional override of selected DLC components from a
   `mods/` folder (off by default, `mods_enabled = false`;
   also `GSR_MODS_ENABLED`/`GSR_MODS_DIRECTORY`). Each mod is a
