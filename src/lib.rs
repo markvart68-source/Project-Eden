@@ -50,6 +50,7 @@ pub mod importer;
 pub mod integrity;
 pub mod logging;
 pub mod metrics;
+pub mod mods;
 pub mod proto;
 pub mod rate_limit;
 pub mod rewards;

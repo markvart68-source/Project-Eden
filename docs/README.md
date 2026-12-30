@@ -10,6 +10,7 @@ Technická a vývojová dokumentace je v této složce a verzuje se spolu s kód
 - [APK patcher](apk-patcher.md) — vlastní Rust patcher klienta, podpis a omezení.
 - [Import z jiného serveru](import.md) — náhled, konflikty, záloha a pravidla importu účtů/měst/přátel/avatarů.
 - [Veřejný režim](public-mode.md) — veřejný dashboard, registrace, town uploader, moderace a oprava účtů.
+- [Mody](mods.md) — přepsání vybraných DLC komponent z mods/ složky, priorita, konflikty a bezpečnostní pravidla.
 
 ## Technická dokumentace
 

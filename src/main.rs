@@ -100,6 +100,17 @@ async fn run_server() -> anyhow::Result<()> {
         );
     }
 
+    // Mods složka se vytvoří při startu i s README, ať do ní
+    // jde rovnou nahrát mod; při vypnutých modech se z ní nic
+    // neservíruje a chování serveru se nemění.
+    if let Err(err) = project_eden::mods::ensure_mods_directory(&config.mods_directory) {
+        tracing::warn!(
+            %err,
+            path = %config.mods_directory.display(),
+            "nelze vytvořit mods adresář"
+        );
+    }
+
     let db_path = config.database_path();
     let db = Database::open(&db_path).with_context(|| format!("databáze {}", db_path.display()))?;
     tracing::info!(

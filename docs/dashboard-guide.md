@@ -36,6 +36,8 @@ Vlevo je hlavní menu. **Přehled** ukazuje stav serveru, průvodce prvním spu�
 
 **DLC** porovná složku DLC s manifestem a hlásí chybějící soubory, velikosti a CRC.
 
+**Mody** (jen plný admin) ukazují mody z `mods/` složky, jejich prioritu, konflikty a co přepisují; jednotlivé mody i celé zapnutí (`mods_enabled`) jdou přepnout hned bez restartu a index obnovit. Detail: [mods.md](mods.md).
+
 ![Town viewer v admin dashboardu](images/admin-town-viewer.png)
 
 **Town viewer** nejdřív vyhledá hráče, pak tlačítkem **Zobrazit** otevře město. Uvnitř jde hledat budovu, zoomovat, přepínat popisky, silnice, dekorace a sníh a obnovit snímek.

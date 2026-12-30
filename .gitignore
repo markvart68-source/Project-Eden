@@ -6,6 +6,8 @@ data/*
 backups/
 dlc/*
 !dlc/README.txt
+mods/*
+!mods/README.txt
 *.log
 *.db
 *.db-wal

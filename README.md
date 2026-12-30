@@ -284,6 +284,20 @@ nesmí přepsat. Technické detaily jsou v
 [docs/dlc-data.md](docs/dlc-data.md) a
 [docs/town-viewer.md](docs/town-viewer.md).
 
+## Mody
+
+Vybrané DLC komponenty (menu/title screen balíčky, ikony,
+gamescripts) jdou přepsat mody ze složky `mods/`, aniž by se
+původní DLC měnilo. Mody jsou výchozí vypnuté
+(`mods_enabled = false`); každý mod je podsložka s manifestem
+`mod.toml` a soubory pod `dlc/`, které zrcadlí relativní cesty
+DLC. Vyšší `priority` vyhrává, při shodě abecední pořadí složky.
+V admin dashboardu v sekci **Mody** (jen plný admin) je seznam
+modů, konflikty, přepínání jednotlivých modů i celku a obnova
+indexu bez restartu. Mod nesmí přepsat config, data, databázi,
+města, tokeny ani spustitelné soubory. Detail:
+[docs/mods.md](docs/mods.md).
+
 ## Příkazy a odolnost
 
 Server má příkazy pro terminál i bez běžícího serveru:

@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Added
+
+- Mods: optional override of selected DLC components from a
+  `mods/` folder (off by default, `mods_enabled = false`;
+  also `GSR_MODS_ENABLED`/`GSR_MODS_DIRECTORY`). Each mod is a
+  subfolder with a `mod.toml` manifest (`name`, `version`,
+  `description`, `priority`, `enabled`) and files under `dlc/`
+  mirroring DLC relative paths (menu/title screen packages,
+  icons, gamescripts); overrides win over local DLC and the
+  upstream, the original DLC is never changed, and
+  `ETag`/`Range` behavior matches DLC serving. Higher priority
+  wins, ties are broken by folder name; conflicts are logged
+  and shown in the new admin dashboard **Mods** section (full
+  admin only, Czech/English, light/dark), where mods and the
+  whole feature can be toggled live without a restart and the
+  index reloaded, all audited. Only safe relative paths and DLC
+  component extensions are allowed: config, data, database,
+  towns, tokens and executables cannot be overridden, symlinks
+  escaping the mods folder are ignored, and override zip
+  packages are checked against zip bombs at index time. See
+  `docs/mods.md`.
+
 ## v0.1.0-alpha.23 — 2026-12-30
 
 ### Added

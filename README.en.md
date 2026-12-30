@@ -291,6 +291,20 @@ details are in
 [docs/dlc-data.md](docs/dlc-data.md) and
 [docs/town-viewer.md](docs/town-viewer.md).
 
+## Mods
+
+Selected DLC components (menu/title screen packages, icons,
+gamescripts) can be overridden by mods from the `mods/` folder
+without changing the original DLC. Mods are off by default
+(`mods_enabled = false`); each mod is a subfolder with a
+`mod.toml` manifest and files under `dlc/` mirroring DLC
+relative paths. Higher `priority` wins, ties are broken by
+folder name. The admin dashboard **Mods** section (full admin
+only) lists mods and conflicts and toggles individual mods,
+the whole feature and index reloads live without a restart.
+A mod cannot override the config, data, database, towns, tokens
+or executable files. Details: [docs/mods.md](docs/mods.md).
+
 ## Commands and resilience
 
 The server has terminal commands that also work without a

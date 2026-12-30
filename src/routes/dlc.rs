@@ -613,6 +613,18 @@ async fn serve_dlc(
     let local_path = root.join(&relative);
     let cache_control = cache_control_for_name(file_name(&relative));
 
+    // Override z modu (jen při zapnutých modech) má přednost
+    // před lokálním DLC i upstreamem; původní DLC se nemění
+    // a manifest completeness check se na override nevztahuje
+    // (mod může balíček záměrně nahradit jinou velikostí).
+    // Range/ETag řeší stejné serve_local_file jako u DLC.
+    if let Some(override_path) = state.mods.override_path(&relative)
+        && let Some(response) = serve_local_file(&override_path, &headers, cache_control).await
+    {
+        metrics::counter!("dlc_requests_total", "result" => "mod_override").increment(1);
+        return response;
+    }
+
     // Zkrácený/změněný balíček v cache (velikost nesedí
     // s manifestem) se neservíruje: klient by dostal jen část
     // DLC. Zkusí se upstream, jinak chyba místo části.

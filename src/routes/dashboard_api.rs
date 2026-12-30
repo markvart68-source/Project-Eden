@@ -3113,6 +3113,9 @@ async fn config_get(State(state): State<AppState>, headers: HeaderMap) -> Respon
     blocking(move || {
         let mut value = serde_json::to_value(&*state.config).unwrap_or_else(|_| json!({}));
         if let Some(object) = value.as_object_mut() {
+            // mods_enabled jde přepnout živě v sekci Mody;
+            // config stránka ukazuje aktuální stav, ne startovní.
+            object.insert("mods_enabled".to_owned(), json!(state.mods.is_enabled()));
             for field in SECRET_CONFIG_FIELDS {
                 if object.contains_key(field) {
                     object.insert(field.to_owned(), json!(""));
@@ -3164,6 +3167,10 @@ async fn config_update(State(state): State<AppState>, headers: HeaderMap, body: 
                 return (StatusCode::BAD_REQUEST, "Invalid config").into_response();
             }
         };
+        let mods_enabled_update = source
+            .get("mods_enabled")
+            .and_then(Value::as_bool)
+            .filter(|_| changed_keys.iter().any(|key| key == "mods_enabled"));
         match config.save(&state.config_path) {
             Ok(()) => {
                 tracing::info!("konfigurace upravena z dashboardu (platí po restartu)");
@@ -3173,6 +3180,17 @@ async fn config_update(State(state): State<AppState>, headers: HeaderMap, body: 
                     "config_update",
                     &format!("keys={}", changed_keys.join(",")),
                 );
+                // Výjimka z restartu: zapnutí modů platí hned
+                // a má vlastní audit záznam s novou hodnotou.
+                if let Some(enabled) = mods_enabled_update {
+                    state.mods.set_enabled(enabled);
+                    audit(
+                        &state,
+                        &actor,
+                        "mods_enabled",
+                        &format!("enabled={enabled}"),
+                    );
+                }
                 (StatusCode::OK, "Updated config").into_response()
             }
             Err(err) => {
@@ -4825,6 +4843,132 @@ async fn import_run(State(state): State<AppState>, headers: HeaderMap, body: Byt
     .await
 }
 
+/// GET /dashboard/api/mods – seznam modů, stav, priority,
+/// konflikty a co přepisují. Jen plný admin jako konfigurace
+/// (mody mění, co server servíruje klientovi); moderátor 403.
+async fn mods_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_full_admin(&state, &headers) {
+        return response;
+    }
+    axum::Json(json!({"success": true, "data": state.mods.snapshot()})).into_response()
+}
+
+/// POST /dashboard/api/mods/reload – obnoví index modů
+/// z disku bez restartu (nové/změněné mody). Jen plný admin.
+async fn mods_reload(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let actor = match require_full_admin(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(move || {
+        let snapshot = state.mods.reload();
+        audit(
+            &state,
+            &actor,
+            "mods_reload",
+            &format!(
+                "mods={} conflicts={}",
+                snapshot.mods.len(),
+                snapshot.conflicts.len()
+            ),
+        );
+        axum::Json(json!({"success": true, "data": snapshot})).into_response()
+    })
+    .await
+}
+
+/// POST /dashboard/api/mods/toggle – zapne/vypne jeden mod
+/// (`{"folder": "...", "enabled": bool}`); hodnota se uloží
+/// do `mod.toml` modu a platí hned. Jen plný admin, audit.
+async fn mods_toggle(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    let actor = match require_full_admin(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let body = json_body(&body);
+    let (Some(folder), Some(enabled)) = (
+        body.get("folder")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        body.get("enabled").and_then(Value::as_bool),
+    ) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"success": false, "error": "Missing folder/enabled"})),
+        )
+            .into_response();
+    };
+    blocking(move || match state.mods.set_mod_enabled(&folder, enabled) {
+        Ok(snapshot) => {
+            audit(
+                &state,
+                &actor,
+                "mod_toggle",
+                &format!("folder={folder} enabled={enabled}"),
+            );
+            axum::Json(json!({"success": true, "data": snapshot})).into_response()
+        }
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"success": false, "error": error})),
+        )
+            .into_response(),
+    })
+    .await
+}
+
+/// POST /dashboard/api/mods/enabled – celkové zapnutí modů
+/// (`{"enabled": bool}`): uloží `mods_enabled` do config
+/// souboru (ostatní hodnoty ze souboru, tajemství z env se
+/// na disk nezapisují) a platí hned bez restartu. Jen plný
+/// admin, audit. Env `GSR_MODS_ENABLED` po restartu dál
+/// přebíjí config soubor jako u ostatních voleb.
+async fn mods_set_enabled(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let actor = match require_full_admin(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let Some(enabled) = json_body(&body).get("enabled").and_then(Value::as_bool) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"success": false, "error": "Missing enabled"})),
+        )
+            .into_response();
+    };
+    blocking(move || {
+        let mut config = std::fs::read_to_string(&*state.config_path)
+            .ok()
+            .and_then(|text| toml::from_str::<Config>(&text).ok())
+            .unwrap_or_else(|| (*state.config).clone());
+        config.mods_enabled = enabled;
+        match config.save(&state.config_path) {
+            Ok(()) => {
+                state.mods.set_enabled(enabled);
+                audit(
+                    &state,
+                    &actor,
+                    "mods_enabled",
+                    &format!("enabled={enabled}"),
+                );
+                axum::Json(json!({"success": true, "data": state.mods.snapshot()})).into_response()
+            }
+            Err(err) => {
+                tracing::error!(%err, "uložení mods_enabled selhalo");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    axum::Json(json!({"success": false, "error": "Internal error"})),
+                )
+                    .into_response()
+            }
+        }
+    })
+    .await
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/players/current", get(players_current))
@@ -4840,6 +4984,10 @@ pub fn router() -> Router<AppState> {
         .route("/gamedata/detail", get(gamedata_detail))
         .route("/gamedata/sprite", get(gamedata_sprite))
         .route("/dlc/check", get(dlc_check))
+        .route("/mods", get(mods_list))
+        .route("/mods/reload", post(mods_reload))
+        .route("/mods/toggle", post(mods_toggle))
+        .route("/mods/enabled", post(mods_set_enabled))
         .route(
             "/event/schedules",
             get(event_schedules_list).post(event_schedules_create),

@@ -18,7 +18,8 @@ Kontroluje:
 
 Se --smoke archiv rozbalí do čistého dočasného adresáře, spustí server
 binárku přímo z rozbaleného balíčku na zadaném portu, počká na
-GET /health, ověří vytvoření config.toml, data/ a dlc/ a server
+GET /health, ověří vytvoření config.toml, data/, dlc/ a
+mods/README.txt a server
 korektně ukončí. Autoupdater i Windows firewall setup jsou pro test
 vypnuté přes env (GSR_AUTO_UPDATE=off, GSR_NO_FIREWALL=1), launcher se
 nespouští, takže se neotevře prohlížeč.
@@ -212,7 +213,7 @@ def smoke_test(archive: Path, platform: str, port: int) -> list[str]:
             except json.JSONDecodeError:
                 errors.append("smoke: /health nevrátil platný JSON")
 
-        for name in ("config.toml", "data", "dlc"):
+        for name in ("config.toml", "data", "dlc", "mods/README.txt"):
             if not (workdir / name).exists():
                 errors.append(f"smoke: po prvním startu chybí {name}")
     finally:

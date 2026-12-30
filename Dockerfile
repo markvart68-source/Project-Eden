@@ -46,12 +46,13 @@ COPY --from=builder /usr/local/bin/project-eden-server ./project-eden-server
 COPY configs ./configs
 COPY directions ./directions
 COPY dlc/README.txt ./dlc/README.txt
+COPY mods/README.txt ./mods/README.txt
 COPY config.example.toml ./config.example.toml
 
-# Server zapisuje config.toml, data/, backups/, dlc/ a latest.log
+# Server zapisuje config.toml, data/, backups/, dlc/, mods/ a latest.log
 # do pracovního adresáře – musí být zapisovatelný pro uživatele gameserver.
 # V docker-compose se data/dlc/backups/config mountují z hostitele.
-RUN mkdir -p data backups dlc \
+RUN mkdir -p data backups dlc mods \
     && chown -R gameserver:gameserver /app
 
 USER gameserver

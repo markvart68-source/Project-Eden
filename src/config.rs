@@ -211,6 +211,17 @@ pub struct Config {
     /// do lokální cache (originál uměl jen statické servírování).
     /// Prázdné = nestahovat; stahuje se jen z této URL.
     pub dlc_upstream_url: String,
+    /// Mody (viz `mods`): false (výchozí) = chování serveru
+    /// se nemění a override soubory z `mods_directory` se
+    /// neservírují. true = zapnuté mody přepíšou vybrané DLC
+    /// komponenty (soubory pod `<mod>/dlc/` zrcadlí relativní
+    /// cesty DLC), původní DLC se nemění. Přepnutí v admin
+    /// dashboardu (sekce Mody i konfigurace) platí hned,
+    /// změna v config.toml po restartu.
+    pub mods_enabled: bool,
+    /// Adresář modů vedle serveru (výchozí `mods`); vytvoří
+    /// se při startu i s README. Změna platí po restartu.
+    pub mods_directory: PathBuf,
     pub backup_directory: PathBuf,
     pub backup_interval_ms: u64,
     pub max_backups: u32,
@@ -542,6 +553,8 @@ impl Default for Config {
             local_dlc_folder: "/dlc".to_owned(),
             dlc_directory: PathBuf::from("dlc"),
             dlc_upstream_url: String::new(),
+            mods_enabled: false,
+            mods_directory: PathBuf::from("mods"),
             backup_directory: PathBuf::from("backups"),
             backup_interval_ms: 21_600_000,
             max_backups: 10,
@@ -719,6 +732,9 @@ impl Config {
         if self.admin_key.is_empty() {
             issues.push("admin_key je prázdný (při startu se vygeneruje)".to_owned());
         }
+        if self.mods_enabled && self.mods_directory.as_os_str().is_empty() {
+            issues.push("mods_enabled je zapnuté, ale mods_directory je prázdné".to_owned());
+        }
         if self.use_smtp && self.smtp_host.trim().is_empty() {
             issues.push("use_smtp je zapnuté, ale smtp_host je prázdný".to_owned());
         }
@@ -874,6 +890,12 @@ impl Config {
         }
         if let Ok(v) = std::env::var("GSR_DLC_UPSTREAM_URL") {
             self.dlc_upstream_url = v;
+        }
+        if let Ok(v) = std::env::var("GSR_MODS_ENABLED") {
+            self.mods_enabled = parse_env("GSR_MODS_ENABLED", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_MODS_DIRECTORY") {
+            self.mods_directory = PathBuf::from(v);
         }
         if let Ok(v) = std::env::var("GSR_METRICS_REQUIRE_ADMIN") {
             self.metrics_require_admin = parse_env("GSR_METRICS_REQUIRE_ADMIN", &v)?;
@@ -1104,6 +1126,9 @@ mod tests {
         assert!(c.backup_remote_password.is_empty());
         assert!(c.backup_alert_email.is_empty());
         assert!(!c.discord_presence_enabled);
+        // Mody jsou výchozí vypnuté (chování beze změny).
+        assert!(!c.mods_enabled);
+        assert_eq!(c.mods_directory, PathBuf::from("mods"));
         assert!(c.integrity_check_on_start);
         assert_eq!(c.town_cache_mb, 64);
         assert_eq!(

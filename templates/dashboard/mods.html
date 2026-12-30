@@ -1,0 +1,86 @@
+{% extends "dashboard/base.html" %}
+{% block title %}{{ ui.t.nav_mods }}{% endblock %}
+{% block content %}
+<h1>{{ ui.t.mods_title }}</h1>
+<p>{{ ui.t.mods_intro }}</p>
+<div class="dash-row">
+  <label><input type="checkbox" id="mods-enabled" onchange="setModsEnabled(this.checked)"> {{ ui.t.mods_enabled_label }}</label>
+  <button onclick="reloadMods()">{{ ui.t.mods_reload_btn }}</button>
+  <span class="dash-msg" id="mods-msg"></span>
+</div>
+<div id="mods-list">{{ ui.t.loading }}</div>
+<div id="mods-conflicts"></div>
+{% endblock %}
+{% block scripts %}
+<script>
+const MODS_TEXT = document.documentElement.lang === 'en' ? {
+  empty: 'No mods found. Put each mod in its own subfolder of the mods folder with a mod.toml manifest and override files under dlc/.',
+  directory: 'Mods folder', on: 'on', off: 'off', invalid: 'invalid',
+  priority: 'priority', overrides: 'Overrides', active: 'Serving',
+  invalidFiles: 'Ignored files', conflicts: 'Conflicts',
+  wins: 'wins over', enable: 'Enable', disable: 'Disable',
+  reloaded: 'Mod index reloaded.', saved: 'Saved.'
+} : {
+  empty: 'Žádné mody. Každý mod patří do vlastní podsložky mods složky s manifestem mod.toml a override soubory pod dlc/.',
+  directory: 'Složka modů', on: 'zapnutý', off: 'vypnutý', invalid: 'neplatný',
+  priority: 'priorita', overrides: 'Přepisuje', active: 'Servíruje se',
+  invalidFiles: 'Ignorované soubory', conflicts: 'Konflikty',
+  wins: 'vyhrává nad', enable: 'Zapnout', disable: 'Vypnout',
+  reloaded: 'Index modů obnoven.', saved: 'Uloženo.'
+};
+function renderMods(data) {
+  document.getElementById('mods-enabled').checked = !!data.enabled;
+  const list = document.getElementById('mods-list');
+  let html = '<p>' + esc(MODS_TEXT.directory) + ': <code>' + esc(data.directory) + '</code></p>';
+  if (!data.mods.length) {
+    html += '<p>' + esc(MODS_TEXT.empty) + '</p>';
+  } else {
+    html += '<table class="dash-table"><tbody>';
+    for (const mod of data.mods) {
+      const state = !mod.valid ? MODS_TEXT.invalid : (mod.enabled ? MODS_TEXT.on : MODS_TEXT.off);
+      html += '<tr><td><strong>' + esc(mod.name) + '</strong> <code>' + esc(mod.folder) + '</code>'
+        + (mod.version ? ' ' + esc(mod.version) : '')
+        + '<br>' + esc(state) + ' · ' + esc(MODS_TEXT.priority) + ' ' + esc(mod.priority)
+        + (mod.description ? '<br>' + esc(mod.description) : '')
+        + (mod.error ? '<br>' + esc(mod.error) : '')
+        + (mod.overrides.length ? '<br>' + esc(MODS_TEXT.overrides) + ': ' + mod.overrides.map(esc).join(', ') : '')
+        + (mod.active_overrides.length ? '<br>' + esc(MODS_TEXT.active) + ': ' + mod.active_overrides.map(esc).join(', ') : '')
+        + (mod.invalid_files.length ? '<br>' + esc(MODS_TEXT.invalidFiles) + ': ' + mod.invalid_files.map(esc).join(', ') : '')
+        + '</td><td>' + (mod.valid
+          ? '<button onclick="toggleMod(\'' + esc(mod.folder) + '\',' + (!mod.enabled) + ')">'
+            + esc(mod.enabled ? MODS_TEXT.disable : MODS_TEXT.enable) + '</button>'
+          : '') + '</td></tr>';
+    }
+    html += '</tbody></table>';
+  }
+  list.innerHTML = html;
+  const conflicts = document.getElementById('mods-conflicts');
+  conflicts.innerHTML = data.conflicts.length
+    ? '<h2>' + esc(MODS_TEXT.conflicts) + '</h2><ul>' + data.conflicts.map(c =>
+        '<li><code>' + esc(c.path) + '</code>: ' + esc(c.winner) + ' '
+        + esc(MODS_TEXT.wins) + ' ' + c.shadowed.map(esc).join(', ') + '</li>').join('') + '</ul>'
+    : '';
+}
+async function loadMods() {
+  const r = await api('/dashboard/api/mods');
+  if (!r.ok) { document.getElementById('mods-msg').textContent = (r.data && r.data.error) || r.text; return; }
+  renderMods(r.data.data);
+}
+async function reloadMods() {
+  const r = await api('/dashboard/api/mods/reload', {method: 'POST', body: '{}'});
+  document.getElementById('mods-msg').textContent = r.ok ? MODS_TEXT.reloaded : ((r.data && r.data.error) || r.text);
+  if (r.ok) renderMods(r.data.data);
+}
+async function setModsEnabled(enabled) {
+  const r = await api('/dashboard/api/mods/enabled', {method: 'POST', body: JSON.stringify({enabled})});
+  document.getElementById('mods-msg').textContent = r.ok ? MODS_TEXT.saved : ((r.data && r.data.error) || r.text);
+  if (r.ok) renderMods(r.data.data); else loadMods();
+}
+async function toggleMod(folder, enabled) {
+  const r = await api('/dashboard/api/mods/toggle', {method: 'POST', body: JSON.stringify({folder, enabled})});
+  document.getElementById('mods-msg').textContent = r.ok ? MODS_TEXT.saved : ((r.data && r.data.error) || r.text);
+  if (r.ok) renderMods(r.data.data);
+}
+loadMods();
+</script>
+{% endblock %}

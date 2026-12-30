@@ -129,6 +129,16 @@ dlc_directory = "dlc"
 # EN: Optional: missing DLC files are downloaded only from this URL into
 # EN: dlc_directory.
 dlc_upstream_url = ""
+# Mody: false (výchozí) = chování beze změny. true = zapnuté mody
+# z mods_directory přepíšou vybrané DLC komponenty (soubory pod
+# <mod>/dlc/ zrcadlí relativní cesty DLC), původní DLC se nemění.
+# Přepnutí v admin dashboardu (sekce Mody) platí hned.
+# EN: Mods: false (default) = no behavior change. true = enabled
+# mods in mods_directory override selected DLC components (files
+# under <mod>/dlc/ mirror DLC relative paths); the original DLC
+# is never changed. Toggling in the admin dashboard applies live.
+mods_enabled = false
+mods_directory = "mods"
 backup_directory = "backups"
 # Automatická záloha každých 6 h (0 = vypnuto), drží se posledních 10.
 # EN: Automatic backup every 6 h (0 = off), keeping the latest 10.

@@ -115,6 +115,9 @@ pub struct AppState {
     /// Sledování odpojení herního klienta (viz
     /// [`crate::client_disconnect`]); jen v paměti.
     pub client_disconnects: Arc<crate::client_disconnect::ClientDisconnectTracker>,
+    /// Mody: index override DLC komponent (viz [`crate::mods`]);
+    /// výchozí vypnuté, přepíná admin dashboard bez restartu.
+    pub mods: Arc<crate::mods::ModsManager>,
 }
 
 impl AppState {
@@ -130,6 +133,10 @@ impl AppState {
         let town_cache_mb = config.town_cache_mb;
         let client_disconnects =
             Arc::new(crate::client_disconnect::ClientDisconnectTracker::from_config(&config));
+        let mods = Arc::new(crate::mods::ModsManager::new(
+            config.mods_enabled,
+            config.mods_directory.clone(),
+        ));
         let state = Self {
             updater,
             config: Arc::new(config),
@@ -169,6 +176,7 @@ impl AppState {
             town_viewer_guard: Arc::new(crate::town_viewer_guard::TownViewerGuard::default()),
             dashboard_guard: Arc::new(crate::dashboard_guard::DashboardGuard::default()),
             client_disconnects,
+            mods,
         };
         // Diagnostický snímek pro crash dump: jen počty a
         // stavy, nikdy tokeny, hesla ani e-maily hráčů.
@@ -182,6 +190,8 @@ impl AppState {
                 "active_schedule_id": diagnostic_state.active_schedule_id.load(Ordering::Relaxed),
                 "client_disconnect_records": diagnostic_state.client_disconnects.snapshot(crate::routes::common::now_secs()).summary.total_records,
                 "town_cache_entries": diagnostic_state.town_cache.len(),
+                "mods_enabled": diagnostic_state.mods.is_enabled(),
+                "mods": diagnostic_state.mods.snapshot().mods.len(),
                 "town_cache_bytes": diagnostic_state.town_cache.bytes(),
                 "backups": diagnostic_state.backups.list_backups().len(),
                 "last_backup_ms": diagnostic_state.backups.last_backup_ms(),
