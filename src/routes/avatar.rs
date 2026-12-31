@@ -1,9 +1,11 @@
 //! Avatary hráčů: `GET /avatar/<mayhemId>`.
 //!
 //! Servíruje se čtvercové PNG ve velikostech 32–512 px
-//! (`?size=128`, případně segment cesty `128x128`); nahrané
-//! PNG se ořízne na čtverec a převzorkuje, JPEG/WebP a
-//! nedekódovatelné PNG jdou v původní podobě. Odpověď má
+//! (`?size=128`, případně segment cesty `128x128`; malé
+//! hodnoty `size=1`–`5` jsou výčtové velikosti Origin
+//! služby, ne pixely). Nahrané PNG/JPEG/WebP se dekóduje,
+//! ořízne na čtverec a převzorkuje; při selhání dekódování
+//! se servíruje výchozí PNG, nikdy původní soubor. Odpověď má
 //! `ETag` (otisk obsahu) a `Cache-Control: public,
 //! max-age=300`, `If-None-Match` vrací 304.
 //!
@@ -14,13 +16,15 @@
 //!
 //! Herní klient si avatary tahá z adresy, kterou mu server
 //! přepíše v directions (`avatars.url`) a ClientConfig
-//! (`OriginAvatarsUrl`) na `<server>/avatar` – viz
-//! [`super::platform`] a [`super::gameplay`]. Přesný formát
-//! cesty, jakou klient avatar vyžádá (Origin formát), zatím
-//! neznáme; catch-all pod `/avatar/` proto každou neznámou
-//! cestu zaloguje (info, včetně query) a pokusí se z ní
-//! vytáhnout ID hráče. Při reálném testu s klientem tak
-//! v konzoli/logu uvidíme formát a půjde doladit.
+//! (`OriginAvatarsUrl`) na kořen tohoto serveru – viz
+//! [`super::platform`] a [`super::gameplay`]. Původní Origin
+//! adresa je taky kořen hostitele bez cesty; klient si k ní
+//! sám přidá `/avatar/user/<id>/avatars?size=…` (živě
+//! ověřeno). Starší základna `<server>/avatar` vedla na
+//! dvojitou cestu `/avatar/avatar/user/…`, která se pro
+//! už spuštěné klienty obsluhuje taky. Jiné neznámé tvary
+//! cest catch-all pod `/avatar/` zaloguje (info, včetně
+//! query) a pokusí se z nich vytáhnout ID hráče.
 //!
 //! Při `avatars_enabled = false` endpoint vrací 404 a adresy
 //! pro klienta zůstávají původní EA Origin URL.
@@ -44,16 +48,17 @@ pub fn router() -> Router<AppState> {
         .route("/avatar/{*rest}", get(avatar_catch_all))
 }
 
-/// Základní URL avatar služby pro herního klienta
-/// (`<server>/avatar`), nebo `None`, když jsou avatary
-/// vypnuté a má zůstat původní Origin adresa.
+/// Základní URL avatar služby pro herního klienta: kořen
+/// serveru bez cesty, jako původní Origin adresa. Klient
+/// si k základu sám přidá `/avatar/user/<id>/avatars?…`;
+/// základna s `/avatar` navíc vedla na dvojitou cestu.
+/// `None`, když jsou avatary vypnuté a má zůstat původní
+/// Origin adresa.
 pub fn avatar_base_url(state: &AppState) -> Option<String> {
-    state.config.avatars_enabled.then(|| {
-        format!(
-            "http://{}:{}/avatar",
-            state.config.ip, state.config.listen_port
-        )
-    })
+    state
+        .config
+        .avatars_enabled
+        .then(|| format!("http://{}:{}", state.config.ip, state.config.listen_port))
 }
 
 fn not_found() -> Response {
@@ -136,8 +141,10 @@ fn path_size(rest: &str) -> Option<u32> {
     })
 }
 
-/// Obrázek hráče: nahraný soubor (PNG jako čtverec o dané
-/// straně), jinak výchozí PNG s iniciálou.
+/// Obrázek hráče: nahraný soubor dekódovaný jako čtvercové
+/// PNG o dané straně, jinak výchozí PNG s iniciálou.
+/// Nedekódovatelný nahraný soubor se nikdy neservíruje
+/// v původní podobě – klient ho ve hře nezobrazil.
 fn serve_avatar(
     state: &AppState,
     user: Option<&UserRecord>,
@@ -148,14 +155,13 @@ fn serve_avatar(
         && let Some((path, kind)) = avatar::existing_avatar(&state.config.data_directory, mayhem_id)
         && let Ok(bytes) = std::fs::read(&path)
     {
-        if kind == avatar::AvatarKind::Png
-            && let Some(square) = avatar::square_png(&bytes, size)
-        {
+        if let Some(square) = avatar::square_avatar_png(&bytes, kind, size) {
             return image_response(request_headers, "image/png", square);
         }
-        // JPEG/WebP (a PNG v nepodporovaném kódování) bez
-        // dekodéru: původní soubor, jen s ETag/cache.
-        return image_response(request_headers, kind.content_type(), bytes);
+        tracing::warn!(
+            ?kind,
+            "avatar: nahraný obrázek nejde dekódovat, servíruju výchozí PNG"
+        );
     }
     let username = user.and_then(|u| u.user_name.as_deref());
     image_response(
@@ -219,6 +225,29 @@ async fn avatar_catch_all(
             serve_avatar(&state, user.as_ref(), size, &headers)
         })
         .await;
+    }
+    // Origin tvar herního klienta:
+    // /avatar/user/<id>/avatars?size=… (rest je bez
+    // úvodního /avatar), legacy dvojitá cesta ze starší
+    // základny /avatar/avatar/user/<id>/avatars a prázdné
+    // ID před přihlášením (/avatar/user//avatars) – to
+    // dostane výchozí obrázek, ne 404 ani log o neznámém
+    // formátu.
+    let origin_rest = rest.strip_prefix("avatar/").unwrap_or(&rest);
+    if let Some(after_user) = origin_rest.strip_prefix("user/") {
+        let mut segments = after_user.split('/');
+        let id = strip_image_extension(segments.next().unwrap_or("")).to_owned();
+        if segments.next() == Some("avatars") {
+            return blocking(move || {
+                let user = if id.is_empty() {
+                    None
+                } else {
+                    state.db.user_by_mayhem_or_user_id(&id).ok().flatten()
+                };
+                serve_avatar(&state, user.as_ref(), size, &headers)
+            })
+            .await;
+        }
     }
     // Neznámý tvar cesty = nejspíš herní klient ve formátu
     // Origin avatar služby. Zaloguj přesnou cestu i query,

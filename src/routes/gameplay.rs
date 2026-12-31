@@ -101,7 +101,8 @@ pub async fn client_config(State(state): State<AppState>) -> Response {
             }
         };
         // OriginAvatarsUrl: při zapnutých avatarech přepiš
-        // EA Origin adresu na tento server (/avatar), jinak
+        // EA Origin adresu na kořen tohoto serveru
+        // (klient si sám přidá /avatar/user/…), jinak
         // nech původní hodnotu ze souboru.
         let avatar_url = super::avatar::avatar_base_url(&state);
         let message = data::ClientConfigResponse {

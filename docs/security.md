@@ -269,10 +269,18 @@ hodnoty chování hry nemění:
   zapnutý alias upozorní varováním.
 - Avatary se servírují jako čtvercové PNG ve velikostech
   32/64/128/256/512 px (`GET /avatar/<mayhemId>?size=128`,
-  případně segment cesty `128x128`). Nahrané PNG se ořízne
-  na čtverec a převzorkuje; JPEG/WebP a PNG v nepodporovaném
-  kódování (paleta, prokládání) jdou bez dekodéru v původní
-  podobě. Výchozí avatar je PNG s iniciálou místo SVG.
+  případně segment cesty `128x128`). Nahrané PNG/JPEG/WebP
+  se dekóduje čistě Rust dekodéry (zune-jpeg bez SIMD
+  features a s vypnutými unsafe cestami, image-webp),
+  ořízne na čtverec a převzorkuje; při selhání dekódování
+  se servíruje výchozí PNG s iniciálou, nikdy původní
+  soubor. Základna avatar služby pro herního klienta je
+  kořen serveru bez cesty jako původní Origin adresa,
+  klient si sám přidá `/avatar/user/<id>/avatars?size=…`;
+  legacy dvojitá cesta `/avatar/avatar/user/…` se
+  obsluhuje taky a prázdné ID před přihlášením dostane
+  výchozí obrázek. Malé hodnoty `size=1`–`5` jsou výčtové
+  velikosti Origin služby (po řadě 32–512 px), ne pixely.
   Odpověď má `ETag` a `Cache-Control: public, max-age=300`,
   `If-None-Match` vrací 304.
 - `friend_read_auth_mode = "log"` – čtení seznamu přátel a

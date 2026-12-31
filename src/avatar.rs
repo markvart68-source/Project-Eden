@@ -6,17 +6,21 @@
 //! ve velikostech [`AVATAR_SIZES`] (`?size=`), výchozí
 //! avatar je PNG s iniciálou
 //! (viz [`crate::routes::avatar`]); hernímu klientovi se adresa
-//! avatar služby přepisuje na tento server v directions
+//! avatar služby přepisuje na kořen tohoto serveru v directions
 //! (`avatars.url`) a ClientConfig (`OriginAvatarsUrl`), místo
 //! původního EA Origin (`m.avatar.dm.origin.com`), kde naši
-//! hráči neexistují. Vypnout jde přes `avatars_enabled = false`
+//! hráči neexistují. Klient si k základu sám přidá
+//! `/avatar/user/<id>/avatars?size=…`; legacy dvojitá cesta
+//! `/avatar/avatar/user/<id>/avatars` ze starších základen
+//! se obsluhuje taky. Vypnout jde přes `avatars_enabled = false`
 //! v konfiguraci – pak se adresy nechají původní a endpoint
 //! vrací 404.
 //!
-//! Přesný formát cesty, jakou herní klient avatar vyžádá,
-//! zatím neznáme (ověří se až při reálném testu s klientem);
-//! catch-all routa pod `/avatar/` proto každou takovou cestu
-//! zaloguje a pokusí se z ní vytáhnout ID hráče.
+//! Nahrané PNG/JPEG/WebP se dekódují na serveru a vždy se
+//! servírují jako čtvercové PNG o požadované straně; když
+//! dekódování selže, servíruje se výchozí PNG, nikdy původní
+//! soubor (klient progresivní JPEG v jiném než čtvercovém
+//! rozměru ve hře nezobrazil).
 
 use std::path::{Path, PathBuf};
 
@@ -37,14 +41,6 @@ impl AvatarKind {
             Self::Png => "png",
             Self::Jpeg => "jpg",
             Self::WebP => "webp",
-        }
-    }
-
-    pub fn content_type(self) -> &'static str {
-        match self {
-            Self::Png => "image/png",
-            Self::Jpeg => "image/jpeg",
-            Self::WebP => "image/webp",
         }
     }
 
@@ -170,41 +166,128 @@ pub const AVATAR_SIZES: [u32; 5] = [32, 64, 128, 256, 512];
 /// Výchozí velikost avataru bez udané `size`.
 pub const DEFAULT_AVATAR_SIZE: u32 = 256;
 
-/// Nejbližší podporovaná velikost avataru.
+/// Podporovaná velikost avataru pro požadavek klienta.
+/// Malé hodnoty 1–5 nejsou pixely, ale výčtové velikosti
+/// Origin avatar služby (živý klient posílá `?size=1`):
+/// mapují se po řadě na [`AVATAR_SIZES`], takže `size=1`
+/// je nejmenší 32 px, ne 1 px. Větší hodnoty jsou pixely
+/// a zaokrouhlí se na nejbližší podporovanou stranu.
 pub fn normalize_avatar_size(requested: Option<u32>) -> u32 {
     let Some(requested) = requested.filter(|size| *size > 0) else {
         return DEFAULT_AVATAR_SIZE;
     };
+    if requested <= AVATAR_SIZES.len() as u32 {
+        return AVATAR_SIZES[(requested - 1) as usize];
+    }
     AVATAR_SIZES
         .into_iter()
         .min_by_key(|size| size.abs_diff(requested))
         .unwrap_or(DEFAULT_AVATAR_SIZE)
 }
 
-/// Nahraný PNG avatar jako čtvercové PNG o dané straně:
-/// středový ořez na čtverec a převzorkování (průměr plochy
-/// při zmenšování, nejbližší soused při zvětšování).
-/// `None`, když PNG neumíme dekódovat (jiný než 8bit
-/// RGB/RGBA neprokládaný formát, obří rozměry) – volající
-/// pak servíruje původní soubor beze změny. JPEG/WebP se
-/// bez další závislosti dekódovat nedají a servírují se
-/// vždy v původní podobě.
-pub fn square_png(bytes: &[u8], size: u32) -> Option<Vec<u8>> {
-    // Rozměry z IHDR ještě před dekódováním: 1 MiB upload
-    // by jinak mohl deklarovat obří plátno (dekompresní
-    // bomba v paměti).
-    if bytes.len() < 24 || &bytes[12..16] != b"IHDR" {
-        return None;
+/// Max. strana nahraného avataru po dekódování; větší
+/// obrázky se neservírují (dekompresní bomba v paměti:
+/// 1 MiB upload by jinak mohl deklarovat obří plátno).
+const MAX_AVATAR_DIMENSION: u32 = 4096;
+/// Max. počet pixelů nahraného avataru po dekódování.
+const MAX_AVATAR_PIXELS: u64 = 16_777_216;
+
+fn avatar_dimensions_ok(width: u32, height: u32) -> bool {
+    width > 0
+        && height > 0
+        && width <= MAX_AVATAR_DIMENSION
+        && height <= MAX_AVATAR_DIMENSION
+        && u64::from(width) * u64::from(height) <= MAX_AVATAR_PIXELS
+}
+
+/// Dekódovaný avatar jako RGBA obrázek, `None` při
+/// nepodporovaném kódování, poškozených datech nebo
+/// překročení limitů rozměrů.
+fn decode_avatar(bytes: &[u8], kind: AvatarKind) -> Option<crate::town_viewer_dlc::RgbaImage> {
+    match kind {
+        AvatarKind::Png => {
+            // Rozměry z IHDR ještě před dekódováním.
+            if bytes.len() < 24 || &bytes[12..16] != b"IHDR" {
+                return None;
+            }
+            let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+            let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+            if !avatar_dimensions_ok(width, height) {
+                return None;
+            }
+            let image = crate::title_screen_mod::decode_png(bytes).ok()?;
+            (image.width == width && image.height == height).then_some(image)
+        }
+        AvatarKind::Jpeg => {
+            // Čistě Rust dekodér bez SIMD features; unsafe
+            // cesty se navíc vypínají volbou, aby se
+            // neporušilo forbid(unsafe_code) projektu.
+            // Progresivní JPEG (SOF2) dekóduje stejně jako
+            // baseline.
+            use zune_jpeg::zune_core::{
+                bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions,
+            };
+            let options = DecoderOptions::default()
+                .jpeg_set_out_colorspace(ColorSpace::RGBA)
+                .set_max_width(MAX_AVATAR_DIMENSION as usize)
+                .set_max_height(MAX_AVATAR_DIMENSION as usize)
+                .set_use_unsafe(false);
+            let mut decoder =
+                zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+            decoder.decode_headers().ok()?;
+            let info = decoder.info()?;
+            let (width, height) = (u32::from(info.width), u32::from(info.height));
+            if !avatar_dimensions_ok(width, height) {
+                return None;
+            }
+            let pixels = decoder.decode().ok()?;
+            let expected = (width as usize)
+                .checked_mul(height as usize)?
+                .checked_mul(4)?;
+            (pixels.len() == expected).then_some(crate::town_viewer_dlc::RgbaImage {
+                width,
+                height,
+                pixels,
+            })
+        }
+        AvatarKind::WebP => {
+            // Čistě Rust dekodér (image-rs), lossy i lossless,
+            // animovaný WebP dá první snímek.
+            let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+            let (width, height) = decoder.dimensions();
+            if !avatar_dimensions_ok(width, height) {
+                return None;
+            }
+            let has_alpha = decoder.has_alpha();
+            let mut raw = vec![0; decoder.output_buffer_size()?];
+            decoder.read_image(&mut raw).ok()?;
+            let pixels = if has_alpha {
+                raw
+            } else {
+                // RGB -> RGBA s neprůhlednou alfou.
+                let mut rgba = Vec::with_capacity(raw.len() / 3 * 4);
+                for rgb in raw.as_chunks::<3>().0 {
+                    rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+                }
+                rgba
+            };
+            let expected = (width as usize)
+                .checked_mul(height as usize)?
+                .checked_mul(4)?;
+            (pixels.len() == expected).then_some(crate::town_viewer_dlc::RgbaImage {
+                width,
+                height,
+                pixels,
+            })
+        }
     }
-    let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
-    let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
-    if width == 0 || height == 0 || width > 4096 || height > 4096 {
-        return None;
-    }
-    if u64::from(width) * u64::from(height) > 16_777_216 {
-        return None;
-    }
-    let image = crate::title_screen_mod::decode_png(bytes).ok()?;
+}
+
+/// Středový ořez dekódovaného obrázku na čtverec a
+/// převzorkování na danou stranu (průměr plochy při
+/// zmenšování, nejbližší soused při zvětšování), zakódované
+/// jako PNG.
+fn square_rgba_png(image: &crate::town_viewer_dlc::RgbaImage, size: u32) -> Vec<u8> {
     let side = image.width.min(image.height);
     let offset_x = (image.width - side) / 2;
     let offset_y = (image.height - side) / 2;
@@ -237,7 +320,22 @@ pub fn square_png(bytes: &[u8], size: u32) -> Option<Vec<u8>> {
             }
         }
     }
-    Some(crate::town_viewer_dlc::encode_png(&out))
+    crate::town_viewer_dlc::encode_png(&out)
+}
+
+/// Nahraný avatar (PNG/JPEG/WebP) jako čtvercové PNG o dané
+/// straně. `None`, když obrázek neumíme dekódovat
+/// (nepodporované kódování, poškozená data, obří rozměry) –
+/// volající pak servíruje výchozí PNG, nikdy původní soubor.
+pub fn square_avatar_png(bytes: &[u8], kind: AvatarKind, size: u32) -> Option<Vec<u8>> {
+    let image = decode_avatar(bytes, kind)?;
+    Some(square_rgba_png(&image, size))
+}
+
+/// Nahraný PNG avatar jako čtvercové PNG o dané straně
+/// (zkratka pro [`square_avatar_png`] s PNG vstupem).
+pub fn square_png(bytes: &[u8], size: u32) -> Option<Vec<u8>> {
+    square_avatar_png(bytes, AvatarKind::Png, size)
 }
 
 /// Barva pozadí výchozího avataru (deterministicky podle
@@ -580,6 +678,73 @@ mod tests {
         // Nedekódovatelné / ne-PNG vstupy vrací None.
         assert!(square_png(b"not a png", 32).is_none());
         assert!(square_png(JPEG, 32).is_none());
+    }
+
+    #[test]
+    fn normalize_avatar_size_maps_origin_enum() {
+        // Origin výčtové velikosti, ne pixely: živý klient
+        // posílá ?size=1 a čeká nejmenší avatar, ne 1 px.
+        assert_eq!(normalize_avatar_size(Some(1)), 32);
+        assert_eq!(normalize_avatar_size(Some(2)), 64);
+        assert_eq!(normalize_avatar_size(Some(3)), 128);
+        assert_eq!(normalize_avatar_size(Some(4)), 256);
+        assert_eq!(normalize_avatar_size(Some(5)), 512);
+        // Pixely se dál zaokrouhlují na nejbližší stranu.
+        assert_eq!(normalize_avatar_size(Some(64)), 64);
+        assert_eq!(normalize_avatar_size(Some(100)), 128);
+    }
+
+    fn decode_fixture(base64: &str) -> Vec<u8> {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD
+            .decode(base64)
+            .unwrap()
+    }
+
+    #[test]
+    fn square_avatar_png_decodes_progressive_jpeg_and_webp() {
+        // 8x4 obrázek, levá polovina červená, pravá modrá;
+        // středový ořez 4x4 má vlevo červenou, vpravo modrou.
+        // Progresivní JPEG (SOF2) jako nahraný avatar z VPS,
+        // který klient v původní podobě nezobrazil.
+        let jpeg = decode_fixture(
+            "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYHCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgr/wgARCAAEAAgDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAVAQEBAAAAAAAAAAAAAAAAAAAGCP/aAAwDAQACEAMQAAABmgVSg//EABUQAQEAAAAAAAAAAAAAAAAAAAAG/9oACAEBAAEFAqp//8QAGhEAAAcAAAAAAAAAAAAAAAAAAAMEBzeDs//aAAgBAwEBPwF35EW15Fj/xAAaEQAABwAAAAAAAAAAAAAAAAAAAwQHN4Oz/9oACAECAQE/AWSjFBbsYP/EABcQAAMBAAAAAAAAAAAAAAAAAAADgsH/2gAIAQEABj8CRWH/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/IX//2gAMAwEAAgADAAAAEAP/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/ED3/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EDf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EAf/2Q==",
+        );
+        assert_eq!(detect_kind(&jpeg), Some(AvatarKind::Jpeg));
+        let square = square_avatar_png(&jpeg, AvatarKind::Jpeg, 32).unwrap();
+        let decoded = crate::title_screen_mod::decode_png(&square).unwrap();
+        assert_eq!((decoded.width, decoded.height), (32, 32));
+        // JPEG je ztrátový, barvy jen přibližně.
+        assert!(
+            decoded.pixels[0] > 200 && decoded.pixels[2] < 80,
+            "{:?}",
+            &decoded.pixels[0..4]
+        );
+        let right = (31 * 4) as usize;
+        assert!(
+            decoded.pixels[right] < 80 && decoded.pixels[right + 2] > 200,
+            "{:?}",
+            &decoded.pixels[right..right + 4]
+        );
+
+        // WebP lossless (s alfou) i lossy (bez alfy).
+        for fixture in [
+            "UklGRh4AAABXRUJQVlA4TBIAAAAvB8AAAA8Q87//8x8O+hDR/wA=",
+            "UklGRl4AAABXRUJQVlA4IFIAAABwAwCdASoIAAQAAIAIJagCdLoB+AH6gUoD8AK7/3AAEYHcmAAA/v9JZ/+9/yT/+qLerD79ye5js1nnkH/+6z//3o7K5GJyvGZWZsfKrz+3wAAA",
+        ] {
+            let webp = decode_fixture(fixture);
+            assert_eq!(detect_kind(&webp), Some(AvatarKind::WebP));
+            let square = square_avatar_png(&webp, AvatarKind::WebP, 64).unwrap();
+            let decoded = crate::title_screen_mod::decode_png(&square).unwrap();
+            assert_eq!((decoded.width, decoded.height), (64, 64));
+            assert!(decoded.pixels[0] > 200 && decoded.pixels[2] < 80);
+            assert_eq!(decoded.pixels[3], 255);
+        }
+
+        // Poškozené JPEG/WebP vrací None (volající servíruje
+        // výchozí PNG, ne původní soubor).
+        assert!(square_avatar_png(JPEG, AvatarKind::Jpeg, 32).is_none());
+        assert!(square_avatar_png(WEBP, AvatarKind::WebP, 32).is_none());
     }
 
     #[test]

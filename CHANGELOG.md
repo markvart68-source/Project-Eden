@@ -4,6 +4,27 @@
 
 ### Fixed
 
+- Player avatars now show in the game client. An uploaded
+  progressive JPEG (960x939 on the live server) was served
+  to the client in its original form because only PNG was
+  cropped/resized; the client requested it and got HTTP
+  200, but never displayed it. Uploaded PNG/JPEG/WebP are
+  now decoded on the server with pure-Rust decoders
+  (zune-jpeg without SIMD features and with unsafe paths
+  disabled, image-webp), centre-cropped and served as
+  square PNG at the requested size; on decode failure the
+  default initial PNG is served instead of the original
+  file. The avatar service base URL rewritten for the
+  client (directions `avatars.url`, ClientConfig
+  `OriginAvatarsUrl`) is now the server root without a
+  path, like the original Origin address, so the client
+  builds `/avatar/user/<id>/avatars?size=…` instead of the
+  doubled `/avatar/avatar/user/…`; the legacy doubled path
+  and an empty id before login are still served. Small
+  `size=1`–`5` values are treated as Origin enum sizes
+  (32–512 px in order), not pixels. Live verification in
+  the client is still pending.
+
 - Logging in with an existing email account now takes
   over the anonymous town from the same device. The real
   client sends no `sig`/`advertisingId` with `prog_reg`,

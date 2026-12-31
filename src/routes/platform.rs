@@ -108,7 +108,8 @@ async fn direction(state: AppState, platform: String) -> Response {
                         // Avatary: klient si je tahá z avatars.url
                         // (původně EA Origin, kde naši hráči
                         // neexistují). Při zapnutých avatarech
-                        // míří na tento server (/avatar), při
+                        // míří na kořen tohoto serveru (klient si
+                        // sám přidá /avatar/user/…), při
                         // vypnutých zůstane původní Origin adresa.
                         if item.get("key").and_then(Value::as_str) == Some("avatars.url") {
                             if let Some(avatar_url) = super::avatar::avatar_base_url(&state) {

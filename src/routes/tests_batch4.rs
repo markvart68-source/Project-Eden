@@ -221,14 +221,56 @@ async fn avatar_default_png_sizes_etag_and_uploaded_square() {
     assert_eq!(&body[16..20], &32u32.to_be_bytes());
     assert_eq!(&body[20..24], &32u32.to_be_bytes());
 
-    // JPEG bez dekodéru jde v původní podobě, ale s ETag.
+    // Nedekódovatelný JPEG se nikdy neservíruje v původní
+    // podobě, ale jako výchozí PNG s ETag.
     let jpeg = b"\xff\xd8\xff\xe0rest-of-jpeg";
     crate::avatar::store_avatar(&fx.state.config.data_directory, "222", jpeg).unwrap();
     let (status, headers, body) = call(&fx.app, "GET", "/avatar/222", &[], Body::empty()).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers["content-type"], "image/jpeg");
-    assert_eq!(body, jpeg);
+    assert_eq!(headers["content-type"], "image/png");
+    assert!(body.starts_with(b"\x89PNG\r\n\x1a\n"));
     assert!(headers.contains_key("etag"));
+}
+
+#[tokio::test]
+async fn avatar_origin_path_legacy_double_empty_id_and_enum_size() {
+    let fx = fixture(|_| {});
+    // Nahraný progresivní JPEG (8x4) jako na VPS: klient
+    // ho v původní podobě ve hře nezobrazil, server ho
+    // proto dekóduje na čtvercové PNG.
+    use base64::Engine as _;
+    let jpeg = base64::engine::general_purpose::STANDARD
+        .decode(
+            "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYHCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgr/wgARCAAEAAgDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAVAQEBAAAAAAAAAAAAAAAAAAAGCP/aAAwDAQACEAMQAAABmgVSg//EABUQAQEAAAAAAAAAAAAAAAAAAAAG/9oACAEBAAEFAqp//8QAGhEAAAcAAAAAAAAAAAAAAAAAAAMEBzeDs//aAAgBAwEBPwF35EW15Fj/xAAaEQAABwAAAAAAAAAAAAAAAAAAAwQHN4Oz/9oACAECAQE/AWSjFBbsYP/EABcQAAMBAAAAAAAAAAAAAAAAAAADgsH/2gAIAQEABj8CRWH/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/IX//2gAMAwEAAgADAAAAEAP/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/ED3/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EDf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EAf/2Q==",
+        )
+        .unwrap();
+    crate::avatar::store_avatar(&fx.state.config.data_directory, "111", &jpeg).unwrap();
+
+    // Origin tvar cesty, size=1 je výčtová velikost (32 px).
+    for uri in [
+        "/avatar/user/111/avatars?size=1",
+        // Legacy dvojitá cesta ze starší základny.
+        "/avatar/avatar/user/111/avatars?size=1",
+    ] {
+        let (status, headers, body) = call(&fx.app, "GET", uri, &[], Body::empty()).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(headers["content-type"], "image/png", "{uri}");
+        assert_eq!(&body[16..20], &32u32.to_be_bytes(), "{uri}");
+        assert_eq!(&body[20..24], &32u32.to_be_bytes(), "{uri}");
+    }
+
+    // Prázdné ID před přihlášením: výchozí PNG, ne 404.
+    let (status, headers, body) = call(
+        &fx.app,
+        "GET",
+        "/avatar/user//avatars?size=1",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "image/png");
+    assert_eq!(&body[16..20], &32u32.to_be_bytes());
 }
 
 #[tokio::test]

@@ -2252,7 +2252,12 @@ async fn player_avatars_upload_serve_and_game_urls() {
             Some("image/png"),
             "{uri}"
         );
-        assert_eq!(response.body, PNG, "{uri}");
+        // Fake PNG nejde dekódovat: servíruje se výchozí
+        // čtvercové PNG, nikdy původní soubor.
+        assert!(response.body.starts_with(b"\x89PNG\r\n\x1a\n"), "{uri}");
+        assert_ne!(response.body, PNG, "{uri}");
+        assert_eq!(&response.body[16..20], &256u32.to_be_bytes(), "{uri}");
+        assert_eq!(&response.body[20..24], &256u32.to_be_bytes(), "{uri}");
     }
 
     // Catch-all ve formátu herního klienta: ID se vytáhne z cesty.
@@ -2276,7 +2281,8 @@ async fn player_avatars_upload_serve_and_game_urls() {
     )
     .await;
     assert_eq!(response.status, StatusCode::OK);
-    assert_eq!(response.body, PNG);
+    assert!(response.body.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(&response.body[16..20], &64u32.to_be_bytes());
     // Neznámé ID v catch-allu dostane výchozí obrázek, ne 404.
     let response = call(
         &fx.app,
@@ -2337,7 +2343,9 @@ async fn player_avatars_upload_serve_and_game_urls() {
         .iter()
         .find(|item| item["key"] == "avatars.url")
         .unwrap();
-    assert_eq!(avatars["value"], "http://127.0.0.1:4242/avatar");
+    // Základna je kořen serveru bez /avatar, klient si
+    // cestu /avatar/user/… přidává sám.
+    assert_eq!(avatars["value"], "http://127.0.0.1:4242");
     let mayhem = server_data
         .iter()
         .find(|item| item["key"] == "mayhem.url")
@@ -2364,7 +2372,7 @@ async fn player_avatars_upload_serve_and_game_urls() {
         .unwrap();
     assert_eq!(
         origin_avatars.value.as_deref(),
-        Some("http://127.0.0.1:4242/avatar")
+        Some("http://127.0.0.1:4242")
     );
 
     // Smazání avataru: soubor pryč, endpoint zase výchozí PNG.
