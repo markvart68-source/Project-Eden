@@ -471,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "project-eden-apk-patcher"
-version = "0.1.0-alpha.31"
+version = "0.1.0-alpha.32"
 dependencies = [
  "aes",
  "cbc",

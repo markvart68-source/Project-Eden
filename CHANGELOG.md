@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.0-alpha.32 — 2026-12-31
+
 ### Fixed
 
 - Friends no longer show twice in game (Neighbor and
