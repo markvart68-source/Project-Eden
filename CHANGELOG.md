@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.0-alpha.29 — 2026-12-31
+
 ### Fixed
 
 - Player avatars now show in the game client. An uploaded
