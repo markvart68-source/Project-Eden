@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Fixed
+
+- Friends no longer show twice in game (Neighbor and
+  Origin Friends not in game at the same time):
+  `friendData` pairs now carry `externalId` equal to the
+  friend's MayhemId, matching `userId`/`personaId` in the
+  friends list, so the client can pair the Origin friend
+  with the in-game neighbor. Both `friendData` and the
+  friends list also deduplicate by MayhemId.
+
 ## v0.1.0-alpha.31 — 2026-12-31
 
 ### Fixed

@@ -133,7 +133,12 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
   passthrough klientových dat, server ho nikdy nevytváří
   ani neplní a žádné odměny za fake friend nevznikají.
   Existující cizí hráč své eventy dál vydá jen vlastníkovi. friendData je deterministická
-  (nejstarší vztahy první, strop 50), vrací i přátele bez
+  (nejstarší vztahy první, strop 50), deduplikuje podle
+  MayhemId a `externalId` plní stejným MayhemId jako
+  `userId`/`personaId` seznamu přátel, aby klient přítele
+  nespárovaného neukázal zároveň jako Neighbor i Origin
+  Friends not in game; seznam přátel deduplikuje taky.
+  Vrací i přátele bez
   landu/friendData s minimálními daty a počet akcí přátel
   (`allFriendActionsCount`) se plní i vlastníkovi; návštěvy
   a akce v DB se po 90 dnech uklízejí. Zrušení odeslané

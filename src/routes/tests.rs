@@ -1313,6 +1313,10 @@ async fn batch3_friends_events_hardening() {
     let response = data::GetFriendDataResponse::decode(body.as_slice()).unwrap();
     assert_eq!(response.friend_data.len(), 1);
     assert_eq!(response.friend_data[0].friend_id.as_deref(), Some("222"));
+    // externalId shodné s userId/personaId seznamu přátel,
+    // jinak klient přítele ukáže jako Neighbor i Origin
+    // Friends not in game zároveň.
+    assert_eq!(response.friend_data[0].external_id.as_deref(), Some("222"));
     let friend_data = response.friend_data[0].friend_data.as_ref().unwrap();
     assert_eq!(friend_data.name.as_deref(), Some("Marge"));
     assert_eq!(friend_data.level, Some(1));
