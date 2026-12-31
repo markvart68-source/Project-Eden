@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Logging in with an existing email account now takes
+  over the anonymous town from the same device. The real
+  client sends no `sig`/`advertisingId` with `prog_reg`,
+  so registration of an existing email correctly returns
+  409, the verification code arrives, but the following
+  `mobile_ea_account` login only rewrote the device
+  binding and the player landed in the registered
+  account's empty/new town while the anonymous town was
+  orphaned. After the code is verified, the device
+  (`advertisingId` from the encoded `sig`) anonymous town
+  is merged into the registered account, including
+  currency, donuts and avatar, when the registered town
+  is missing/empty/minimal or a fresh level-2-or-lower
+  town created after the more advanced anonymous town
+  was last saved; the previous registered town is backed
+  up first. Two advanced towns are never silently
+  overwritten: the device binding stays with the
+  anonymous account and the conflict is logged/audited.
+  After a merge the device binding moves to the
+  registered account, so anonymous login returns it
+  instead of the orphaned town.
+
 ## v0.1.0-alpha.28 — 2026-12-31
 
 ### Fixed

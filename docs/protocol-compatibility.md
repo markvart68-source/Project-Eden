@@ -27,6 +27,22 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
   zařízení (token/advertisingId) převede na registrovaný se
   zachováním města a pošle ověřovací kód. Opakovaná registrace
   bez vazby na existující účet vrací 409 a tokeny nevydá.
+  Reálný klient 4.69.5 při `prog_reg` neposílá `sig` ani
+  `advertisingId`; zařízení prozradí až zakódované `sig`
+  (`email`, `cred`, `advertisingId`) při
+  `mobile_ea_account` přihlášení. Když už registrovaný účet
+  existuje zvlášť, po ověření kódu se anonymní město
+  zařízení sloučí do registrovaného účtu (včetně měny,
+  donutů a avataru), pokud registrované město chybí, je
+  prázdné/minimální, nebo jde o čerstvé město do úrovně 2
+  vzniklé po posledním uložení pokročilejšího anonymního
+  města; původní registrované město se před přepisem
+  zálohuje do historie. Dvě pokročilá města se tiše
+  nepřepíšou: vazba zařízení zůstane anonymnímu účtu a
+  konflikt se zaloguje/audituje pro ruční řešení. Po
+  sloučení se `advertisingId` od anonymního účtu odpojí,
+  takže anonymní přihlášení zařízení vrátí registrovaný
+  účet; anonymní účet i soubory zůstávají jako záloha.
   Ověřovací kód z `progreg/code` se odesílá přes TSTO API
   (`use_tsto_api`, reqwest, `POST https://tsto.app/api/auth/sendCode`
   dle dokumentace https://tsto.app/docs; z odpovědi se ukládá

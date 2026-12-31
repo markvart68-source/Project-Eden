@@ -1477,14 +1477,57 @@ impl Database {
         &self,
         advertising_id: &str,
     ) -> Result<Option<UserRecord>, DbError> {
+        // Starší verze mohla při EA loginu zapsat stejné
+        // zařízení i registrovanému účtu vedle anonymního.
+        // Deterministicky preferuj anonymní účet: anonymní
+        // přihlášení tak dál vrátí jeho město a vazba
+        // registrace nemůže vydat tokeny registrovaného
+        // účtu jen podle zařízení. Po sloučení se vazba
+        // anonymního účtu smaže a zařízení patří
+        // registrovanému účtu.
         self.query_user(
             "SELECT MayhemId, UserId, UserName, UserEmail, UserCred,
                     UserAccessToken, UserAccessCode, UserRefreshToken,
                     SessionId, SessionKey, WholeLandToken,
                     LandSavePath, CurrencySavePath, AdvertisingId, LastPlayedTime
-             FROM UserData WHERE AdvertisingId = ?1 LIMIT 1",
+             FROM UserData WHERE AdvertisingId = ?1
+             ORDER BY CASE WHEN UserEmail IS NULL OR TRIM(UserEmail) = '' THEN 0 ELSE 1 END,
+                      UserId DESC
+             LIMIT 1",
             params![advertising_id],
         )
+    }
+
+    /// Anonymní účet zařízení pro převod/sloučení města.
+    /// Registrovaný účet se stejným `advertisingId` se sem
+    /// nikdy nevrátí.
+    pub fn anonymous_user_by_advertising_id(
+        &self,
+        advertising_id: &str,
+    ) -> Result<Option<UserRecord>, DbError> {
+        self.query_user(
+            "SELECT MayhemId, UserId, UserName, UserEmail, UserCred,
+                    UserAccessToken, UserAccessCode, UserRefreshToken,
+                    SessionId, SessionKey, WholeLandToken,
+                    LandSavePath, CurrencySavePath, AdvertisingId, LastPlayedTime
+             FROM UserData
+             WHERE AdvertisingId = ?1
+               AND (UserEmail IS NULL OR TRIM(UserEmail) = '')
+             ORDER BY UserId DESC
+             LIMIT 1",
+            params![advertising_id],
+        )
+    }
+
+    /// Odpojí zařízení od účtu po sloučení anonymního
+    /// města do registrovaného účtu. Samotný anonymní účet
+    /// i jeho soubory zůstávají jako záloha pro admina.
+    pub fn clear_advertising_id(&self, mayhem_id: &str) -> Result<(), DbError> {
+        self.lock().execute(
+            "UPDATE UserData SET AdvertisingId = NULL WHERE MayhemId = ?1",
+            params![mayhem_id],
+        )?;
+        Ok(())
     }
 
     pub fn update_advertising_id_by_email(

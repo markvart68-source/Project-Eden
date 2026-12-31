@@ -709,6 +709,186 @@ async fn game_registration_dedupes_converts_anonymous_and_code_is_one_time() {
     );
 }
 
+fn merge_town_bytes(mayhem_id: &str, level: u32) -> Vec<u8> {
+    data::LandMessage {
+        id: Some(mayhem_id.to_owned()),
+        friend_data: Some(data::land_message::FriendData {
+            level: Some(level as i32),
+            ..Default::default()
+        }),
+        user_data: Some(data::land_message::UserData {
+            level: Some(level),
+            ..Default::default()
+        }),
+        building_data: vec![data::land_message::BuildingData {
+            header: Some(data::land_message::EntityHeader { id: Some(1) }),
+            building: Some(1),
+            build_state: Some(5),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+    .encode_to_vec()
+}
+
+#[tokio::test]
+async fn existing_email_login_merges_anonymous_town_after_code() {
+    let (base_url, _requests) = tsto_mock(24680).await;
+    let fx = tsto_fixture(base_url);
+
+    // Anonymní město zařízení, úroveň 4.
+    let anon_uri = format!(
+        "/connect/auth?response_type=code%20lnglv_token&authenticator_login_type=mobile_anonymous&sig={}",
+        sig(r#"{"advertisingId":"device-merge"}"#)
+    );
+    let (status, _) = call(&fx.app, "GET", &anon_uri, &[], Body::empty()).await;
+    assert_eq!(status, StatusCode::OK);
+    let anon = fx
+        .state
+        .db
+        .anonymous_user_by_advertising_id("device-merge")
+        .unwrap()
+        .unwrap();
+    let anon_id = anon.mayhem_id.clone().unwrap();
+    let anon_land = PathBuf::from(anon.land_save_path.clone().unwrap());
+    let anon_town = merge_town_bytes(&anon_id, 4);
+    std::fs::write(&anon_land, &anon_town).unwrap();
+    std::fs::write(
+        anon_land.parent().unwrap().join("donuts.txt"),
+        "balance=42\n",
+    )
+    .unwrap();
+
+    // Registrovaný účet vznikl zvlášť. Reálný klient při
+    // prog_reg neposílá sig/advertisingId, takže opakovaná
+    // registrace existujícího e-mailu skončí 409.
+    let register_uri =
+        "/connect/auth?response_type=code&prog_reg=true&email=homer@example.cz&platform=android";
+    let (status, _) = call(&fx.app, "GET", register_uri, &[], Body::empty()).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(&fx.app, "GET", register_uri, &[], Body::empty()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(fx.state.db.user_count().unwrap(), 2);
+    let registered = fx
+        .state
+        .db
+        .user_by_email("homer@example.cz")
+        .unwrap()
+        .unwrap();
+    let registered_id = registered.mayhem_id.clone().unwrap();
+    assert_ne!(registered_id, anon_id);
+    let registered_land = PathBuf::from(registered.land_save_path.clone().unwrap());
+    // Čerstvé město úrovně 2 po prvním přihlášení bez
+    // sloučení (živý stav alpha.28) se zálohou přepíše.
+    std::fs::write(&registered_land, merge_town_bytes(&registered_id, 2)).unwrap();
+
+    // Kód přijde a sig při EA loginu nese advertisingId;
+    // teprve ověřené přihlášení město sloučí.
+    let login_uri = format!(
+        "/connect/auth?response_type=code%20lnglv_token&authenticator_login_type=mobile_ea_account&sig={}",
+        sig(r#"{"email":"homer@example.cz","cred":24680,"advertisingId":"device-merge"}"#)
+    );
+    let (status, body) = call(&fx.app, "GET", &login_uri, &[], Body::empty()).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let login = json(&body);
+    assert_eq!(std::fs::read(&registered_land).unwrap(), anon_town);
+    assert_eq!(
+        std::fs::read_to_string(registered_land.parent().unwrap().join("donuts.txt")).unwrap(),
+        "balance=42\n"
+    );
+    assert!(
+        std::fs::read_dir(registered_land.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().contains(".bak-")),
+        "původní registrované město musí mít zálohu"
+    );
+    let anon_after = fx.state.db.user_by_mayhem_id(&anon_id).unwrap().unwrap();
+    assert!(anon_after.advertising_id.is_none());
+    let registered_after = fx
+        .state
+        .db
+        .user_by_email("homer@example.cz")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        registered_after.advertising_id.as_deref(),
+        Some("device-merge")
+    );
+
+    // Anonymní přihlášení stejného zařízení teď vrátí
+    // registrovaný účet, ne osiřelé anonymní město.
+    let (status, body) = call(&fx.app, "GET", &anon_uri, &[], Body::empty()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json(&body), login);
+}
+
+#[tokio::test]
+async fn existing_email_login_does_not_overwrite_advanced_registered_town() {
+    let (base_url, _requests) = tsto_mock(24680).await;
+    let fx = tsto_fixture(base_url);
+    let anon_uri = format!(
+        "/connect/auth?response_type=code&authenticator_login_type=mobile_anonymous&sig={}",
+        sig(r#"{"advertisingId":"device-conflict"}"#)
+    );
+    let (status, _) = call(&fx.app, "GET", &anon_uri, &[], Body::empty()).await;
+    assert_eq!(status, StatusCode::OK);
+    let anon = fx
+        .state
+        .db
+        .anonymous_user_by_advertising_id("device-conflict")
+        .unwrap()
+        .unwrap();
+    let anon_id = anon.mayhem_id.clone().unwrap();
+    std::fs::write(
+        anon.land_save_path.clone().unwrap(),
+        merge_town_bytes(&anon_id, 4),
+    )
+    .unwrap();
+
+    let register_uri =
+        "/connect/auth?response_type=code&prog_reg=true&email=marge@example.cz&platform=android";
+    let (status, _) = call(&fx.app, "GET", register_uri, &[], Body::empty()).await;
+    assert_eq!(status, StatusCode::OK);
+    let registered = fx
+        .state
+        .db
+        .user_by_email("marge@example.cz")
+        .unwrap()
+        .unwrap();
+    let registered_id = registered.mayhem_id.clone().unwrap();
+    let registered_land = PathBuf::from(registered.land_save_path.clone().unwrap());
+    let registered_town = merge_town_bytes(&registered_id, 10);
+    std::fs::write(&registered_land, &registered_town).unwrap();
+
+    let login_uri = format!(
+        "/connect/auth?response_type=code&authenticator_login_type=mobile_ea_account&sig={}",
+        sig(r#"{"email":"marge@example.cz","cred":24680,"advertisingId":"device-conflict"}"#)
+    );
+    let (status, _) = call(&fx.app, "GET", &login_uri, &[], Body::empty()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(std::fs::read(&registered_land).unwrap(), registered_town);
+    // Vazba zařízení zůstane anonymnímu účtu, dokud
+    // konflikt měst nevyřeší admin/hráč.
+    assert!(
+        fx.state
+            .db
+            .anonymous_user_by_advertising_id("device-conflict")
+            .unwrap()
+            .is_some()
+    );
+    assert_ne!(
+        fx.state
+            .db
+            .user_by_email("marge@example.cz")
+            .unwrap()
+            .unwrap()
+            .advertising_id
+            .as_deref(),
+        Some("device-conflict")
+    );
+}
+
 #[tokio::test]
 async fn userdash_registration_and_login_code_flow() {
     let (base_url, _requests) = tsto_mock(13579).await;
