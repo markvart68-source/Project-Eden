@@ -11,25 +11,46 @@ Technical and developer documentation lives in [`docs/`](docs/README.md).
 The GitHub Wiki is a landing page for operators, players and developers
 and links into `docs/`, the versioned source of truth.
 
-## Alpha release v0.1.0-alpha.30
+## Alpha release v0.1.0-alpha.31
 
 The current alpha (31 Dec 2026) is compiled and packaged for Windows and
 Ubuntu, with no need to install Rust:
 
-- `Project-Eden-v0.1.0-alpha.30-windows-x64.zip` – unzip and double-click
+- `Project-Eden-v0.1.0-alpha.31-windows-x64.zip` – unzip and double-click
   `Project-Eden.exe`; the dashboard opens in your browser.
-- `Project-Eden-v0.1.0-alpha.30-ubuntu-x64.tar.gz` – unzip and run
+- `Project-Eden-v0.1.0-alpha.31-ubuntu-x64.tar.gz` – unzip and run
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – package checksums.
 - `sbom-server.cdx.json` and `sbom-launcher.cdx.json` – SBOM files;
   packages and SBOMs carry GitHub build-provenance attestation.
 
 Packages are in Releases:
-[v0.1.0-alpha.30](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.30).
+[v0.1.0-alpha.31](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.31).
 Changes and known limitations are in [CHANGELOG.md](CHANGELOG.md).
 
-New in alpha.30: avatars follow the two-step Origin
-protocol the game client actually uses. The client
+New in alpha.31: seven batches of findings from
+client analysis and operations. Quick wins (custom
+config aliases, empty offers, telemetrylog and an
+unknown-path overview with last-seen times),
+cancelling a sent invitation via DELETE, background
+town-history snapshots with slow-save phase timings,
+a descriptor-driven event restore with a reference
+time, and the fake friend no longer getting HTTP 400.
+Public mode gains terms of service, avatar cooldown
+and moderation, the Town Operator role, account
+repair and a latest-logins overview; per-domain
+request queues with queue stats keep one overloaded
+domain from blocking the rest. Admin 2FA supports
+trusted devices, player devices are tracked for
+session conflicts, corrupt towns go to quarantine,
+conflicting uploads wait in a pending queue and
+backups can be protected from rotation. The town
+viewer gains a sprite catalog, atlas and mod sprites.
+No refresh token was implemented without evidence
+from the real client; only the request shape is
+captured, never values. Alpha.30 before it brought
+the two-step Origin avatar protocol the game client actually uses.
+The client
 does not expect an image at `/avatar/user/<id>/avatars`
 but an XML avatar list, and only then downloads
 `avatar.jpg` from the link as a second request; the

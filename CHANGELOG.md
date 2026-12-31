@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.0-alpha.31 — 2026-12-31
+
 ### Fixed
 
 - Fake friend no longer gets HTTP 400 from event
@@ -182,7 +184,6 @@
   `request_queue_*` with a `domain` label. DLC
   downloads, health, metrics and normal dashboard pages
   are not queued; background jobs have no HTTP queue.
-  No version change.
 - Quick wins from the static client analysis: `/custom`
   variants of the gameplay and client configs
   (`/mh/gameplayconfig/custom`,
@@ -254,7 +255,7 @@
   account/avatar moderation queues with approve/block/
   reject buttons, an account-repair button (admin only)
   and a latest-logins overview without e-mails or
-  tokens. No version change.
+  tokens.
 
 ## v0.1.0-alpha.30 — 2026-12-31
 

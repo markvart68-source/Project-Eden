@@ -11,25 +11,43 @@ Technická a vývojová dokumentace je v [`docs/`](docs/README.md).
 GitHub Wiki je rozcestník pro provozovatele, hráče i vývojáře a odkazuje
 do `docs/`, kde je zdroj pravdy verzovaný spolu s kódem.
 
-## Alpha release v0.1.0-alpha.30
+## Alpha release v0.1.0-alpha.31
 
 Aktuální alpha verze (31. 12. 2026) je zkompilovaná a zabalená pro Windows
 i Ubuntu, bez nutnosti instalovat Rust:
 
-- `Project-Eden-v0.1.0-alpha.30-windows-x64.zip` – rozbal a dvojklik
+- `Project-Eden-v0.1.0-alpha.31-windows-x64.zip` – rozbal a dvojklik
   na `Project-Eden.exe`, dashboard se otevře v prohlížeči.
-- `Project-Eden-v0.1.0-alpha.30-ubuntu-x64.tar.gz` – rozbal a spusť
+- `Project-Eden-v0.1.0-alpha.31-ubuntu-x64.tar.gz` – rozbal a spusť
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – kontrolní součty balíčků.
 - `sbom-server.cdx.json` a `sbom-launcher.cdx.json` – SBOM;
   balíčky i SBOM mají GitHub atestaci původu.
 
 Balíčky jsou v sekci Releases:
-[v0.1.0-alpha.30](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.30).
+[v0.1.0-alpha.31](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.31).
 Změny a známá omezení popisuje [CHANGELOG.md](CHANGELOG.md).
 
-Novinky alpha.30: avatary následují dvoufázový
-Origin protokol, který herní klient skutečně používá.
+Novinky alpha.31: sedm dávek poznatků z analýzy
+klienta a provozu. Rychlé výhry (custom config aliasy,
+prázdné offers, telemetrylog a přehled neznámých cest
+s časem posledního výskytu), zrušení odeslané pozvánky
+přes DELETE, snímek historie města na pozadí a měření
+fází pomalého ukládání, event restore deskriptor
+s referenčním časem a fake friend bez HTTP 400.
+Veřejný režim má podmínky použití (TOS), cooldown
+a moderaci avatarů, roli Town Operator, opravu účtu
+a přehled posledních přihlášení; provozní fronty
+s queue-stats chrání server před zahlcením jedné
+domény. Admin 2FA umí důvěryhodná zařízení, hráčská
+zařízení se sledují kvůli session konfliktům,
+poškozená města jdou do karantény, konfliktní nahrání
+do pending fronty a zálohy lze chránit před rotací.
+Town viewer má katalog spritů, atlas a sprity z modů.
+Refresh token se bez důkazu z reálného klienta
+neimplementoval, jen se zachycuje tvar požadavku bez
+hodnot. Alpha.30 předtím přinesla dvoufázový
+Origin protokol avatarů, který herní klient skutečně používá.
 Klient na `/avatar/user/<id>/avatars` nečeká obrázek,
 ale XML seznam avatarů, a teprve z něj si podle
 odkazu stáhne `avatar.jpg` jako druhý požadavek;
