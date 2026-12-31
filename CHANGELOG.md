@@ -1,9 +1,27 @@
 # Changelog
 
-## Unreleased
+## v0.1.0-alpha.28 — 2026-12-31
 
 ### Fixed
 
+- Title screen mod no longer sends the client into a
+  SystemMenus re-download loop. The generated DLC index
+  overrides kept the original `IndexFileCRC` while
+  serving a merged package with different bytes, so the
+  client rejected the download and fetched it again and
+  again (live alpha.27: 31 downloads, the client never
+  reached the town). Index overrides now carry the
+  merged package's real CRC32 in `IndexFileCRC` and an
+  `UncompressedFileSize` covering both outer package
+  entries (BGrm index and nested ZIP), on both the
+  existing-revision path and the missing path from the
+  newest index; `IndexFileSig` stays original. A loop
+  breaker also stops serving the override package and
+  index overrides while a re-download loop is detected,
+  so the client falls back to the original DLC and
+  reaches the town instead of looping. Live
+  verification of the title screen in the client is
+  still pending.
 - APK patcher no longer corrupts the client heap: the
   native DLC URL in `libscorpio.so` is now written at
   exactly the original literal length, padded with `./`

@@ -1395,17 +1395,21 @@ fn kilobytes(bytes: u64) -> u64 {
 
 /// Přepíše v bloku `<Package>…</Package>`, který uvádí
 /// daný balíček, velikosti na hodnoty override balíčku
-/// v kilobajtech a zvýší `Version` o 1, aby si klient
-/// s cache balíček stáhl znovu. `IndexFileCRC`
-/// a `IndexFileSig` zůstávají původní: klient je
-/// ověřuje proti původnímu záznamu a jejich přepsání
-/// override odmítne. `None`, když index balíček
-/// neuvádí.
+/// v kilobajtech, `IndexFileCRC` na CRC32 skutečného
+/// override balíčku a zvýší `Version` o 1, aby si
+/// klient s cache balíček stáhl znovu. Klient stažený
+/// balíček ověřuje proti `IndexFileCRC` záznamu:
+/// ponechané původní CRC po změně balíčku znamená
+/// odmítnutí a smyčku opakovaného stahování (živě
+/// alpha.27, SystemMenus stažený 31× dokola).
+/// `IndexFileSig` zůstává původní. `None`, když index
+/// balíček neuvádí.
 pub fn patch_index_xml(
     xml: &str,
     package_name: &str,
     size: u64,
     uncompressed: u64,
+    crc32: u32,
 ) -> Option<String> {
     let mut out = String::with_capacity(xml.len());
     let mut rest = xml;
@@ -1425,6 +1429,7 @@ pub fn patch_index_xml(
             for (tag, value) in [
                 ("FileSize", Some(kilobytes(size))),
                 ("UncompressedFileSize", Some(kilobytes(uncompressed))),
+                ("IndexFileCRC", Some(u64::from(crc32))),
                 ("Version", version),
             ] {
                 let Some(value) = value else { continue };
@@ -1448,9 +1453,11 @@ pub fn patch_index_xml(
     patched.then_some(out)
 }
 
-/// Velikost vnořeného ZIPu (položka `1`) balíčku, jinak
-/// součet rozbalených velikostí položek; pro
-/// `UncompressedFileSize` v override indexu.
+/// Součet rozbalených velikostí vnějších položek
+/// balíčku (BGrm index `0` + vnořený ZIP `1`); pro
+/// `UncompressedFileSize` v override indexu. Původní
+/// index uvádí součet obou položek, ne jen vnořeného
+/// ZIPu.
 pub fn package_uncompressed_size(package: &[u8]) -> u64 {
     let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(package.to_vec())) else {
         return package.len() as u64;
@@ -1458,9 +1465,6 @@ pub fn package_uncompressed_size(package: &[u8]) -> u64 {
     let mut total = 0u64;
     for index in 0..archive.len() {
         if let Ok(entry) = archive.by_index(index) {
-            if entry.name().is_ok_and(|name| name == "1") {
-                return entry.size();
-            }
             total = total.saturating_add(entry.size());
         }
     }
@@ -1496,11 +1500,12 @@ fn patch_index_xml_for_packages(
     package_basenames: &[String],
     size: u64,
     uncompressed: u64,
+    crc32: u32,
 ) -> Option<String> {
     let mut patched: Option<String> = None;
     for basename in package_basenames {
         let current = patched.as_deref().unwrap_or(xml);
-        if let Some(next) = patch_index_xml(current, basename, size, uncompressed) {
+        if let Some(next) = patch_index_xml(current, basename, size, uncompressed, crc32) {
             patched = Some(next);
         }
     }
@@ -1509,8 +1514,9 @@ fn patch_index_xml_for_packages(
 
 /// Sestaví override DLC indexů, které uvádějí daný
 /// balíček, s novou velikostí override balíčku
-/// v kilobajtech a zvýšenou `Version`; `IndexFileCRC`
-/// a `IndexFileSig` zůstávají původní.
+/// v kilobajtech, jeho skutečným CRC32
+/// v `IndexFileCRC` a zvýšenou `Version`;
+/// `IndexFileSig` zůstává původní.
 /// Hlavní index, který balíček neuvádí, se nepřepisuje
 /// (klient by se zasekl, viz alpha.21). Jen čte DLC;
 /// zápis/servírování řeší volající a jen na výslovnou
@@ -1536,6 +1542,7 @@ pub fn build_index_overrides_for_packages(
 ) -> Vec<IndexOverride> {
     let size = package.len() as u64;
     let uncompressed = package_uncompressed_size(package);
+    let crc32 = crate::dlc_check::crc32_bytes(package);
     let mut overrides = Vec::new();
     for sub in ["", "dlc"] {
         let dir = if sub.is_empty() {
@@ -1564,7 +1571,7 @@ pub fn build_index_overrides_for_packages(
             let lower = name.to_ascii_lowercase();
             let patched: Option<Vec<u8>> = if lower.ends_with(".xml") {
                 String::from_utf8(bytes).ok().and_then(|xml| {
-                    patch_index_xml_for_packages(&xml, package_basenames, size, uncompressed)
+                    patch_index_xml_for_packages(&xml, package_basenames, size, uncompressed, crc32)
                         .map(String::into_bytes)
                 })
             } else {
@@ -1590,7 +1597,13 @@ pub fn build_index_overrides_for_packages(
                         continue;
                     }
                     let patched_entry = String::from_utf8(content.clone()).ok().and_then(|xml| {
-                        patch_index_xml_for_packages(&xml, package_basenames, size, uncompressed)
+                        patch_index_xml_for_packages(
+                            &xml,
+                            package_basenames,
+                            size,
+                            uncompressed,
+                            crc32,
+                        )
                     });
                     match patched_entry {
                         Some(xml) => {
@@ -1614,7 +1627,7 @@ pub fn build_index_overrides_for_packages(
                 };
                 overrides.push(IndexOverride {
                     preview: format!(
-                        "{relative_path}: {} velikost {} KB, Version +1, CRC a podpis původní (override indexu)",
+                        "{relative_path}: {} velikost {} KB, CRC32 balíčku, Version +1, podpis původní (override indexu)",
                         package_basenames.join(", "),
                         kilobytes(size)
                     ),
@@ -2273,7 +2286,9 @@ mod tests {
             text
         };
         // Velikosti v KB (zaokrouhlené nahoru), CRC
-        // i podpis původní, Version zvýšená o 1.
+        // skutečného balíčku, podpis původní, Version
+        // zvýšená o 1. Ponechané původní CRC by klient
+        // odmítl a balíček stahoval dokola (alpha.27).
         assert!(
             entries.contains(&format!(
                 "FileSize val=\"{}\"",
@@ -2281,7 +2296,20 @@ mod tests {
             )),
             "{entries}"
         );
-        assert!(entries.contains("IndexFileCRC val=\"3\""), "{entries}");
+        assert!(
+            entries.contains(&format!(
+                "IndexFileCRC val=\"{}\"",
+                crate::dlc_check::crc32_bytes(&package)
+            )),
+            "{entries}"
+        );
+        assert!(
+            entries.contains(&format!(
+                "UncompressedFileSize val=\"{}\"",
+                package_uncompressed_size(&package).div_ceil(1024)
+            )),
+            "{entries}"
+        );
         assert!(
             entries.contains("IndexFileSig val=\"original-sig\""),
             "{entries}"

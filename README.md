@@ -11,24 +11,37 @@ Technická a vývojová dokumentace je v [`docs/`](docs/README.md).
 GitHub Wiki je rozcestník pro provozovatele, hráče i vývojáře a odkazuje
 do `docs/`, kde je zdroj pravdy verzovaný spolu s kódem.
 
-## Alpha release v0.1.0-alpha.27
+## Alpha release v0.1.0-alpha.28
 
 Aktuální alpha verze (31. 12. 2026) je zkompilovaná a zabalená pro Windows
 i Ubuntu, bez nutnosti instalovat Rust:
 
-- `Project-Eden-v0.1.0-alpha.27-windows-x64.zip` – rozbal a dvojklik
+- `Project-Eden-v0.1.0-alpha.28-windows-x64.zip` – rozbal a dvojklik
   na `Project-Eden.exe`, dashboard se otevře v prohlížeči.
-- `Project-Eden-v0.1.0-alpha.27-ubuntu-x64.tar.gz` – rozbal a spusť
+- `Project-Eden-v0.1.0-alpha.28-ubuntu-x64.tar.gz` – rozbal a spusť
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – kontrolní součty balíčků.
 - `sbom-server.cdx.json` a `sbom-launcher.cdx.json` – SBOM;
   balíčky i SBOM mají GitHub atestaci původu.
 
 Balíčky jsou v sekci Releases:
-[v0.1.0-alpha.27](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.27).
+[v0.1.0-alpha.28](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.28).
 Změny a známá omezení popisuje [CHANGELOG.md](CHANGELOG.md).
 
-Novinky alpha.27: oprava sloučení title screen modu,
+Novinky alpha.28: oprava smyčky stahování SystemMenus
+title screen modu a oprava APK patcheru. Override
+indexy nesly původní `IndexFileCRC` ke sloučenému
+balíčku s jinými bajty, takže klient balíček odmítal
+a stahoval dokola (živě alpha.27 31×, klient se
+nedostal do města); teď nesou skutečné CRC32 balíčku
+a pojistka při detekované smyčce přestane override
+servírovat, aby klient dostal původní DLC a dostal se
+do města. Patcher už nezkracuje alokaci nativní DLC
+URL v `libscorpio.so`, která přetékala heap a shazovala
+klienta na poškození paměti; URL se zapisuje na
+původní délku literálu doplněnou `./` segmenty
+a server takové cesty přijímá. Alpha.27 předtím
+opravila sloučení title screen modu,
 když nejnovější DLC index odkazuje na SystemMenus
 balíček, který v DLC na disku chybí. Mod předtím
 servíroval fallback jen s title screen komponentami,

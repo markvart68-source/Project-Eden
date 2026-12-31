@@ -131,10 +131,16 @@ v logu i dashboardu; fallback jen s title screen
 komponentami zůstává pro DLC bez indexu i balíčku. Zároveň se vygenerují override DLC indexů,
 které balíček uvádějí (kořen DLC a `dlc/dlc/`), s novou
 velikostí v kilobajtech (index velikosti v bajtech
-neuvádí) a zvýšenou `Version` záznamu, aby si klient
-s cache balíček stáhl znovu; `IndexFileCRC`
-a `IndexFileSig` zůstávají původní, jejich přepsání
-klient odmítne a balíček nestáhne; hlavní MasterDLCIndex se nikdy
+neuvádí), skutečným CRC32 sloučeného balíčku
+v `IndexFileCRC` a zvýšenou `Version` záznamu, aby si
+klient s cache balíček stáhl znovu a přijal ho.
+Ponechané původní CRC klient odmítl a balíček stahoval
+dokola (živě alpha.27, 31 stažení, klient se nedostal
+do města); `IndexFileSig` zůstává původní. Pojistka:
+když server detekuje smyčku opakovaného stahování
+override balíčku, přestane dočasně servírovat override
+balíček i override indexů a klient dostane původní
+DLC jako bez modu, aby se dostal do města. Hlavní MasterDLCIndex se nikdy
 nepřepisuje pod cizím názvem. Override odpovědi mají
 `Cache-Control: no-cache`, takže po zapnutí/vypnutí
 modu klient revaliduje přes ETag. Detail:
@@ -161,7 +167,7 @@ neuvádí, rozsah se jen varovně neověří.
 `generate_index_overrides = true` je výslovná volba
 provozovatele: pro každý override balíček se vygenerují
 override DLC indexů, které balíček uvádějí (nová
-velikost v KB a `Version` +1, CRC a podpis původní,
+velikost v KB, CRC32 balíčku a `Version` +1, podpis původní,
 do `mods/.generated/`), a dashboard ukáže
 náhled změn proti původnímu DLC. Bez volby se nic
 negeneruje; náhled bez generování dá příkaz
@@ -213,8 +219,8 @@ obnově uklidí.
   města, měna ani účty se modem měnit nedají.
 - Klient si balíčky ověřuje proti DLC indexu (velikost/CRC).
   U vestavěného title screen modu server override indexů
-  s novou velikostí v KB a zvýšenou `Version`
-  (CRC a podpis původní) generuje sám; u vlastních modů
+  s novou velikostí v KB, CRC32 balíčku a zvýšenou
+  `Version` (podpis původní) generuje sám; u vlastních modů
   override balíček s jinou velikostí než v indexu může
   klient odmítnout nebo stahovat dokola, pak je potřeba
   přepsat i odpovídající index modem.
@@ -253,8 +259,15 @@ the client downloads, with index overrides for both
 revisions; when no SystemMenus package exists in the
 DLC at all, the mod does not enable itself and reports
 why. DLC index overrides with the new package size in
-KB and `Version` +1 (CRC and signature kept original)
-are generated so the client accepts the override. The
+KB, the merged package's real CRC32 in `IndexFileCRC`
+and `Version` +1 (signature kept original) are
+generated so the client accepts the override; keeping
+the original CRC made the client reject the package
+and download it in a loop (live alpha.27). A loop
+breaker temporarily stops serving the override package
+and index overrides when a re-download loop is
+detected, so the client falls back to the original DLC
+and reaches the town. The
 SystemMenus path is found dynamically from the
 operator's DLC indexes: a complete DLC holds many
 historical SystemMenus revisions, so the newest index

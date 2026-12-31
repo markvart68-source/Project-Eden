@@ -310,6 +310,41 @@ impl Diagnostics {
         }
     }
 
+    /// Je právě aktivní smyčka opakovaného stahování
+    /// daného balíčku (práh stažení v okně)? Slouží
+    /// pojistce v DLC routě: override balíček modu,
+    /// který klient dokola odmítá, se přestane
+    /// servírovat a klient dostane původní DLC, aby se
+    /// dostal do města (živě alpha.27).
+    pub fn dlc_loop_active(&self, name: &str) -> bool {
+        let name = name.rsplit('/').next().unwrap_or(name);
+        let now = unix_now();
+        let dlc = self.dlc.lock().expect("diagnostics mutex je otrávený");
+        dlc.completed_full.get(name).is_some_and(|times| {
+            times
+                .iter()
+                .filter(|time| now - **time <= DLC_LOOP_WINDOW_SECS)
+                .count()
+                >= DLC_LOOP_THRESHOLD
+        })
+    }
+
+    /// Je aktivní smyčka opakovaného stahování
+    /// jakéhokoli balíčku? Override indexů se při ní
+    /// také neservírují, jinak by klient podle
+    /// přepsaného indexu dál žádal odmítaný balíček.
+    pub fn any_dlc_loop_active(&self) -> bool {
+        let now = unix_now();
+        let dlc = self.dlc.lock().expect("diagnostics mutex je otrávený");
+        dlc.completed_full.values().any(|times| {
+            times
+                .iter()
+                .filter(|time| now - **time <= DLC_LOOP_WINDOW_SECS)
+                .count()
+                >= DLC_LOOP_THRESHOLD
+        })
+    }
+
     /// Souhrn stahování DLC pro dashboard (bez IP).
     pub fn dlc_snapshot(&self) -> DlcDownloadSnapshot {
         let dlc = self.dlc.lock().expect("diagnostics mutex je otrávený");
@@ -629,6 +664,21 @@ mod tests {
         assert!(dlc.loop_reported.contains_key("SystemMenus-r1.zip"));
         assert!(is_versioned_index_name("DLCIndex-v4-69-5-abc.zip"));
         assert!(!is_versioned_index_name("DLCIndex-Main.xml"));
+    }
+
+    #[test]
+    fn dlc_loop_active_for_breaker() {
+        let diagnostics = Diagnostics::default();
+        assert!(!diagnostics.dlc_loop_active("SystemMenus-r1.zip"));
+        assert!(!diagnostics.any_dlc_loop_active());
+        for _ in 0..DLC_LOOP_THRESHOLD {
+            diagnostics.record_dlc("completed", "package", "a/SystemMenus-r1.zip");
+        }
+        // Pojistka v DLC routě podle toho přestane
+        // servírovat override balíček i override indexů.
+        assert!(diagnostics.dlc_loop_active("SystemMenus-r1.zip"));
+        assert!(diagnostics.any_dlc_loop_active());
+        assert!(!diagnostics.dlc_loop_active("Other-r1.zip"));
     }
 
     #[test]

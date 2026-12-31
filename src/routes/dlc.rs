@@ -651,7 +651,28 @@ async fn serve_dlc(
     // Override z modu má no-cache: po zapnutí/vypnutí modu
     // klient ani proxy nesmí držet starou verzi balíčku,
     // revalidace přes ETag vrátí levné 304.
-    if let Some(override_path) = state.mods.override_path(&relative)
+    // Pojistka proti smyčce: override balíček, který
+    // klient opakovaně stahuje a odmítá (živě alpha.27
+    // SystemMenus 31× dokola, klient se nedostal do
+    // města), se přestane servírovat a klient dostane
+    // původní DLC jako bez modu. Override indexů se
+    // při aktivní smyčce také neservírují, jinak by
+    // klient podle přepsaného indexu dál žádal
+    // odmítaný balíček. Po vypršení okna detekce se
+    // override zase servírují.
+    let loop_breaker = if dlc_kind(file_name(&relative)) == "index" {
+        state.diagnostics.any_dlc_loop_active()
+    } else {
+        state.diagnostics.dlc_loop_active(file_name(&relative))
+    };
+    if loop_breaker && state.mods.override_path(&relative).is_some() {
+        tracing::warn!(
+            path = %relative.display(),
+            "aktivní smyčka opakovaného stahování DLC: override modu se dočasně neservíruje, klient dostane původní DLC"
+        );
+    }
+    if !loop_breaker
+        && let Some(override_path) = state.mods.override_path(&relative)
         && let Some(response) = serve_local_file(
             &override_path,
             &headers,

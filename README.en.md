@@ -11,24 +11,39 @@ Technical and developer documentation lives in [`docs/`](docs/README.md).
 The GitHub Wiki is a landing page for operators, players and developers
 and links into `docs/`, the versioned source of truth.
 
-## Alpha release v0.1.0-alpha.27
+## Alpha release v0.1.0-alpha.28
 
 The current alpha (31 Dec 2026) is compiled and packaged for Windows and
 Ubuntu, with no need to install Rust:
 
-- `Project-Eden-v0.1.0-alpha.27-windows-x64.zip` – unzip and double-click
+- `Project-Eden-v0.1.0-alpha.28-windows-x64.zip` – unzip and double-click
   `Project-Eden.exe`; the dashboard opens in your browser.
-- `Project-Eden-v0.1.0-alpha.27-ubuntu-x64.tar.gz` – unzip and run
+- `Project-Eden-v0.1.0-alpha.28-ubuntu-x64.tar.gz` – unzip and run
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – package checksums.
 - `sbom-server.cdx.json` and `sbom-launcher.cdx.json` – SBOM files;
   packages and SBOMs carry GitHub build-provenance attestation.
 
 Packages are in Releases:
-[v0.1.0-alpha.27](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.27).
+[v0.1.0-alpha.28](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.28).
 Changes and known limitations are in [CHANGELOG.md](CHANGELOG.md).
 
-New in alpha.27: title screen mod merging when the
+New in alpha.28: the SystemMenus re-download loop in
+the title screen mod and the APK patcher heap fix.
+Index overrides kept the original `IndexFileCRC` for a
+merged package with different bytes, so the client
+rejected it and downloaded it over and over (live
+alpha.27: 31 downloads, the client never reached the
+town); they now carry the package's real CRC32, and a
+loop breaker stops serving the override while a loop
+is detected so the client falls back to the original
+DLC and reaches the town. The patcher no longer
+shrinks the native DLC URL allocation in
+`libscorpio.so`, which overflowed the heap and crashed
+the client with memory corruption; the URL is written
+at the original literal length padded with `./`
+segments, and the server accepts such paths. Alpha.27
+before it fixed title screen mod merging when the
 newest DLC index points at a SystemMenus package that
 is missing from the DLC on disk. The mod previously
 served a title-screen-only fallback package; the client

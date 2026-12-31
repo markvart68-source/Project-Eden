@@ -29,9 +29,13 @@
 //! s komponentami zůstává pro DLC bez indexu
 //! i balíčku (čerstvá instalace).
 //! Zároveň se vygenerují override DLC indexů, které balíček
-//! uvádějí, s novou velikostí v kilobajtech a zvýšenou
-//! `Version` (CRC a podpis zůstávají původní), aby klient
-//! override přijal a stáhl; hlavní MasterDLCIndex
+//! uvádějí, s novou velikostí v kilobajtech, skutečným
+//! CRC32 sloučeného balíčku v `IndexFileCRC` a zvýšenou
+//! `Version` (podpis zůstává původní), aby klient
+//! override přijal a stáhl: ponechané původní CRC
+//! klient odmítl a balíček stahoval dokola (živě
+//! alpha.27, 31 stažení, klient se nedostal do města);
+//! hlavní MasterDLCIndex
 //! se nikdy nepřepisuje pod cizím názvem (viz alpha.21).
 //! Samostatné vypnutí modu v dashboardu se pamatuje
 //! (opt-out marker), takže opětovné zapnutí mods ho
@@ -845,7 +849,7 @@ mod tests {
     }
 
     #[test]
-    fn index_overrides_patch_size_kb_keep_crc_and_sig() {
+    fn index_overrides_patch_size_kb_crc_and_keep_sig() {
         let dir = std::env::temp_dir().join(format!("eden-title-index-{}", uuid::Uuid::new_v4()));
         let dlc = dir.join("dlc");
         std::fs::create_dir_all(dlc.join("dlc")).unwrap();
@@ -909,9 +913,19 @@ mod tests {
             !xml.contains(&format!("FileSize val=\"{}\"", package.bytes.len())),
             "{xml}"
         );
-        // CRC i podpis zůstávají původní, Version +1
-        // kvůli cache klienta.
-        assert!(xml.contains("IndexFileCRC val=\"333\""), "{xml}");
+        // CRC musí být skutečné CRC32 sloučeného
+        // balíčku: ponechané původní klient odmítne
+        // a balíček stahuje dokola (živě alpha.27).
+        // Podpis zůstává původní, Version +1 kvůli
+        // cache klienta.
+        assert!(
+            xml.contains(&format!(
+                "IndexFileCRC val=\"{}\"",
+                crate::dlc_check::crc32_bytes(&package.bytes)
+            )),
+            "{xml}"
+        );
+        assert!(!xml.contains("IndexFileCRC val=\"333\""), "{xml}");
         assert!(xml.contains("IndexFileSig val=\"original-sig\""), "{xml}");
         assert!(xml.contains("Version val=\"2\""), "{xml}");
         // Ostatní balíčky v indexu se nemění.
@@ -1086,6 +1100,47 @@ mod tests {
             assert!(
                 names.contains(&"BSE_EDEN_TitleBackground.rgb"),
                 "{basename}: {names:?}"
+            );
+        }
+        // Metadata obou override indexů sedí se
+        // sloučeným balíčkem servírovaným na obou
+        // cestách: velikost i uncompressed v KB,
+        // IndexFileCRC = CRC32 balíčku, Version +1.
+        // Ponechané původní CRC klient odmítl a balíček
+        // stahoval dokola (živě alpha.27).
+        let merged = files
+            .iter()
+            .find(|f| f.path.ends_with("SystemMenus-r489034-NEW.zip"))
+            .unwrap();
+        for index_name in ["DLCIndex-v4-69-5-x.zip", "DLCIndex-v4-62-0-x.zip"] {
+            let index_override = files.iter().find(|f| f.path.ends_with(index_name)).unwrap();
+            let entries = read_zip_entries(&index_override.bytes).unwrap();
+            let xml = String::from_utf8(entries[0].1.clone()).unwrap();
+            assert!(
+                xml.contains(&format!(
+                    "FileSize val=\"{}\"",
+                    (merged.bytes.len() as u64).div_ceil(1024)
+                )),
+                "{index_name}: {xml}"
+            );
+            assert!(
+                xml.contains(&format!(
+                    "UncompressedFileSize val=\"{}\"",
+                    crate::dlc_tools::package_uncompressed_size(&merged.bytes).div_ceil(1024)
+                )),
+                "{index_name}: {xml}"
+            );
+            assert!(
+                xml.contains(&format!(
+                    "IndexFileCRC val=\"{}\"",
+                    crate::dlc_check::crc32_bytes(&merged.bytes)
+                )),
+                "{index_name}: {xml}"
+            );
+            assert!(xml.contains("Version val=\"2\""), "{index_name}: {xml}");
+            assert!(
+                xml.contains("IndexFileSig val=\"sig\""),
+                "{index_name}: {xml}"
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
