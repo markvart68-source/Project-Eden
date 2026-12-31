@@ -569,6 +569,36 @@ async fn config_platform_and_telemetry() {
     let client = data::ClientConfigResponse::decode(body.as_slice()).unwrap();
     assert!(!client.items.is_empty());
 
+    // Rychlé výhry z analýzy klienta: /custom aliasy
+    // configů (s /mh i bez), prázdné offers a
+    // telemetrylog místo 404.
+    for path in [
+        "/mh/gameplayconfig/custom",
+        "/gameplayconfig/custom",
+        "/mh/games/bg_gameserver_plugin/protoClientConfig/custom",
+        "/games/bg_gameserver_plugin/protoClientConfig/custom",
+    ] {
+        let (status, body) = call(&fx.app, "GET", path, None, Body::empty()).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert!(!body.is_empty(), "{path}");
+    }
+    for path in [
+        "/mh/games/bg_gameserver_plugin/offers/",
+        "/games/bg_gameserver_plugin/offers/123",
+    ] {
+        let (status, body) = call(&fx.app, "GET", path, None, Body::empty()).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let offers = data::OffersResponseMessage::decode(body.as_slice()).unwrap();
+        assert!(offers.offer_items.is_empty(), "{path}");
+    }
+    for path in [
+        "/mh/games/bg_gameserver_plugin/telemetrylog/",
+        "/games/bg_gameserver_plugin/telemetrylog/x",
+    ] {
+        let (status, _) = call(&fx.app, "POST", path, None, Body::from("{}")).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+    }
+
     let (status, body) = call(&fx.app, "GET", "/mh/games/lobby/time", None, Body::empty()).await;
     assert_eq!(status, StatusCode::OK);
     assert!(text(&body).contains("<epochMilliseconds>"));
@@ -1156,7 +1186,8 @@ async fn batch1_link_stub_slashes_paging_personas_events_diagnostics() {
     assert!(
         unknown.iter().any(|row| row["method"] == "GET"
             && row["path"] == "/neznamy/{id}/cesta"
-            && row["count"].as_u64().unwrap() >= 1),
+            && row["count"].as_u64().unwrap() >= 1
+            && row["last_seen"].as_i64().unwrap() > 0),
         "{json}"
     );
     assert!(!text(&body).contains("tajny"), "query nesmí do agregace");

@@ -4,6 +4,18 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
 
 ## Poznámky ke kompatibilitě
 
+- `/custom` varianty configů (`/mh/gameplayconfig/custom`,
+  `/mh/games/bg_gameserver_plugin/protoClientConfig/custom`
+  i bez `/mh` prefixu) jsou aliasy na stejné handlery;
+  vlastní custom config server nemá. `offers/` pod
+  `bg_gameserver_plugin` vrací prázdnou
+  `OffersResponseMessage` a `telemetrylog/` se přijme
+  a zahodí jako ostatní telemetrie. Nákupy, gamble,
+  matchmaking, migrateLand a upgradeland se nehádají
+  a zůstávají neimplementované. Neznámé herní cesty
+  agreguje dashboard (metoda, normalizovaná cesta bez
+  ID a query, počet, poslední výskyt).
+
 - Schéma SQLite (`UserData`, `Friends`, indexy) je totožné s originálem.
 - `TappedOut.proto` používá proto2 sémantiku (enumy nezačínají nulou,
   vlastní default hodnoty), kterou protobufjs toleroval; pro protoc je

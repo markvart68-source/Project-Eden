@@ -16,7 +16,22 @@ use crate::app::AppState;
 use crate::proto::data;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/", get(gameplay_config))
+    Router::new()
+        .route("/", get(gameplay_config))
+        // Klient 4.69.5 zná i /custom variantu configu
+        // (native řetězec /gameplayconfig/custom); server
+        // žádný vlastní custom config nemá, takže alias
+        // vrací stejný GameplayConfig jako základní cesta.
+        .route("/custom", get(gameplay_config))
+        .route("/custom/", get(gameplay_config))
+}
+
+/// Prázdné nabídky obchodu: klient zná cestu offers/
+/// a zprávu OffersResponseMessage, server žádné nabídky
+/// neprodává (donuty řeší editor měn), takže prázdná
+/// odpověď místo 404. Nákupy se nehádají.
+pub async fn empty_offers() -> Response {
+    super::common::protobuf_response(&data::OffersResponseMessage::default())
 }
 
 #[derive(Deserialize)]
@@ -58,7 +73,7 @@ fn protobuf_cached<M: prost::Message>(message: &M) -> Response {
 }
 
 /// GET /mh/gameplayconfig – GameplayConfigResponse z JSON souboru.
-async fn gameplay_config(State(state): State<AppState>) -> Response {
+pub async fn gameplay_config(State(state): State<AppState>) -> Response {
     blocking(move || {
         let path = state.config.configs_directory.join("GameplayConfig.json");
         let parsed: GameplayConfigJson = match state.file_cache.get_json(&path).and_then(|value| {

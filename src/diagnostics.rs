@@ -39,7 +39,7 @@ const UNKNOWN_SNAPSHOT_LIMIT: usize = 50;
 
 #[derive(Debug, Default)]
 pub struct Diagnostics {
-    unknown: Mutex<HashMap<(String, String), u64>>,
+    unknown: Mutex<HashMap<(String, String), UnknownAgg>>,
     telemetry: Mutex<HashMap<(&'static str, &'static str), TelemetryAgg>>,
     telemetry_events: Mutex<HashMap<(&'static str, String), u64>>,
     dlc: Mutex<DlcDownloadStats>,
@@ -102,6 +102,16 @@ pub struct UnknownRouteCount {
     pub method: String,
     pub path: String,
     pub count: u64,
+    /// Poslední výskyt (unix sekundy), 0 = neznámý
+    /// (řádky DLC souhrnu čas nenesou).
+    pub last_seen: i64,
+}
+
+/// Agregát neznámé cesty: počet a poslední výskyt.
+#[derive(Debug, Default, Clone, Copy)]
+struct UnknownAgg {
+    count: u64,
+    last_seen: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -142,11 +152,16 @@ impl Diagnostics {
         let method = normalize_method(method);
         let mut unknown = self.unknown.lock().expect("diagnostics mutex je otrávený");
         let key = (method.clone(), normalized.clone());
+        let now = unix_now();
         if unknown.contains_key(&key) || unknown.len() < MAX_UNKNOWN_KEYS {
-            *unknown.entry(key).or_default() += 1;
+            let agg = unknown.entry(key).or_default();
+            agg.count += 1;
+            agg.last_seen = now;
             normalized
         } else {
-            *unknown.entry((method, "/{other}".to_owned())).or_default() += 1;
+            let agg = unknown.entry((method, "/{other}".to_owned())).or_default();
+            agg.count += 1;
+            agg.last_seen = now;
             "/{other}".to_owned()
         }
     }
@@ -156,10 +171,11 @@ impl Diagnostics {
         let unknown = self.unknown.lock().expect("diagnostics mutex je otrávený");
         let mut rows: Vec<UnknownRouteCount> = unknown
             .iter()
-            .map(|((method, path), count)| UnknownRouteCount {
+            .map(|((method, path), agg)| UnknownRouteCount {
                 method: method.clone(),
                 path: path.clone(),
-                count: *count,
+                count: agg.count,
+                last_seen: agg.last_seen,
             })
             .collect();
         rows.sort_by(|a, b| {
@@ -362,6 +378,7 @@ impl Diagnostics {
                 method: "404".to_owned(),
                 path: name.clone(),
                 count: *count,
+                last_seen: 0,
             })
             .collect();
         versioned.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.path.cmp(&b.path)));
@@ -377,6 +394,7 @@ impl Diagnostics {
                     .iter()
                     .filter(|time| now - *time <= DLC_LOOP_WINDOW_SECS)
                     .count() as u64,
+                last_seen: times.iter().max().copied().unwrap_or(0),
             })
             .filter(|row| row.count >= DLC_LOOP_THRESHOLD as u64)
             .collect();
@@ -629,6 +647,7 @@ mod tests {
         assert_eq!(snapshot[0].method, "GET");
         assert_eq!(snapshot[0].path, "/mh/link/{id}/users");
         assert_eq!(snapshot[0].count, 2);
+        assert!(snapshot[0].last_seen > 0);
     }
 
     #[test]

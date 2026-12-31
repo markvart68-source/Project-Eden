@@ -39,7 +39,7 @@ use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{Next, from_fn};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 
 use crate::app::AppState;
 
@@ -58,6 +58,23 @@ pub fn games_router() -> Router<AppState> {
         .route(
             "/bg_gameserver_plugin/protoClientConfig",
             get(gameplay::client_config),
+        )
+        // /custom varianta ClientConfigu z analýzy klienta:
+        // stejný handler, vlastní custom config server nemá.
+        .route(
+            "/bg_gameserver_plugin/protoClientConfig/custom",
+            get(gameplay::client_config),
+        )
+        .route(
+            "/bg_gameserver_plugin/protoClientConfig/custom/",
+            get(gameplay::client_config),
+        )
+        // Prázdné nabídky obchodu místo 404 (viz gameplay).
+        .route("/bg_gameserver_plugin/offers", any(gameplay::empty_offers))
+        .route("/bg_gameserver_plugin/offers/", any(gameplay::empty_offers))
+        .route(
+            "/bg_gameserver_plugin/offers/{*rest}",
+            any(gameplay::empty_offers),
         )
         // Admin před friends jako v originálu (kvůli catch-all routám).
         .merge(admin::router())
@@ -97,6 +114,32 @@ pub fn router(config: &crate::config::Config) -> Router<AppState> {
         .route("/mh/link/{mayhem_id}/users", post(link_users_stub))
         .route("/mh/link/{mayhem_id}/users/", post(link_users_stub))
         .nest("/mh/games", games_router())
+        // Varianty bez /mh prefixu, jak je klient skládá
+        // z native řetězců (/gameplayconfig/custom,
+        // /games/bg_gameserver_plugin/...).
+        .route("/gameplayconfig/custom", get(gameplay::gameplay_config))
+        .route("/gameplayconfig/custom/", get(gameplay::gameplay_config))
+        .route(
+            "/games/bg_gameserver_plugin/protoClientConfig/custom",
+            get(gameplay::client_config),
+        )
+        .route(
+            "/games/bg_gameserver_plugin/protoClientConfig/custom/",
+            get(gameplay::client_config),
+        )
+        .route(
+            "/games/bg_gameserver_plugin/offers",
+            any(gameplay::empty_offers),
+        )
+        .route(
+            "/games/bg_gameserver_plugin/offers/",
+            any(gameplay::empty_offers),
+        )
+        .route(
+            "/games/bg_gameserver_plugin/offers/{*rest}",
+            any(gameplay::empty_offers),
+        )
+        .nest("/games", telemetry::games_router())
         .nest("/mh/gameplayconfig", gameplay::router())
         .nest("/mh/users", users::router())
         .nest("/mh/userstats", users::userstats_router())

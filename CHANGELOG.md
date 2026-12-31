@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Added
+
+- Quick wins from the static client analysis: `/custom`
+  variants of the gameplay and client configs
+  (`/mh/gameplayconfig/custom`,
+  `/mh/games/bg_gameserver_plugin/protoClientConfig/custom`
+  and the same paths without the `/mh` prefix) alias the
+  existing config handlers instead of returning 404.
+  `offers/` under `bg_gameserver_plugin` (with and
+  without `/mh`) returns an empty `OffersResponseMessage`
+  and `telemetrylog/` is accepted and discarded like the
+  other telemetry endpoints; purchases, gamble,
+  matchmaking, migrateLand and upgradeland stay
+  unimplemented rather than guessed. The unknown-route
+  aggregation in the dashboard now also shows when each
+  unknown path was last seen (method, normalized path
+  without ids or query, count, last seen).
+
 ## v0.1.0-alpha.30 — 2026-12-31
 
 ### Fixed

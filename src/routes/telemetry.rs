@@ -16,7 +16,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{any, post};
 use prost::Message;
 use serde_json::json;
 
@@ -53,6 +53,27 @@ pub fn games_router() -> Router<AppState> {
             "/bg_gameserver_plugin/trackingmetrics/",
             post(tracking_metrics),
         )
+        // Klient zná i telemetrylog/ (native řetězec);
+        // přijmout a zahodit jako ostatní telemetrii,
+        // metoda není z analýzy jistá, proto any.
+        .route("/bg_gameserver_plugin/telemetrylog", any(telemetry_log))
+        .route("/bg_gameserver_plugin/telemetrylog/", any(telemetry_log))
+        .route(
+            "/bg_gameserver_plugin/telemetrylog/{*rest}",
+            any(telemetry_log),
+        )
+}
+
+/// Telemetrie pod názvem telemetrylog: jen počet a
+/// velikost těla do diagnostiky, obsah se zahodí.
+async fn telemetry_log(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    state.diagnostics.record_telemetry_bytes(
+        "telemetrylog",
+        content_kind(&headers, &body),
+        body.len(),
+    );
+    record_event_names(&state, "telemetrylog", &headers, &body);
+    xml_response(OK_RESOURCES_XML)
 }
 
 /// Hrubý typ telemetrie podle hlavičky Content-Type
