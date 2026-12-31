@@ -188,8 +188,17 @@ async fn lobby_time(State(state): State<AppState>) -> Response {
     // Pojistka plánovače: naplánovaný event se zapne/vypne
     // podle času i bez zásahu admina (kontrola max. 1×/10 s).
     crate::event_schedule::reconcile_throttled(&state);
-    let lobby = state.lobby_time.load(Ordering::Relaxed);
-    let timestamp = if lobby == 0 { common::now_ms() } else { lobby };
+    // Aktivní obnovený event: herní čas se počítá čerstvě
+    // z referenčního času a offsetu, aby plynule běžel
+    // stejně rychle jako reálný (uložený lobby_time drží
+    // jen hodnotu z poslední kontroly plánovače).
+    let now_ms = common::now_ms();
+    let timestamp = if state.event_restore.is_active(now_ms / 1000) {
+        state.event_restore.event_time_ms(now_ms)
+    } else {
+        let lobby = state.lobby_time.load(Ordering::Relaxed);
+        if lobby == 0 { now_ms } else { lobby }
+    };
     (
         StatusCode::OK,
         [

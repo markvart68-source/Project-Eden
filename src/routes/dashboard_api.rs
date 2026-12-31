@@ -268,16 +268,40 @@ async fn event_set(State(state): State<AppState>, headers: HeaderMap, body: Byte
 }
 
 fn event_status_json(state: &AppState) -> Response {
-    let lobby_time = state.lobby_time.load(Ordering::Relaxed);
+    let now = now_secs();
+    let restore = &state.event_restore;
+    let restore_active = restore.is_active(now);
+    // Efektivní herní čas: aktivní restore se počítá
+    // čerstvě z referenčního času a offsetu.
+    let lobby_time = if restore_active {
+        restore.event_time_ms(now_ms())
+    } else {
+        state.lobby_time.load(Ordering::Relaxed)
+    };
     let manual = state.manual_lobby_time.load(Ordering::Relaxed);
     let active_schedule_id = state.active_schedule_id.load(Ordering::Relaxed);
+    let effective_source = if restore_active {
+        "restore"
+    } else if active_schedule_id != 0 {
+        "schedule"
+    } else if manual != 0 {
+        "manual"
+    } else {
+        "now"
+    };
     axum::Json(json!({
         "lobbyTime": lobby_time,
-        "eventName": event_name_for(lobby_time),
+        "eventName": if restore_active && !restore.name.is_empty() {
+            json!(restore.name)
+        } else {
+            json!(event_name_for(lobby_time))
+        },
         "manualLobbyTime": manual,
         "manualEventName": event_name_for(manual),
         "activeScheduleId": if active_schedule_id == 0 { Value::Null } else { json!(active_schedule_id) },
-        "overridden": active_schedule_id != 0,
+        "overridden": restore_active || active_schedule_id != 0,
+        "effectiveSource": effective_source,
+        "restore": restore.status_json(now, state.mods.eden_title_screen_active()),
     }))
     .into_response()
 }
@@ -359,12 +383,28 @@ async fn event_schedules_list(State(state): State<AppState>, headers: HeaderMap)
                 let lobby_time = state.lobby_time.load(Ordering::Relaxed);
                 let manual = state.manual_lobby_time.load(Ordering::Relaxed);
                 let active_schedule_id = state.active_schedule_id.load(Ordering::Relaxed);
+                let restore_active = state.event_restore.is_active(now);
                 axum::Json(json!({
                     "schedules": schedules.iter().map(|s| schedule_json(s, now)).collect::<Vec<_>>(),
-                    "lobbyTime": lobby_time,
+                    "lobbyTime": if restore_active {
+                        state.event_restore.event_time_ms(now_ms())
+                    } else {
+                        lobby_time
+                    },
                     "eventName": event_name_for(lobby_time),
                     "manualLobbyTime": manual,
                     "activeScheduleId": if active_schedule_id == 0 { Value::Null } else { json!(active_schedule_id) },
+                    "effectiveSource": if restore_active {
+                        "restore"
+                    } else if active_schedule_id != 0 {
+                        "schedule"
+                    } else if manual != 0 {
+                        "manual"
+                    } else {
+                        "now"
+                    },
+                    "restore": state.event_restore
+                        .status_json(now, state.mods.eden_title_screen_active()),
                 }))
                 .into_response()
             }

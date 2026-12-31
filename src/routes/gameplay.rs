@@ -11,7 +11,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use serde::Deserialize;
 
-use super::common::{PROTOBUF, blocking, internal_error};
+use super::common::{PROTOBUF, blocking, internal_error, now_secs};
 use crate::app::AppState;
 use crate::proto::data;
 
@@ -61,11 +61,15 @@ struct ClientConfigItemJson {
 }
 
 fn protobuf_cached<M: prost::Message>(message: &M) -> Response {
+    protobuf_with_cache(message, "public, max-age=3600")
+}
+
+fn protobuf_with_cache<M: prost::Message>(message: &M, cache_control: &'static str) -> Response {
     (
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, PROTOBUF),
-            (header::CACHE_CONTROL, "public, max-age=3600"),
+            (header::CACHE_CONTROL, cache_control),
         ],
         message.encode_to_vec(),
     )
@@ -85,18 +89,46 @@ pub async fn gameplay_config(State(state): State<AppState>) -> Response {
                 return internal_error();
             }
         };
+        let mut items: Vec<data::NameValue> = parsed
+            .item
+            .into_iter()
+            .map(|item| data::NameValue {
+                name: item.name,
+                value: item.value,
+            })
+            .collect();
+        // Aktivní obnovený event: výslovně zadané
+        // name/value položky z deskriptoru přepíšou
+        // stejnojmenné položky souboru (nebo se přidají).
+        // Server žádné gamescript klíče nehádá; bez
+        // zadaných položek se odpověď nemění. Při zapnutém
+        // restore se odpověď necachuje, aby klient po
+        // začátku/konci okna nedostával hodinu starý config.
+        let restore = &state.event_restore;
+        if restore.is_active(now_secs()) {
+            for item in &restore.gameplay_overrides {
+                if let Some(existing) = items
+                    .iter_mut()
+                    .find(|existing| existing.name.as_deref() == Some(item.name.as_str()))
+                {
+                    existing.value = Some(item.value.clone());
+                } else {
+                    items.push(data::NameValue {
+                        name: Some(item.name.clone()),
+                        value: Some(item.value.clone()),
+                    });
+                }
+            }
+        }
         let message = data::GameplayConfigResponse {
-            item: parsed
-                .item
-                .into_iter()
-                .map(|item| data::NameValue {
-                    name: item.name,
-                    value: item.value,
-                })
-                .collect(),
+            item: items,
             error: None,
         };
-        protobuf_cached(&message)
+        if restore.enabled {
+            protobuf_with_cache(&message, "no-cache")
+        } else {
+            protobuf_cached(&message)
+        }
     })
     .await
 }

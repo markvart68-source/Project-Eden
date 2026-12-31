@@ -18,7 +18,9 @@ async function loadConfig(){
   if (!r.ok) { document.getElementById('msg').textContent = r.text; return; }
   current = r.data;
   const form = document.getElementById('config-form');
-  form.innerHTML = Object.entries(current).map(([k, v]) => {
+  // Vnořené tabulky (event_restore) se tady needitují:
+  // upravují se v config.toml a při uložení se zachovají.
+  form.innerHTML = Object.entries(current).filter(([k, v]) => typeof v !== 'object' || v === null).map(([k, v]) => {
     const type = typeof v === 'boolean' ? 'checkbox' : (typeof v === 'number' ? 'number' : 'text');
     const checked = v === true ? 'checked' : '';
     const value = typeof v === 'boolean' ? '' : esc(v);

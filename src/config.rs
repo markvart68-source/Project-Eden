@@ -646,6 +646,16 @@ pub struct Config {
     /// `[A-Za-z0-9_.-]{1,64}` a strop různých názvů;
     /// hodnoty, ID hráčů ani texty se nikdy neukládají.
     pub telemetry_event_names_enabled: bool,
+    /// Descriptor-driven obnova historického eventu
+    /// (viz `event_restore`): sekce `[event_restore]`
+    /// v config.toml, výchozí vypnutá. Aktivní obnovený
+    /// event určuje herní čas lobby/time, posílá klientovi
+    /// výslovně zadané gameplayconfig položky a podle
+    /// politiky title screenu potlačí vestavěný Eden mod.
+    /// Změna platí po restartu; přehled je v dashboardu
+    /// (Event) a přes `event restore`. Musí být poslední
+    /// pole, aby se tabulka v TOML serializovala správně.
+    pub event_restore: crate::event_restore::EventRestoreConfig,
 }
 
 /// Debug záměrně nevypisuje tajemství (admin_key, jwt_secret,
@@ -793,6 +803,7 @@ impl Default for Config {
             protoland_raw_enabled: false,
             new_player_town_template: NewPlayerTownTemplate::Minimal,
             telemetry_event_names_enabled: false,
+            event_restore: crate::event_restore::EventRestoreConfig::default(),
         }
     }
 }
@@ -958,6 +969,7 @@ impl Config {
         if self.memory_dump_enabled && self.memory_dump_keep == 0 {
             issues.push("memory_dump_enabled je zapnuté, ale memory_dump_keep = 0".to_owned());
         }
+        issues.extend(self.event_restore.resolve().issues);
         for entry in self.trusted_proxies.split(',').map(str::trim) {
             if !entry.is_empty() && !crate::rate_limit::is_valid_trusted_proxy(entry) {
                 issues.push(format!(
@@ -1300,6 +1312,9 @@ impl Config {
             self.telemetry_event_names_enabled =
                 parse_env("GSR_TELEMETRY_EVENT_NAMES_ENABLED", &v)?;
         }
+        if let Ok(v) = std::env::var("GSR_EVENT_RESTORE_ENABLED") {
+            self.event_restore.enabled = parse_env("GSR_EVENT_RESTORE_ENABLED", &v)?;
+        }
         Ok(())
     }
 }
@@ -1475,5 +1490,43 @@ mod tests {
         )
         .unwrap();
         assert!(legacy.discord_presence_enabled);
+    }
+    #[test]
+    fn event_restore_descriptor_parses_from_toml() {
+        let config: Config = toml::from_str(
+            "[event_restore]\n\
+             enabled = true\n\
+             event_key = \"abartfuture\"\n\
+             restore_start = 1800000000\n\
+             offset_secs = -3600\n\
+             title_screen_package = \"example/EventMenus-1.zip\"\n\
+             [[event_restore.prize_track]]\n\
+             name = \"První cena\"\n\
+             threshold = 100\n\
+             [[event_restore.gameplay_overrides]]\n\
+             name = \"Example_GameConfig:MTX:Enabled\"\n\
+             value = \"0\"\n",
+        )
+        .unwrap();
+        assert!(config.event_restore.enabled);
+        assert_eq!(config.event_restore.event_key, "abartfuture");
+        assert_eq!(config.event_restore.prize_track[0].threshold, 100);
+        assert!(
+            config
+                .validate()
+                .iter()
+                .all(|i| !i.contains("event_restore")),
+            "{:?}",
+            config.validate()
+        );
+        // Uložení celého configu s vnořenou tabulkou musí
+        // projít a jít znovu načíst (dashboard config save).
+        let text = toml::to_string_pretty(&config).unwrap();
+        let reloaded: Config = toml::from_str(&text).unwrap();
+        assert_eq!(reloaded.event_restore.restore_start, 1_800_000_000);
+        assert_eq!(reloaded.event_restore.gameplay_overrides.len(), 1);
+        // Starý config bez sekce: restore vypnuté.
+        let old: Config = toml::from_str("listen_port = 4242\n").unwrap();
+        assert!(!old.event_restore.enabled);
     }
 }

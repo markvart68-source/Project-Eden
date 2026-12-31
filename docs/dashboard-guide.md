@@ -44,7 +44,7 @@ Vlevo je hlavní menu. **Přehled** ukazuje stav serveru, průvodce prvním spu�
 
 ![Plánování eventů](images/admin-events.png)
 
-**Event** nastavuje herní čas, historické předvolby a plánované eventy.
+**Event** nastavuje herní čas, historické předvolby a plánované eventy a ukazuje přehled obnoveného eventu z `[event_restore]` (stav, okno, herní čas, akty, prize track, očekávaný title screen; viz [event-restore.md](event-restore.md)).
 
 ![Konfigurace](images/admin-config.png)
 

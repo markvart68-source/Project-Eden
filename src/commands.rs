@@ -332,6 +332,15 @@ pub const COMMANDS: &[CommandSpec] = &[
     cmd!(
         "Eventy",
         "Events",
+        ["event", "restore"],
+        "event restore [--config <config.toml>]",
+        "Přehled obnoveného eventu z [event_restore]: stav, okno, herní čas, akty, prize track, gameplay položky a očekávaný title screen.",
+        "Restored event overview from [event_restore]: state, window, game time, acts, prize track, gameplay items and expected title screen.",
+        "project-eden-server event restore"
+    ),
+    cmd!(
+        "Eventy",
+        "Events",
         ["event", "schedule"],
         "event schedule --lobby-time <unix|ms> --from <unix|ISO> --to <unix|ISO> [--name <název>] [--config <config.toml>]",
         "Naplánuje event v okně od–do; čas lze zadat unix sekundami/ms nebo ISO UTC.",

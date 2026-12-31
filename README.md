@@ -245,7 +245,7 @@ e-mailem a heslem.
 Adresa: `/dashboard`. Hlavní sekce:
 
 - **Přehled** – stav, průvodce prvním spuštěním a aktualizace.
-- **Event** – herní čas, historické předvolby a plánování eventů.
+- **Event** – herní čas, historické předvolby, plánování eventů a přehled obnoveného eventu (`[event_restore]`, viz [docs/event-restore.md](docs/event-restore.md)).
 - **Uživatelé a Hráči** – účty, role, bany, whitelist a přihlášení.
 - **Uložená města** – analyzátor města, editor měn, editor
   inventáře a questů, historie verzí města, reset timerů.
@@ -363,7 +363,7 @@ Server má příkazy pro terminál i bez běžícího serveru:
 `config validate|show`, `backup create|list|verify`,
 `user list|search|ban|unban`, `town export|import|analyze`, `import`,
 `dlc check|index|build`, `mods preview`, `rgb check|encode|decode`, `update check`, `logs tail`,
-`crash list|show|dump`, `event list|schedule` a `db …`.
+`crash list|show|dump`, `event list|schedule|restore` a `db …`.
 Autocomplete pro bash, zsh, fish a PowerShell nainstaluje
 `project-eden-server completions install <shell>`. Stejná
 nápověda je v admin dashboardu v sekci **Příkazy** a SQL

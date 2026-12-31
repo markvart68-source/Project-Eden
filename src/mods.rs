@@ -297,6 +297,10 @@ pub struct ModIndex {
     /// Vítězný override: relativní DLC cesta (s `/`) ->
     /// kanonická cesta souboru v modu.
     winners: BTreeMap<String, PathBuf>,
+    /// Složka modu, ze kterého vítězný override pochází
+    /// (relativní DLC cesta -> složka); potřebuje potlačení
+    /// vestavěného title screen modu během event restore.
+    winner_sources: BTreeMap<String, String>,
     /// Kanonický kořen mods adresáře (kontrola symlinků
     /// při servírování); `None`, když adresář neexistuje.
     canonical_root: Option<PathBuf>,
@@ -309,6 +313,10 @@ pub struct ModsSnapshot {
     pub enabled: bool,
     /// Adresář modů z konfigurace.
     pub directory: String,
+    /// Vestavěný Eden title screen mod se právě neservíruje,
+    /// protože běží obnovený event s politikou eventového
+    /// title screenu (viz `event_restore`).
+    pub title_screen_suppressed: bool,
     pub mods: Vec<ModInfo>,
     pub conflicts: Vec<ModConflict>,
 }
@@ -316,6 +324,9 @@ pub struct ModsSnapshot {
 struct ModsInner {
     enabled: bool,
     index: ModIndex,
+    /// Potlačení vestavěného title screen modu během
+    /// aktivního event restore; řídí plánovač eventů.
+    title_screen_suppressed: bool,
 }
 
 /// Správce modů: drží živý stav zapnutí a index override
@@ -352,7 +363,11 @@ impl ModsManager {
         Self {
             directory,
             dlc_directory,
-            inner: Mutex::new(ModsInner { enabled, index }),
+            inner: Mutex::new(ModsInner {
+                enabled,
+                index,
+                title_screen_suppressed: false,
+            }),
         }
     }
 
@@ -362,6 +377,43 @@ impl ModsManager {
 
     pub fn is_enabled(&self) -> bool {
         self.inner.lock().expect("mods mutex je otrávený").enabled
+    }
+
+    /// Zapne/vypne potlačení vestavěného Eden title screen
+    /// modu: po dobu aktivního event restore s politikou
+    /// `event` se jeho override (SystemMenus balíček
+    /// i generované indexy najednou) neservírují, aby se
+    /// Eden title screen nepral s eventovým z DLC menu
+    /// balíčků a CRC v indexu sedělo s původním balíčkem.
+    /// Ostatní mody se servírují dál. Vrací true při změně.
+    pub fn set_title_screen_suppressed(&self, suppressed: bool) -> bool {
+        let mut inner = self.inner.lock().expect("mods mutex je otrávený");
+        let changed = inner.title_screen_suppressed != suppressed;
+        inner.title_screen_suppressed = suppressed;
+        changed
+    }
+
+    pub fn title_screen_suppressed(&self) -> bool {
+        self.inner
+            .lock()
+            .expect("mods mutex je otrávený")
+            .title_screen_suppressed
+    }
+
+    /// Servíruje se právě vestavěný Eden title screen mod
+    /// (mody zapnuté, mod platný/zapnutý/neblokovaný, vyhrává
+    /// aspoň jeden override a není potlačený event restore)?
+    pub fn eden_title_screen_active(&self) -> bool {
+        let inner = self.inner.lock().expect("mods mutex je otrávený");
+        inner.enabled
+            && !inner.title_screen_suppressed
+            && inner.index.mods.iter().any(|module| {
+                module.folder == crate::title_screen_mod::MOD_FOLDER
+                    && module.valid
+                    && module.enabled
+                    && module.blocked_reason.is_none()
+                    && !module.active_overrides.is_empty()
+            })
     }
 
     /// Živě zapne/vypne mody jako celek a přepočítá index
@@ -400,6 +452,7 @@ impl ModsManager {
         ModsSnapshot {
             enabled: inner.enabled,
             directory: self.directory.display().to_string(),
+            title_screen_suppressed: inner.title_screen_suppressed,
             mods: inner.index.mods.clone(),
             conflicts: inner.index.conflicts.clone(),
         }
@@ -414,6 +467,15 @@ impl ModsManager {
         let (path, root) = {
             let inner = self.inner.lock().expect("mods mutex je otrávený");
             if !inner.enabled {
+                return None;
+            }
+            if inner.title_screen_suppressed
+                && inner
+                    .index
+                    .winner_sources
+                    .get(&key)
+                    .is_some_and(|folder| folder == crate::title_screen_mod::MOD_FOLDER)
+            {
                 return None;
             }
             (
@@ -734,6 +796,7 @@ fn scan_mods(directory: &Path, dlc_directory: &Path, mods_enabled: bool) -> ModI
         }
     }
     let mut winners: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut winner_sources: BTreeMap<String, String> = BTreeMap::new();
     let mut conflicts: Vec<ModConflict> = Vec::new();
     for (key, mut indexes) in candidates {
         indexes.sort_by(|a, b| {
@@ -746,6 +809,7 @@ fn scan_mods(directory: &Path, dlc_directory: &Path, mods_enabled: bool) -> ModI
         let winner = indexes[0];
         if let Some(path) = scanned[winner].files.get(&key) {
             winners.insert(key.clone(), path.clone());
+            winner_sources.insert(key.clone(), scanned[winner].info.folder.clone());
         }
         if mods_enabled {
             scanned[winner].info.active_overrides.push(key.clone());
@@ -782,6 +846,7 @@ fn scan_mods(directory: &Path, dlc_directory: &Path, mods_enabled: bool) -> ModI
         mods: scanned.into_iter().map(|module| module.info).collect(),
         conflicts,
         winners,
+        winner_sources,
         canonical_root: Some(canonical_root),
     }
 }
@@ -1725,6 +1790,52 @@ mod tests {
             .find(|m| m.folder == crate::title_screen_mod::MOD_FOLDER)
             .unwrap();
         assert!(info.active_overrides.is_empty());
+    }
+
+    #[test]
+    fn title_screen_suppression_covers_package_and_indexes() {
+        // Event restore: Eden title screen mod se po dobu
+        // aktivního eventu neservíruje (balíček ani indexy),
+        // ostatní mody ano; po skončení se zase servíruje.
+        let tmp = temp_mods();
+        let mods_dir = tmp.dir.join("mods");
+        write_mod(
+            &mods_dir,
+            "jiny-mod",
+            "name = \"Jiný\"\n",
+            &[("Other-1.zip", &zip_bytes(&[("a.xml", b"x")]))],
+        );
+        let manager = ModsManager::new(true, mods_dir, tmp.dir.join("dlc"));
+        let package = Path::new(crate::title_screen_mod::SYSTEM_MENUS_PACKAGE);
+        assert!(manager.override_path(package).is_some());
+        assert!(manager.eden_title_screen_active());
+        let index_override = manager
+            .snapshot()
+            .mods
+            .iter()
+            .find(|m| m.folder == crate::title_screen_mod::MOD_FOLDER)
+            .and_then(|m| {
+                m.active_overrides
+                    .iter()
+                    .find(|path| path.contains("DLCIndex"))
+                    .cloned()
+            });
+
+        assert!(manager.set_title_screen_suppressed(true));
+        assert!(!manager.set_title_screen_suppressed(true));
+        assert!(manager.title_screen_suppressed());
+        assert!(manager.snapshot().title_screen_suppressed);
+        assert!(manager.override_path(package).is_none());
+        if let Some(index) = &index_override {
+            assert!(manager.override_path(Path::new(index)).is_none(), "{index}");
+        }
+        assert!(!manager.eden_title_screen_active());
+        // Jiný mod se servíruje dál.
+        assert!(manager.override_path(Path::new("Other-1.zip")).is_some());
+
+        assert!(manager.set_title_screen_suppressed(false));
+        assert!(manager.override_path(package).is_some());
+        assert!(manager.eden_title_screen_active());
     }
 
     #[test]

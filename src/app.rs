@@ -61,6 +61,13 @@ pub struct AppState {
     pub active_schedule_id: Arc<AtomicI64>,
     /// Poslední kontrola plánů (unix sekundy) pro throttling.
     pub last_schedule_check: Arc<AtomicI64>,
+    /// Deskriptor obnoveného eventu doplněný z katalogu
+    /// (viz `event_restore`); neměnný po startu, změna
+    /// konfigurace platí po restartu.
+    pub event_restore: Arc<crate::event_restore::ResolvedRestore>,
+    /// Běží právě obnovený event? Drží plánovač eventů
+    /// pro přechody (audit/log/title screen politika).
+    pub restore_active: Arc<AtomicBool>,
     /// Stav serveru pro dashboard (global.running); false → 503 mimo dashboard.
     pub running: Arc<AtomicBool>,
     /// Cesta ke config souboru pro dashboard (čtení/úprava konfigurace).
@@ -149,8 +156,11 @@ impl AppState {
             config.mods_directory.clone(),
             config.dlc_directory.clone(),
         ));
+        let event_restore = Arc::new(config.event_restore.resolve());
         let state = Self {
             updater,
+            event_restore,
+            restore_active: Arc::new(AtomicBool::new(false)),
             config: Arc::new(config),
             db: Arc::new(db),
             sessions,
@@ -202,6 +212,8 @@ impl AppState {
                 "running": diagnostic_state.running.load(Ordering::Relaxed),
                 "lobby_time": diagnostic_state.lobby_time.load(Ordering::Relaxed),
                 "active_schedule_id": diagnostic_state.active_schedule_id.load(Ordering::Relaxed),
+                "event_restore_state": diagnostic_state.event_restore.state(crate::routes::common::now_secs()).as_str(),
+                "event_restore_active": diagnostic_state.restore_active.load(Ordering::Relaxed),
                 "client_disconnect_records": diagnostic_state.client_disconnects.snapshot(crate::routes::common::now_secs()).summary.total_records,
                 "town_cache_entries": diagnostic_state.town_cache.len(),
                 "mods_enabled": diagnostic_state.mods.is_enabled(),

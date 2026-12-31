@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
+use prost::Message;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -49,6 +50,13 @@ fn fixture() -> Fixture {
 }
 
 fn fixture_with_https(https_enabled: bool) -> Fixture {
+    fixture_with(https_enabled, None)
+}
+
+fn fixture_with(
+    https_enabled: bool,
+    event_restore: Option<crate::event_restore::EventRestoreConfig>,
+) -> Fixture {
     let dir = std::env::temp_dir().join(format!("gsr-dashboard-{}", uuid::Uuid::new_v4()));
     let data_dir = dir.join("data");
     let backup_dir = dir.join("backups");
@@ -74,6 +82,9 @@ fn fixture_with_https(https_enabled: bool) -> Fixture {
         apk_patcher_temp_dir: dir.join("apk-patcher"),
         memory_dump_directory: dir.join("dumps"),
         https_enabled,
+        mods_enabled: event_restore.is_some(),
+        mods_directory: dir.join("mods"),
+        event_restore: event_restore.unwrap_or_default(),
         ..Config::default()
     };
     let config_path = dir.join("config.toml");
@@ -5251,4 +5262,169 @@ async fn game_save_records_town_version() {
     .await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.text());
     assert_eq!(crate::town_history::list_versions(&land_path).len(), 1);
+}
+
+#[tokio::test]
+async fn event_restore_active_window_precedence_and_title_screen() {
+    use crate::event_restore::{EventRestoreConfig, GameplayOverride, PrizeTrackEntry};
+
+    let now = crate::routes::common::now_secs();
+    let restore = EventRestoreConfig {
+        enabled: true,
+        event_key: "abartfuture".to_owned(),
+        restore_start: now - 60,
+        offset_secs: 3600,
+        prize_track: vec![
+            PrizeTrackEntry {
+                name: "První cena".to_owned(),
+                threshold: 100,
+                ..PrizeTrackEntry::default()
+            },
+            PrizeTrackEntry {
+                name: "Druhá cena".to_owned(),
+                threshold: 500,
+                ..PrizeTrackEntry::default()
+            },
+        ],
+        gameplay_overrides: vec![
+            GameplayOverride {
+                name: "System:Disable:DynamicSteamer".to_owned(),
+                value: "0".to_owned(),
+            },
+            GameplayOverride {
+                name: "Example_GameConfig:MTX:Enabled".to_owned(),
+                value: "0".to_owned(),
+            },
+        ],
+        title_screen_package: "example/EventMenus-1.zip".to_owned(),
+        ..EventRestoreConfig::default()
+    };
+    let fx = fixture_with(false, Some(restore));
+    let cookie = admin_cookie(&fx.app).await;
+    let auth = [("cookie", cookie.as_str())];
+
+    // Aktivní restore potlačí Eden title screen mod hned
+    // při startu (reconcile v AppState::new).
+    assert!(fx.state.restore_active.load(Ordering::Relaxed));
+    assert!(fx.state.mods.title_screen_suppressed());
+    assert!(
+        fx.state
+            .mods
+            .override_path(std::path::Path::new(
+                crate::title_screen_mod::SYSTEM_MENUS_PACKAGE
+            ))
+            .is_none()
+    );
+
+    // Lobby čas = referenční čas katalogu + uplynulých
+    // ~60 s + offset 3600 s, běží s reálným časem.
+    let response = call(&fx.app, "GET", "/mh/games/lobby/time", &[], Body::empty()).await;
+    assert_eq!(response.status, StatusCode::OK);
+    let text = response.text();
+    let lobby_ms: i64 = text
+        .split("<epochMilliseconds>")
+        .nth(1)
+        .and_then(|rest| rest.split('<').next())
+        .and_then(|value| value.parse().ok())
+        .expect("epochMilliseconds v odpovědi");
+    let expected_base_ms = (1_723_042_860 + 3600) * 1000;
+    assert!(
+        (expected_base_ms + 30_000..expected_base_ms + 180_000).contains(&lobby_ms),
+        "lobby {lobby_ms}, základ {expected_base_ms}"
+    );
+
+    // Gameplayconfig: stejnojmenná položka přepsaná, nová
+    // přidaná, odpověď bez cache po dobu restore.
+    let response = call(&fx.app, "GET", "/mh/gameplayconfig", &[], Body::empty()).await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(
+        response
+            .headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-cache")
+    );
+    let gameplay =
+        crate::proto::data::GameplayConfigResponse::decode(response.body.as_slice()).unwrap();
+    let value_of = |name: &str| {
+        gameplay
+            .item
+            .iter()
+            .find(|item| item.name.as_deref() == Some(name))
+            .and_then(|item| item.value.clone())
+    };
+    assert_eq!(
+        value_of("System:Disable:DynamicSteamer").as_deref(),
+        Some("0")
+    );
+    assert_eq!(
+        value_of("Example_GameConfig:MTX:Enabled").as_deref(),
+        Some("0")
+    );
+
+    // Aktivní plán restore nepřebije.
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/event/schedules",
+        &auth,
+        json!({
+            "name": "Plán pod restore",
+            "timestamp": 1_600_000_000,
+            "startsAt": now - 60,
+            "endsAt": now + 3600
+        }),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/event/get",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    let body = response.json();
+    assert_eq!(body["effectiveSource"], "restore");
+    assert_eq!(body["eventName"], "A Bart Future");
+    assert_eq!(body["restore"]["state"], "active");
+    assert_eq!(body["restore"]["currentAct"]["name"], "Act 1");
+    assert_eq!(body["restore"]["prizeTrack"][1]["threshold"], 500);
+    assert_eq!(body["restore"]["titleScreen"]["expected"], "event");
+    assert_eq!(body["restore"]["titleScreen"]["edenModSuppressed"], true);
+    assert_eq!(
+        body["restore"]["titleScreen"]["package"],
+        "example/EventMenus-1.zip"
+    );
+
+    // Uložení konfigurace z dashboardu deskriptor zachová
+    // (generický editor vnořenou tabulku needituje).
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/config/update",
+        &auth,
+        json!({ "server_name": "Restore test" }),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let saved: Config = toml::from_str(&std::fs::read_to_string(&fx.config_path).unwrap()).unwrap();
+    assert!(saved.event_restore.enabled);
+    assert_eq!(saved.event_restore.event_key, "abartfuture");
+
+    // Po konci okna se potlačení title screen modu zruší
+    // a efektivní čas se vrátí plánu/ručnímu nastavení.
+    let restore_end = fx.state.event_restore.restore_end;
+    crate::event_schedule::reconcile(&fx.state, restore_end + 1);
+    assert!(!fx.state.restore_active.load(Ordering::Relaxed));
+    assert!(!fx.state.mods.title_screen_suppressed());
+    assert!(
+        fx.state
+            .mods
+            .override_path(std::path::Path::new(
+                crate::title_screen_mod::SYSTEM_MENUS_PACKAGE
+            ))
+            .is_some()
+    );
 }

@@ -4,6 +4,21 @@
 
 ### Fixed
 
+- Fake friend no longer gets HTTP 400 from event
+  protoland. The client asks for friend events also for
+  the fake friend, who has no account on the server
+  (`fakeFriendData` in the stored town is client
+  passthrough only; the server never creates or fills
+  it). `GET .../event/{id}/protoland/` with a valid
+  token and an id that does not resolve to an account
+  now returns an empty `EventsMessage` instead of
+  `400 bad_token`, posting an action to such a target
+  is silently discarded as before, and
+  `GET .../protoland/{unknown}` keeps returning an
+  empty town without invented `fakeFriendData`. No
+  rewards are granted and an existing other player's
+  events still require the owner token.
+
 - Cancelling a sent friend invitation works:
   `DELETE .../invitations/outbound/{toUserId}` on every
   mount (including `/friends/2/users/...`, the path the
@@ -43,6 +58,31 @@
   aggregation in the dashboard now also shows when each
   unknown path was last seen (method, normalized path
   without ids or query, count, last seen).
+- Descriptor-driven event restore (`[event_restore]` in
+  `config.toml`, off by default, applies after restart;
+  see `docs/event-restore.md`). The descriptor references
+  the historical event catalog by `event_key` and carries
+  the real restore window start, reference time, offset,
+  duration, acts, prize track thresholds, an optional
+  title screen menu package reference and explicit
+  gameplayconfig name/value items. While active, game
+  time runs at real speed from the reference time plus
+  offset, takes precedence over scheduled events and the
+  manual lobby time, and the configured gameplay items
+  override the gameplay config response (uncached while
+  restore is enabled); no gamescript keys are guessed,
+  and friend-event protoland/`pinEvents` are not used as
+  seasonal-event channels. With the default
+  `title_screen_policy = "event"` the built-in Eden title
+  screen mod overrides (package and generated indexes
+  together) are not served during the active window so
+  the event title screen from the original DLC menu
+  packages can show; the expected title screen is logged
+  on transitions and shown in the dashboard Event
+  overview and `event restore` CLI. An invalid descriptor
+  never activates and reports its issues in the
+  dashboard, CLI and `config validate`. Live verification
+  with the real client and complete DLC is still pending.
 
 ## v0.1.0-alpha.30 — 2026-12-31
 

@@ -4,6 +4,9 @@
 <h1>{{ ui.t.nav_event }}</h1>
 <p>{{ ui.t.event_current }} <strong id="current">{{ ui.t.loading }}</strong> <span id="current-name"></span></p>
 <p id="override-note"></p>
+<h2>{{ ui.t.restore_title }}</h2>
+<p>{{ ui.t.restore_intro }}</p>
+<div id="restore-status">{{ ui.t.loading }}</div>
 <h2>{{ ui.t.manual_settings }}</h2>
 <div class="dash-row">
   <label for="lobbytime">{{ ui.t.nav_event }}</label>
@@ -48,11 +51,36 @@ async function loadCurrent(){
   if (r.ok) {
     document.getElementById('current').textContent = r.data.lobbyTime;
     document.getElementById('current-name').textContent = r.data.eventName ? '(' + r.data.eventName + ')' : '';
-    document.getElementById('override-note').textContent = r.data.overridden
-      ? '{{ ui.t.event_override_prefix }}' + r.data.activeScheduleId + '{{ ui.t.event_override_middle }}' +
-        r.data.manualLobbyTime + '{{ ui.t.event_override_suffix }}'
-      : '';
+    document.getElementById('override-note').textContent = r.data.effectiveSource === 'restore'
+      ? 'restore'
+      : (r.data.overridden
+        ? '{{ ui.t.event_override_prefix }}' + r.data.activeScheduleId + '{{ ui.t.event_override_middle }}' +
+          r.data.manualLobbyTime + '{{ ui.t.event_override_suffix }}'
+        : '');
+    renderRestore(r.data.restore);
   }
+}
+function renderRestore(restore){
+  const el = document.getElementById('restore-status');
+  if (!restore || !restore.enabled) { el.textContent = '{{ ui.t.restore_none }}'; return; }
+  const fmt = ts => ts ? new Date(ts * 1000).toISOString() : '-';
+  const lines = [
+    (restore.name || restore.eventKey) + ' [' + restore.state + ']',
+    'window: ' + fmt(restore.restoreStart) + ' – ' + fmt(restore.restoreEnd),
+    'event time: ' + fmt(restore.eventTimeSecs) +
+      ' (reference ' + fmt(restore.referenceTime) + ', offset ' + restore.offsetSecs + ' s' +
+      (restore.eventTimeInCatalogWindow === false ? ', outside catalog window!' : '') + ')',
+    'act: ' + (restore.currentAct ? restore.currentAct.name : '-') +
+      (restore.nextAct ? ' → ' + restore.nextAct.name + ' (' + fmt(restore.nextAct.startsAt) + ')' : ''),
+    'prize track: ' + (restore.prizeTrack || []).map(p => p.threshold).join(', '),
+    'gameplay overrides: ' + (restore.gameplayOverrideNames || []).join(', '),
+    'title screen: expected ' + restore.titleScreen.expected +
+      ' (policy ' + restore.titleScreen.policy +
+      (restore.titleScreen.package ? ', package ' + restore.titleScreen.package : '') +
+      (restore.titleScreen.edenModSuppressed ? ', Eden mod suppressed' : '') + ')',
+  ];
+  if ((restore.issues || []).length) lines.push('issues: ' + restore.issues.join('; '));
+  el.innerHTML = lines.map(line => '<div>' + esc(line) + '</div>').join('');
 }
 async function loadEvents(){
   const res = await fetch('/dashboard/assets/events.json');

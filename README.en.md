@@ -249,7 +249,7 @@ login uses e-mail and password.
 Address: `/dashboard`. Main sections:
 
 - **Overview** – status, first-run guide and updates.
-- **Event** – game time, historical presets and event schedules.
+- **Event** – game time, historical presets, event schedules and the restored-event overview (`[event_restore]`, see [docs/event-restore.md](docs/event-restore.md)).
 - **Users and Players** – accounts, roles, bans, whitelist and logins.
 - **Saved towns** – town analyzer, currency editor, inventory
   & quest editor, town version history, timer reset.
@@ -370,7 +370,7 @@ running server: `project-eden-server --help`, `status`,
 `doctor`, `config validate|show`, `backup create|list|verify`,
 `user list|search|ban|unban`, `town export|import|analyze`, `import`,
 `dlc check|index|build`, `mods preview`, `rgb check|encode|decode`, `update check`, `logs tail`,
-`crash list|show|dump`, `event list|schedule` and `db …`.
+`crash list|show|dump`, `event list|schedule|restore` and `db …`.
 Install bash, zsh, fish or PowerShell completions with
 `project-eden-server completions install <shell>`. The same
 help is in the admin dashboard **Commands** section, and the

@@ -783,6 +783,7 @@ fn run_command(parsed: &Parsed, out: &mut dyn Write, err: &mut dyn Write) -> i32
         }
         ("crash", _) => usage(err, &["crash"], english),
         ("event", "list") => cmd_event_list(&config, out, err),
+        ("event", "restore") => cmd_event_restore(&config, out),
         ("event", "schedule") => cmd_event_schedule(&config, rest, out, err, english),
         ("event", _) => usage(err, &["event"], english),
         _ => usage(err, &[], english),
@@ -1469,6 +1470,100 @@ fn cmd_event_list(config: &Config, out: &mut dyn Write, err: &mut dyn Write) -> 
     }
 }
 
+/// Přehled obnoveného eventu z deskriptoru v konfiguraci;
+/// funguje i bez běžícího serveru a databáze. Očekávaný
+/// title screen vychází z konfigurace modů (živý stav
+/// modu ukazuje dashboard).
+fn cmd_event_restore(config: &Config, out: &mut dyn Write) -> i32 {
+    let restore = config.event_restore.resolve();
+    let now = crate::routes::common::now_secs();
+    let iso = crate::routes::common::iso8601_utc;
+    if !restore.enabled {
+        let _ = writeln!(
+            out,
+            "Event restore je vypnuté ([event_restore] enabled = false)."
+        );
+        return 0;
+    }
+    let _ = writeln!(
+        out,
+        "Obnovený event: {} ({}) [{}]",
+        if restore.name.is_empty() {
+            &restore.event_key
+        } else {
+            &restore.name
+        },
+        restore.event_key,
+        restore.state(now).as_str()
+    );
+    for issue in &restore.issues {
+        let _ = writeln!(out, "  chyba: {issue}");
+    }
+    let _ = writeln!(
+        out,
+        "Okno (reálný čas): {} – {}",
+        iso(restore.restore_start),
+        iso(restore.restore_end)
+    );
+    let _ = writeln!(
+        out,
+        "Herní čas: {} (reference {}, offset {} s{})",
+        iso(restore.event_time_secs(now)),
+        iso(restore.reference_time),
+        restore.offset_secs,
+        if restore.event_time_in_catalog_window(now) == Some(false) {
+            ", mimo katalogové okno!"
+        } else {
+            ""
+        }
+    );
+    let (current, next) = restore.current_and_next_act(now);
+    let _ = writeln!(
+        out,
+        "Akt: {}{}",
+        current.map_or("-", |act| act.name.as_str()),
+        next.map_or_else(String::new, |act| format!(
+            " → {} ({})",
+            act.name,
+            iso(act.starts_at)
+        ))
+    );
+    if !restore.prize_track.is_empty() {
+        let thresholds: Vec<String> = restore
+            .prize_track
+            .iter()
+            .map(|entry| {
+                if entry.currency.is_empty() {
+                    entry.threshold.to_string()
+                } else {
+                    format!("{} {}", entry.threshold, entry.currency)
+                }
+            })
+            .collect();
+        let _ = writeln!(out, "Prize track prahy: {}", thresholds.join(", "));
+    }
+    if !restore.gameplay_overrides.is_empty() {
+        let names: Vec<&str> = restore
+            .gameplay_overrides
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect();
+        let _ = writeln!(out, "Gameplay položky: {}", names.join(", "));
+    }
+    let _ = writeln!(
+        out,
+        "Title screen: očekávaný {} (politika {}{})",
+        restore.expected_title_screen(now, config.mods_enabled),
+        restore.title_screen_policy.as_str(),
+        if restore.title_screen_package.is_empty() {
+            String::new()
+        } else {
+            format!(", balíček {}", restore.title_screen_package)
+        }
+    );
+    if restore.issues.is_empty() { 0 } else { 1 }
+}
+
 fn cmd_event_schedule(
     config: &Config,
     rest: &[String],
@@ -1579,6 +1674,52 @@ mod tests {
         assert_eq!(code, 0);
         assert!(!out.contains("super-secret-value"));
         assert!(out.contains("<redacted>"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+    #[test]
+    fn event_restore_overview() {
+        let dir = std::env::temp_dir().join(format!("eden-cli-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.toml");
+        // Vypnuté restore: přehled to řekne a skončí 0.
+        Config::default().save(&config_path).unwrap();
+        let (code, out, _) = run_text(&[
+            "event",
+            "restore",
+            "--config",
+            config_path.to_str().unwrap(),
+        ]);
+        assert_eq!(code, 0);
+        assert!(out.contains("vypnuté"), "{out}");
+        // Aktivní deskriptor: stav, akt, prahy, title screen.
+        let now = crate::routes::common::now_secs();
+        let config = Config {
+            event_restore: crate::event_restore::EventRestoreConfig {
+                enabled: true,
+                event_key: "abartfuture".to_owned(),
+                restore_start: now - 60,
+                prize_track: vec![crate::event_restore::PrizeTrackEntry {
+                    name: "První cena".to_owned(),
+                    threshold: 100,
+                    ..crate::event_restore::PrizeTrackEntry::default()
+                }],
+                ..crate::event_restore::EventRestoreConfig::default()
+            },
+            ..Config::default()
+        };
+        config.save(&config_path).unwrap();
+        let (code, out, _) = run_text(&[
+            "event",
+            "restore",
+            "--config",
+            config_path.to_str().unwrap(),
+        ]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("A Bart Future"), "{out}");
+        assert!(out.contains("[active]"), "{out}");
+        assert!(out.contains("Act 1"), "{out}");
+        assert!(out.contains("100"), "{out}");
+        assert!(out.contains("očekávaný event"), "{out}");
         std::fs::remove_dir_all(dir).ok();
     }
 }

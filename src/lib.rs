@@ -42,6 +42,7 @@ pub mod dlc_pipeline;
 pub mod dlc_tools;
 pub mod email;
 pub mod event_catalog;
+pub mod event_restore;
 pub mod event_schedule;
 pub mod file_cache;
 pub mod firewall;

@@ -614,3 +614,34 @@ new_player_town_template = "minimal"
 # When on, names are counted too (strict pattern, cap
 # on distinct names, no values or IDs).
 telemetry_event_names_enabled = false
+
+# Obnovený historický event (event restore): deskriptor
+# jako data, výchozí vypnutý, změna platí po restartu.
+# Aktivní restore určuje herní čas lobby/time
+# (reference_time + uplynulý reálný čas + offset_secs),
+# má přednost před plánem i ručním časem, posílá klientovi
+# výslovně zadané gameplayconfig položky a podle politiky
+# title screenu potlačí vestavěný Eden mod. Detail a příklad
+# aktů/prize tracku: docs/event-restore.md. Neplatný
+# deskriptor se neaktivuje a důvod ukáže dashboard,
+# `event restore` i `config validate`.
+# EN: Restored historical event (event restore): descriptor
+# as data, off by default, applies after restart. An active
+# restore drives lobby/time game time (reference_time plus
+# elapsed real time plus offset_secs), takes precedence over
+# schedules and the manual time, sends explicitly configured
+# gameplayconfig items to the client and, per the title
+# screen policy, suppresses the built-in Eden mod. Details
+# and an acts/prize-track example: docs/event-restore.md.
+# An invalid descriptor never activates; the dashboard,
+# `event restore` and `config validate` report why.
+[event_restore]
+enabled = false
+event_key = ""
+name = ""
+restore_start = 0
+reference_time = 0
+offset_secs = 0
+duration_secs = 0
+title_screen_package = ""
+title_screen_policy = "event"
