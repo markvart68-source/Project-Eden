@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Fixed
+
+- APK patcher no longer corrupts the client heap: the
+  native DLC URL in `libscorpio.so` is now written at
+  exactly the original literal length, padded with `./`
+  path segments, and the length instructions stay
+  original. The string constructor copies the literal
+  with a fixed-size SIMD block, so shrinking the
+  allocation to the new URL length overflowed the heap
+  and crashed the client with memory corruption; the
+  public rules also changed the arm64-neon end-pointer
+  register from `x9` to `x0`. The DLC handler accepts
+  `./` segments in request paths for clients that do
+  not normalize them away.
+
 ## v0.1.0-alpha.27 — 2026-12-31
 
 ### Fixed

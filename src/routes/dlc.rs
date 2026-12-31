@@ -105,12 +105,17 @@ fn dlc_dir(state: &AppState) -> PathBuf {
     state.config.dlc_directory.clone()
 }
 
-/// Bezpečná relativní cesta uvnitř DLC adresáře.
+/// Bezpečná relativní cesta uvnitř DLC adresáře. Segmenty `.`
+/// se přeskočí: patchnutý klient má nativní DLC URL doplněnou
+/// `./` segmenty na původní délku literálu, takže požadavky
+/// můžou chodit jako `/dlc/././soubor.zip`, pokud je HTTP
+/// klient sám nenormalizuje. `.` z adresáře neuteče.
 fn safe_relative(path: &str) -> Option<PathBuf> {
     let mut relative = PathBuf::new();
     for component in Path::new(path).components() {
         match component {
             Component::Normal(part) => relative.push(part),
+            Component::CurDir => {}
             _ => return None,
         }
     }
@@ -973,6 +978,12 @@ mod tests {
             safe_relative("a/b/file.zip"),
             Some(PathBuf::from("a/b/file.zip"))
         );
+        // Patchnutý klient: nativní DLC URL doplněná `./` segmenty.
+        assert_eq!(
+            safe_relative("././a/b/file.zip"),
+            Some(PathBuf::from("a/b/file.zip"))
+        );
+        assert_eq!(safe_relative("./"), None);
         assert_eq!(safe_relative("../secret"), None);
         assert_eq!(safe_relative("/etc/passwd"), None);
         assert_eq!(safe_relative(""), None);
