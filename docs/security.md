@@ -25,6 +25,27 @@ Admin a hráčské účty, oprávnění, rate limiting, audit a HTTPS.
   15 minut. Cookie `adminSession` obsahuje jen náhodný
   server-side session token (platnost 48 h), je HttpOnly a
   SameSite=Strict; logout session na serveru ruší.
+- **Důvěryhodná zařízení admin 2FA** (opt-in): po úspěšném
+  TOTP kroku si účet může zařízení výslovně označit
+  checkboxem při přihlášení („Zapamatovat si toto
+  zařízení“); po `admin_trusted_device_ttl_days` (výchozí
+  30 dní, 0 = funkce vypnutá) pak na něm stačí heslo bez
+  kódu z aplikace. Po záložním kódu důvěra nevzniká.
+  Cookie `adminTrustedDevice` nese náhodný token
+  (HttpOnly, SameSite=Strict, `Secure` s HTTPS), v DB
+  (tabulka `AdminTrustedDevice`) je jen jeho SHA-256 hash
+  a hrubý popisek prohlížeče/OS – únik DB token
+  neprozradí. Strop je 10 zařízení na účet (nejstarší se
+  odvolají), prošlá se mažou. Přehled a odvolání (jedno
+  i všechna) je v sekci **Zabezpečení**, každá role jen
+  svá zařízení; API `GET
+  /dashboard/api/security/trusted-devices`, `POST
+  .../trusted-devices/revoke|revoke-all`. Změna hesla,
+  zapnutí/vypnutí 2FA i smazání účtu všechna zařízení
+  zneplatní a cookie se smaže; logout důvěru neruší
+  (od toho je odvolání). Vznik, použití i odvolání se
+  auditují bez hodnot tokenů, rate limit přihlášení
+  platí dál a špatné heslo důvěra nezachrání.
 - **Více účtů s rolemi**: účtů dashboardu může být víc, každý
   s rolí `admin` (smí vše), `moderator` (jen čtení
   a bezpečné akce: ban/odbanování a whitelist hráčů, nastavení
@@ -319,6 +340,44 @@ hodnoty chování hry nemění:
   najednou a herní session skončí; nový token hráč dostane
   při dalším přihlášení, účet se nezamkne. Akce se auditují
   bez hodnot tokenů.
+- **Zařízení hráčů a session conflict**: úspěšné
+  přihlášení do hry (connect auth/token) eviduje zařízení
+  účtu v tabulce `PlayerDeviceSession` jen jako SHA-256
+  otisk existujícího identifikátoru – přednostně
+  `advertisingId`, bez něj IP + User-Agent (zdroj je
+  u záznamu vidět; sdílená IP/NAT může zařízení splést).
+  Hodnota identifikátoru se neukládá ani neloguje.
+  Když bylo jiné neodvolané zařízení téhož účtu viděno
+  v posledních 15 minutách, obě se označí jako konflikt
+  a zapíše se audit `session_conflict` (jen krátký otisk
+  a počet). Přihlášení se kvůli konfliktu nikdy
+  neblokuje a převod/sloučení anonymního města evidenci
+  přesune na registrovaný účet. Přehled je v dashboardu
+  na stránce **Přihlášení** a přes `GET
+  /dashboard/api/users/device-sessions?mayhemId=…`
+  (jen admin/moderátor, town operator ne). Odhlášení
+  ostatních zařízení: `POST
+  /dashboard/api/users/logout-others` `{mayhemId,
+  keepDeviceId?}` zrotuje access token i code a ostatní
+  zařízení označí odvolaná; protože hráč má jeden sdílený
+  token, i ponechané zařízení se musí přihlásit znovu
+  (nové přihlášení ho v evidenci znovu aktivuje). Rotace
+  tokenu z userdashe i dashboardu evidovaná zařízení
+  odvolá také. Záznamy neviděné přes 180 dní se mažou.
+- **Refresh token hráče se neimplementuje od oka**:
+  odpověď `/connect/token` dál nese
+  `refresh_token: "NotImplemented"` jako originál,
+  sloupec `UserRefreshToken` existuje ve schématu, ale
+  nikdy se nezapisuje, v proto ani v zachyceném provozu
+  reálného klienta není ověřený `grant_type` pro obnovu
+  (známé granty jsou `authorization_code`,
+  `add_authenticator`, `remove_authenticator`). Neznámý
+  grant proto vrací 400 jako dosud a do logu zapíše jen
+  tvar požadavku – název grantu, názvy parametrů a zda
+  byl přítomen parametr `refresh_token`, nikdy hodnoty.
+  Až log takový požadavek reálného klienta ukáže, půjde
+  grant implementovat podle důkazu (rotace, expirace,
+  vazba na zařízení) místo hádání.
 - `userdash_session_ttl_secs = 172800` – platnost cookie
   user dashboardu (48 h jako dosud; 0 = do zavření
   prohlížeče). Cookie nese samotný access token, takže

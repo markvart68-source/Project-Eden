@@ -219,6 +219,8 @@ mod tests_admin;
 #[cfg(test)]
 mod tests_auth;
 #[cfg(test)]
+mod tests_auth_devices;
+#[cfg(test)]
 mod tests_batch4;
 #[cfg(test)]
 mod tests_batch5;

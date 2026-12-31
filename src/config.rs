@@ -608,6 +608,16 @@ pub struct Config {
     /// takže server-side odvolání řeší rotace tokenu /
     /// „odhlásit všude“ v userdashi, ne tahle expirace.
     pub userdash_session_ttl_secs: u64,
+    /// Důvěryhodná zařízení admin 2FA: po úspěšném TOTP
+    /// si účet může zařízení výslovně označit (opt-in
+    /// checkbox při přihlášení) a po tuto dobu pak stačí
+    /// heslo bez druhého kroku. Výchozích 30 dní;
+    /// 0 = funkce vypnutá (checkbox se nenabízí a dřív
+    /// vydané cookie neplatí). V DB je jen SHA-256 hash
+    /// tokenu cookie, zařízení jde odvolat v sekci
+    /// Zabezpečení a změna hesla/2FA je zneplatní všechna.
+    /// Hodnoty nad 90 dní `config validate` hlásí.
+    pub admin_trusted_device_ttl_days: u64,
     /// Vynucení WholeLandToken při ukládání města
     /// (protoland): false (výchozí) = jako originál, token
     /// z hlavičky `land-update-token` se neověřuje (neshoda
@@ -882,6 +892,7 @@ impl Default for Config {
             age_requirements_ip_alias_enabled: false,
             friend_read_auth_mode: FriendReadAuthMode::Log,
             userdash_session_ttl_secs: 48 * 3600,
+            admin_trusted_device_ttl_days: 30,
             enforce_whole_land_token_on_save: false,
             trusted_proxies: String::new(),
             game_request_timeout_secs: 120,
@@ -1051,6 +1062,13 @@ impl Config {
         }
         if self.verification_code_ttl_secs == 0 {
             issues.push("verification_code_ttl_secs nesmí být 0".to_owned());
+        }
+        if self.admin_trusted_device_ttl_days > 90 {
+            issues.push(
+                "admin_trusted_device_ttl_days je přes 90 dní; důvěryhodné zařízení \
+                 admin 2FA tak dlouho obchází druhý faktor"
+                    .to_owned(),
+            );
         }
         if self.verification_code_max_attempts == 0 {
             issues.push("verification_code_max_attempts nesmí být 0".to_owned());
@@ -1419,6 +1437,10 @@ impl Config {
         }
         if let Ok(v) = std::env::var("GSR_USERDASH_SESSION_TTL_SECS") {
             self.userdash_session_ttl_secs = parse_env("GSR_USERDASH_SESSION_TTL_SECS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_ADMIN_TRUSTED_DEVICE_TTL_DAYS") {
+            self.admin_trusted_device_ttl_days =
+                parse_env("GSR_ADMIN_TRUSTED_DEVICE_TTL_DAYS", &v)?;
         }
         if let Ok(v) = std::env::var("GSR_ENFORCE_WHOLE_LAND_TOKEN_ON_SAVE") {
             self.enforce_whole_land_token_on_save =

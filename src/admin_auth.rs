@@ -86,6 +86,30 @@ pub fn invite_token_hash(token: &str) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// SHA-256 hash tokenu důvěryhodného zařízení admin 2FA
+/// (cookie `adminTrustedDevice`); v DB se ukládá jen hash
+/// s doménovým prefixem, samotný token má jen prohlížeč.
+/// Token je 256bitová náhoda, takže rychlý hash stačí
+/// (stejně jako u pozvánky) a únik DB token neprozradí.
+pub fn trusted_device_token_hash(token: &str) -> String {
+    let digest = Sha256::digest(format!("admin-trusted-device:v1:{}", token.trim()).as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Strop důvěryhodných zařízení na účet; při překročení
+/// se nejstarší zařízení odvolá (viz db).
+pub const MAX_TRUSTED_DEVICES: usize = 10;
+
+/// Otisk zařízení hráče pro session-conflict model:
+/// SHA-256 z druhu a hodnoty existujícího identifikátoru
+/// (`advertising_id`, případně `ip_user_agent`), aby se
+/// citlivá hodnota sama neukládala ani nezobrazovala.
+/// V přehledu se ukazuje jen krátký prefix hashe.
+pub fn player_device_hash(source: &str, value: &str) -> String {
+    let digest = Sha256::digest(format!("player-device:v1:{source}:{value}").as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Hash hesla argon2id (PHC string se solí a parametry).
 pub fn hash_password(password: &str) -> Result<String, String> {
     Argon2::default()

@@ -12,6 +12,13 @@
   <thead><tr><th>{{ ui.t.col_when }}</th><th>{{ ui.t.col_player }}</th><th>MayhemId</th><th>IP</th><th>{{ ui.t.col_method }}</th><th>{{ ui.t.col_result }}</th></tr></thead>
   <tbody id="login-rows"><tr><td colspan="6">{{ ui.t.loading }}</td></tr></tbody>
 </table>
+
+<h2>{{ ui.t.player_devices_title }}</h2>
+<p>{{ ui.t.player_devices_intro }}</p>
+<table class="dash-table">
+  <thead><tr><th>MayhemId</th><th>{{ ui.t.col_fingerprint }}</th><th>{{ ui.t.col_last_seen }}</th><th>{{ ui.t.col_conflict }}</th><th>{{ ui.t.col_action }}</th></tr></thead>
+  <tbody id="device-rows"><tr><td colspan="5">{{ ui.t.loading }}</td></tr></tbody>
+</table>
 {% endblock %}
 {% block scripts %}
 <script>
@@ -40,6 +47,37 @@ async function loadLogins(){
     '<td>' + esc(e.result) + '</td></tr>'
   ).join('');
 }
+async function loadDevices(){
+  const filter = document.getElementById('mayhem-filter').value.trim();
+  const url = '/dashboard/api/users/device-sessions?limit=200' +
+    (filter ? '&mayhemId=' + encodeURIComponent(filter) : '');
+  const r = await api(url);
+  const tbody = document.getElementById('device-rows');
+  if (!r.ok) { tbody.innerHTML = ''; return; }
+  if (!r.data.data.length) {
+    tbody.innerHTML = '<tr><td colspan="5">–</td></tr>';
+    return;
+  }
+  tbody.innerHTML = r.data.data.map(d => {
+    const state = d.revokedAt ? '{{ ui.t.revoked_label }}'
+      : (d.conflict ? '{{ ui.t.conflict_label }}' : (d.active ? '{{ ui.t.active_label }}' : '–'));
+    return '<tr><td>' + esc(d.mayhemId) + '</td>' +
+      '<td><code>' + esc(d.fingerprint) + '</code> ' + esc(d.source) + '</td>' +
+      '<td>' + esc(new Date(d.lastSeenAt * 1000).toLocaleString()) + '</td>' +
+      '<td>' + state + '</td>' +
+      '<td><button onclick="logoutOthers(\'' + esc(d.mayhemId) + '\', ' + d.id + ')">{{ ui.t.logout_others_btn }}</button></td></tr>';
+  }).join('');
+}
+async function logoutOthers(mayhemId, keepDeviceId){
+  if (!confirm('{{ ui.t.logout_others_btn }}: ' + mayhemId + '?')) return;
+  const r = await api('/dashboard/api/users/logout-others', {method:'POST',
+    body: JSON.stringify({mayhemId: mayhemId, keepDeviceId: keepDeviceId})});
+  document.getElementById('msg').textContent =
+    r.ok ? 'OK' : ((r.data && r.data.error) || r.text);
+  if (r.ok) loadDevices();
+}
+const origLoadLogins = loadLogins;
+loadLogins = async function(){ await origLoadLogins(); loadDevices(); };
 loadLogins();
 </script>
 {% endblock %}

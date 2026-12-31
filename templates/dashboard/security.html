@@ -48,6 +48,17 @@
   </div>
 </div>
 
+<h2>{{ ui.t.trusted_title }}</h2>
+<p>{{ ui.t.trusted_intro }}</p>
+<table class="dash-table">
+  <thead><tr><th>{{ ui.t.col_device }}</th><th>{{ ui.t.col_expires }}</th><th>{{ ui.t.col_last_used }}</th><th>{{ ui.t.col_action }}</th></tr></thead>
+  <tbody id="trusted-rows"><tr><td colspan="4">{{ ui.t.loading }}</td></tr></tbody>
+</table>
+<div class="dash-row">
+  <button onclick="revokeAllTrusted()">{{ ui.t.trusted_revoke_all }}</button>
+  <span class="dash-msg" id="trusted-msg"></span>
+</div>
+
 <div id="accounts-box" hidden>
 <h2>{{ ui.t.accounts_title }}</h2>
 <p>{{ ui.t.accounts_intro }}</p>
@@ -209,6 +220,36 @@ async function deleteAccount(email){
     r.ok ? 'OK' : ((r.data && r.data.error) || r.text);
   if (r.ok) loadAccounts();
 }
+async function loadTrusted(){
+  const r = await api('/dashboard/api/security/trusted-devices');
+  const tbody = document.getElementById('trusted-rows');
+  if (!r.ok) { tbody.innerHTML = ''; document.getElementById('trusted-msg').textContent = r.text; return; }
+  if (!r.data.data.length) {
+    tbody.innerHTML = '<tr><td colspan="4">{{ ui.t.trusted_none }}</td></tr>';
+    return;
+  }
+  tbody.innerHTML = r.data.data.map(d =>
+    '<tr><td>' + esc(d.label) + '</td>' +
+    '<td>' + esc(new Date(d.expires_at * 1000).toLocaleString()) + '</td>' +
+    '<td>' + (d.last_used_at ? esc(new Date(d.last_used_at * 1000).toLocaleString()) : '–') + '</td>' +
+    '<td><button onclick="revokeTrusted(' + d.id + ')">{{ ui.t.delete }}</button></td></tr>'
+  ).join('');
+}
+async function revokeTrusted(id){
+  const r = await api('/dashboard/api/security/trusted-devices/revoke', {method:'POST',
+    body: JSON.stringify({id: id})});
+  document.getElementById('trusted-msg').textContent =
+    r.ok ? 'OK' : ((r.data && r.data.error) || r.text);
+  if (r.ok) loadTrusted();
+}
+async function revokeAllTrusted(){
+  if (!confirm('{{ ui.t.trusted_revoke_all }}?')) return;
+  const r = await api('/dashboard/api/security/trusted-devices/revoke-all', {method:'POST', body:'{}'});
+  document.getElementById('trusted-msg').textContent =
+    r.ok ? 'OK' : ((r.data && r.data.error) || r.text);
+  if (r.ok) loadTrusted();
+}
 loadStatus();
+loadTrusted();
 </script>
 {% endblock %}

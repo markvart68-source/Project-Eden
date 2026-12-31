@@ -1708,6 +1708,150 @@ async fn logins_list(
     .await
 }
 
+/// GET /dashboard/api/users/device-sessions?mayhemId=...&limit=200
+/// Přehled zařízení/session hráčů (session-conflict
+/// model): jen krátký otisk zařízení, zdroj identifikátoru,
+/// časy, příznak konfliktu a odvolání – nikdy
+/// advertisingId, IP ani token. Jen staff (admin/
+/// moderátor); town operator účty hráčů nevidí.
+async fn users_device_sessions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<LoginsQuery>,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let limit = query.limit.unwrap_or(200);
+    let mayhem_id = query.mayhem_id.filter(|id| !id.is_empty());
+    blocking(move || {
+        match state
+            .db
+            .list_player_device_sessions(mayhem_id.as_deref(), limit)
+        {
+            Ok(devices) => {
+                let now = now_secs();
+                axum::Json(json!({
+                    "data": devices.iter().map(|d| json!({
+                        "id": d.id,
+                        "mayhemId": d.mayhem_id,
+                        "userId": d.user_id,
+                        "fingerprint": &d.device_hash[..8.min(d.device_hash.len())],
+                        "source": d.source,
+                        "firstSeenAt": d.first_seen_at,
+                        "lastSeenAt": d.last_seen_at,
+                        "loginCount": d.login_count,
+                        "conflict": d.conflict,
+                        "conflictAt": d.conflict_at,
+                        "revokedAt": d.revoked_at,
+                        "active": d.revoked_at.is_none()
+                            && d.last_seen_at
+                                >= now - crate::db::PLAYER_DEVICE_CONFLICT_WINDOW_SECS,
+                    })).collect::<Vec<_>>(),
+                    "conflictWindowSecs":
+                        crate::db::PLAYER_DEVICE_CONFLICT_WINDOW_SECS,
+                }))
+                .into_response()
+            }
+            Err(err) => {
+                tracing::error!(%err, "čtení zařízení hráčů selhalo");
+                (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response()
+            }
+        }
+    })
+    .await
+}
+
+/// POST /dashboard/api/users/logout-others
+/// {mayhemId, keepDeviceId?} – odhlásí ostatní zařízení
+/// hráče: access token i code se zrotují (staré přestanou
+/// platit všude, herní session skončí) a evidovaná
+/// zařízení se označí odvolaná kromě volitelně
+/// ponechaného. Protože hráč má jeden sdílený token,
+/// i ponechané zařízení se musí přihlásit znovu – nové
+/// přihlášení ho v evidenci znovu aktivuje. Admin
+/// i moderátor jako rotace tokenu.
+async fn users_logout_others(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let actor = admin_actor(&state, &headers);
+    let body = json_body(&body);
+    let Some(mayhem_id) = str_field(&body, "mayhemId").filter(|id| safe_mayhem_id(id)) else {
+        return (StatusCode::BAD_REQUEST, "Invalid mayhemId").into_response();
+    };
+    let keep_device_id = i64_field(&body, "keepDeviceId");
+    blocking(move || {
+        let user = match state.db.user_by_mayhem_id(&mayhem_id) {
+            Ok(Some(user)) => user,
+            Ok(None) => {
+                return (StatusCode::NOT_FOUND, "No user found with that mayhemId").into_response();
+            }
+            Err(err) => {
+                tracing::error!(%err, "dashboard users/logout-others selhal");
+                return (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response();
+            }
+        };
+        // Ponechané zařízení musí patřit hráči; ověřit
+        // před rotací, ať neplatné id token nezrotuje.
+        if let Some(keep) = keep_device_id {
+            match state.db.list_player_device_sessions(Some(&mayhem_id), 1000) {
+                Ok(devices) if devices.iter().any(|d| d.id == keep) => {}
+                Ok(_) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        "keepDeviceId does not belong to this player",
+                    )
+                        .into_response();
+                }
+                Err(err) => {
+                    tracing::error!(%err, "dashboard users/logout-others selhal");
+                    return (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response();
+                }
+            }
+        }
+        if super::common::rotate_player_credentials(&state, &user).is_none() {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response();
+        }
+        let revoked =
+            match state
+                .db
+                .revoke_player_device_sessions(&mayhem_id, keep_device_id, now_secs())
+            {
+                Ok(Some(revoked)) => revoked,
+                Ok(None) => 0,
+                Err(err) => {
+                    tracing::error!(%err, "odvolání zařízení hráče selhalo");
+                    0
+                }
+            };
+        audit(
+            &state,
+            &actor,
+            "user_logout_others",
+            &format!(
+                "mayhemId={mayhem_id} keepDeviceId={} revoked={revoked}",
+                keep_device_id
+                    .map(|id| id.to_string())
+                    .unwrap_or_else(|| "-".to_owned())
+            ),
+        );
+        axum::Json(json!({
+            "success": true,
+            "mayhemId": mayhem_id,
+            "keepDeviceId": keep_device_id,
+            "revokedDevices": revoked,
+            "message": "Other devices logged out; the player must log in again.",
+        }))
+        .into_response()
+    })
+    .await
+}
+
 // --- Savefiles ---
 
 pub(super) fn currency_path(state: &AppState, user: &UserRecord) -> Option<PathBuf> {
@@ -5351,6 +5495,8 @@ pub fn router() -> Router<AppState> {
         .route("/users/delete", post(users_delete))
         .route("/users/ban", post(users_ban))
         .route("/users/rotate-token", post(users_rotate_token))
+        .route("/users/device-sessions", get(users_device_sessions))
+        .route("/users/logout-others", post(users_logout_others))
         .route("/users/whitelist", post(users_whitelist))
         .route(
             "/users/moderation",

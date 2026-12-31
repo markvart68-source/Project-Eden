@@ -565,6 +565,17 @@ friend_read_auth_mode = "log"
 # 172800 = 48 h; 0 = browser session). Server-side
 # revocation is token rotation / log out everywhere.
 userdash_session_ttl_secs = 172800
+# Důvěryhodná zařízení admin 2FA: po úspěšném TOTP si účet
+# může zařízení výslovně označit (opt-in) a po tuto dobu pak
+# stačí heslo bez druhého kroku (výchozí 30 dní, 0 = vypnuto).
+# V DB je jen hash tokenu cookie; odvolání v sekci
+# Zabezpečení, změna hesla/2FA zneplatní všechna zařízení.
+# EN: Trusted devices for admin 2FA: after a successful TOTP
+# the account may explicitly mark the device (opt-in) and
+# skip the second step for this many days (default 30,
+# 0 = disabled). Only the cookie token hash is stored;
+# revoke in Security, password/2FA changes invalidate all.
+admin_trusted_device_ttl_days = 30
 # Vynucení WholeLandToken při ukládání města: výchozí
 # vypnuté (neshoda se jen loguje). Zapni až po ověření
 # v logu, že ho klient posílá konzistentně.

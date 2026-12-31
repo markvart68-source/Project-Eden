@@ -43,6 +43,59 @@
 
 ### Added
 
+- Trusted devices for admin 2FA (opt-in): after a
+  successful TOTP step the account may explicitly mark
+  the device ("Remember this device" on the login form)
+  and skip the code step for
+  `admin_trusted_device_ttl_days` (default 30 days,
+  0 disables the feature). Trust is never created after
+  a recovery code. The `adminTrustedDevice` cookie
+  carries a random token (HttpOnly, SameSite=Strict,
+  Secure with HTTPS); only its SHA-256 hash and a coarse
+  browser/OS label are stored (`AdminTrustedDevice`),
+  at most 10 devices per account, expired ones are
+  pruned. Devices are listed and revoked (one or all)
+  in Security, each role only its own
+  (`GET /dashboard/api/security/trusted-devices`,
+  `POST .../trusted-devices/revoke|revoke-all`).
+  Changing the password, enabling/disabling 2FA or
+  deleting the account invalidates all devices; logout
+  does not. Creation, use and revocation are audited
+  without token values and the login rate limit still
+  applies.
+- Player device sessions and session-conflict model:
+  successful game logins (connect auth/token) record
+  the account's device in `PlayerDeviceSession` as a
+  SHA-256 fingerprint of an existing identifier only
+  (`advertisingId`, else IP + User-Agent; the value is
+  never stored or logged). Another non-revoked device
+  of the same account seen within 15 minutes marks both
+  as conflict and writes a `session_conflict` audit
+  entry (short fingerprint and count only); logins are
+  never blocked and anonymous-town merge/conversion
+  keeps working, with device records transferred to the
+  registered account. Overview on the dashboard Logins
+  page and `GET /dashboard/api/users/device-sessions`
+  (admin/moderator only). `POST
+  /dashboard/api/users/logout-others` `{mayhemId,
+  keepDeviceId?}` rotates the access token and code and
+  marks the other devices revoked (the kept device must
+  log in again too, since the player has one shared
+  token; a fresh login reactivates it in the records).
+  Token rotation from userdash/dashboard also revokes
+  recorded devices. Records unseen for 180 days are
+  pruned.
+- Refresh-token evidence capture instead of guessing:
+  `/connect/token` still returns
+  `refresh_token: "NotImplemented"`, the
+  `UserRefreshToken` column is never written and no
+  refresh grant has been observed from the real client,
+  so an unknown `grant_type` keeps returning 400 and
+  now logs only the request shape (grant name, parameter
+  names, whether a `refresh_token` parameter was
+  present — never values) so a future implementation
+  can follow evidence. See `docs/security.md`.
+
 - Per-domain request queues with queue stats
   (`request_queues`, on by default; see
   `docs/operations.md`). Land, friends, auth, identity,

@@ -760,11 +760,24 @@ impl Database {
         new_access_token: &str,
         new_access_code: &str,
     ) -> Result<bool, DbError> {
-        let changed = self.lock().execute(
+        let conn = self.lock();
+        let changed = conn.execute(
             "UPDATE UserData SET UserAccessToken = ?1, UserAccessCode = ?2
              WHERE MayhemId = ?3",
             params![new_access_token, new_access_code, mayhem_id],
         )?;
+        if changed > 0 {
+            // Starý token přestal platit všude: evidovaná
+            // zařízení hráče jsou odvolaná, dokud se znovu
+            // nepřihlásí (session-conflict přehled).
+            conn.execute(
+                "UPDATE PlayerDeviceSession
+                 SET revoked_at = CAST(strftime('%s', 'now') AS INTEGER),
+                     conflict = 0, conflict_at = NULL
+                 WHERE mayhem_id = ?1 AND revoked_at IS NULL",
+                params![mayhem_id],
+            )?;
+        }
         Ok(changed > 0)
     }
 
@@ -936,6 +949,10 @@ impl Database {
         )?;
         conn.execute(
             "DELETE FROM PlayerRewards WHERE mayhem_id = ?1",
+            params![mayhem_id],
+        )?;
+        conn.execute(
+            "DELETE FROM PlayerDeviceSession WHERE mayhem_id = ?1",
             params![mayhem_id],
         )?;
         Ok(conn.execute(
@@ -2181,23 +2198,42 @@ impl Database {
                 return Ok(AdminAccountChange::LastAdmin);
             }
         }
+        conn.execute(
+            "DELETE FROM AdminTrustedDevice WHERE email = ?1",
+            params![email],
+        )?;
         conn.execute("DELETE FROM AdminAccount WHERE email = ?1", params![email])?;
         Ok(AdminAccountChange::Done)
     }
 
+    /// Změní heslo účtu a zneplatní všechna jeho
+    /// důvěryhodná zařízení (důvěra byla vydaná pod
+    /// starým heslem; další přihlášení chce plné 2FA).
     pub fn update_admin_password(&self, email: &str, password_hash: &str) -> Result<(), DbError> {
-        self.lock().execute(
+        let conn = self.lock();
+        conn.execute(
             "UPDATE AdminAccount SET password_hash = ?2 WHERE email = ?1",
             params![email, password_hash],
+        )?;
+        conn.execute(
+            "DELETE FROM AdminTrustedDevice WHERE email = ?1",
+            params![email],
         )?;
         Ok(())
     }
 
-    /// Uloží (nepotvrzený) TOTP secret při zapínání 2FA daného účtu.
+    /// Uloží (nepotvrzený) TOTP secret při zapínání 2FA
+    /// daného účtu. Změna 2FA zneplatňuje důvěryhodná
+    /// zařízení vydaná pod starým nastavením.
     pub fn set_admin_totp_secret(&self, email: &str, secret: &str) -> Result<(), DbError> {
-        self.lock().execute(
+        let conn = self.lock();
+        conn.execute(
             "UPDATE AdminAccount SET totp_secret = ?2 WHERE email = ?1",
             params![email, secret],
+        )?;
+        conn.execute(
+            "DELETE FROM AdminTrustedDevice WHERE email = ?1",
+            params![email],
         )?;
         Ok(())
     }
@@ -2209,22 +2245,34 @@ impl Database {
         email: &str,
         recovery_codes_hashes: &str,
     ) -> Result<(), DbError> {
-        self.lock().execute(
+        let conn = self.lock();
+        conn.execute(
             "UPDATE AdminAccount
              SET totp_enabled = 1, recovery_codes_hashes = ?2
              WHERE email = ?1",
             params![email, recovery_codes_hashes],
         )?;
+        conn.execute(
+            "DELETE FROM AdminTrustedDevice WHERE email = ?1",
+            params![email],
+        )?;
         Ok(())
     }
 
-    /// Vypne 2FA daného účtu a smaže secret i záložní kódy.
+    /// Vypne 2FA daného účtu, smaže secret i záložní kódy
+    /// a zneplatní důvěryhodná zařízení (bez 2FA nemají
+    /// co obcházet a po opětovném zapnutí nesmí ožít).
     pub fn disable_admin_totp(&self, email: &str) -> Result<(), DbError> {
-        self.lock().execute(
+        let conn = self.lock();
+        conn.execute(
             "UPDATE AdminAccount
              SET totp_secret = NULL, totp_enabled = 0,
                  recovery_codes_hashes = NULL
              WHERE email = ?1",
+            params![email],
+        )?;
+        conn.execute(
+            "DELETE FROM AdminTrustedDevice WHERE email = ?1",
             params![email],
         )?;
         Ok(())
@@ -2273,8 +2321,131 @@ impl Database {
     /// Smaže VŠECHNY účty dashboardu (nouzový reset přes
     /// `admin_reset` v konfiguraci při startu serveru).
     /// Dashboard pak znovu nabídne setup prvního admina.
+    /// Důvěryhodná zařízení se mažou s účty.
     pub fn delete_admin_account(&self) -> Result<usize, DbError> {
-        Ok(self.lock().execute("DELETE FROM AdminAccount", [])?)
+        let conn = self.lock();
+        conn.execute("DELETE FROM AdminTrustedDevice", [])?;
+        Ok(conn.execute("DELETE FROM AdminAccount", [])?)
+    }
+
+    // --- Důvěryhodná zařízení admin 2FA ---
+
+    /// Vytvoří důvěryhodné zařízení účtu (jen hash tokenu
+    /// cookie). Prošlá zařízení účtu se uklidí a nad strop
+    /// [`crate::admin_auth::MAX_TRUSTED_DEVICES`] se
+    /// nejstarší odvolají. Vrací id nového zařízení.
+    pub fn create_admin_trusted_device(
+        &self,
+        email: &str,
+        token_hash: &str,
+        label: &str,
+        created_at: i64,
+        expires_at: i64,
+    ) -> Result<i64, DbError> {
+        let conn = self.lock();
+        conn.execute(
+            "DELETE FROM AdminTrustedDevice WHERE email = ?1 AND expires_at <= ?2",
+            params![email, created_at],
+        )?;
+        conn.execute(
+            "INSERT INTO AdminTrustedDevice
+                 (email, token_hash, label, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![email, token_hash, label, created_at, expires_at],
+        )?;
+        let id = conn.last_insert_rowid();
+        conn.execute(
+            "DELETE FROM AdminTrustedDevice
+             WHERE email = ?1 AND id NOT IN (
+                 SELECT id FROM AdminTrustedDevice
+                 WHERE email = ?1 ORDER BY created_at DESC, id DESC LIMIT ?2
+             )",
+            params![email, crate::admin_auth::MAX_TRUSTED_DEVICES as i64],
+        )?;
+        Ok(id)
+    }
+
+    /// Ověří token důvěryhodného zařízení pro daný účet:
+    /// hash musí patřit účtu a nesmí být prošlý. Při
+    /// úspěchu aktualizuje `last_used_at` a vrátí id;
+    /// prošlé zařízení smaže. Samotné 2FA zapnutí hlídá
+    /// volající (účet musí mít `totp_enabled`).
+    pub fn use_admin_trusted_device(
+        &self,
+        email: &str,
+        token_hash: &str,
+        now: i64,
+    ) -> Result<Option<i64>, DbError> {
+        let conn = self.lock();
+        let row: Option<(i64, i64)> = conn
+            .query_row(
+                "SELECT id, expires_at FROM AdminTrustedDevice
+                 WHERE email = ?1 AND token_hash = ?2",
+                params![email, token_hash],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((id, expires_at)) = row else {
+            return Ok(None);
+        };
+        if expires_at <= now {
+            conn.execute("DELETE FROM AdminTrustedDevice WHERE id = ?1", params![id])?;
+            return Ok(None);
+        }
+        conn.execute(
+            "UPDATE AdminTrustedDevice SET last_used_at = ?2 WHERE id = ?1",
+            params![id, now],
+        )?;
+        Ok(Some(id))
+    }
+
+    /// Důvěryhodná zařízení účtu (nejnovější první);
+    /// prošlá se při čtení uklidí. Hash tokenu se ven
+    /// nevystavuje.
+    pub fn list_admin_trusted_devices(
+        &self,
+        email: &str,
+        now: i64,
+    ) -> Result<Vec<AdminTrustedDevice>, DbError> {
+        let conn = self.lock();
+        conn.execute(
+            "DELETE FROM AdminTrustedDevice WHERE email = ?1 AND expires_at <= ?2",
+            params![email, now],
+        )?;
+        let mut stmt = conn.prepare(
+            "SELECT id, email, label, created_at, expires_at, last_used_at
+             FROM AdminTrustedDevice WHERE email = ?1
+             ORDER BY created_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map(params![email], |row| {
+            Ok(AdminTrustedDevice {
+                id: row.get(0)?,
+                email: row.get(1)?,
+                label: row.get(2)?,
+                created_at: row.get(3)?,
+                expires_at: row.get(4)?,
+                last_used_at: row.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Odvolá jedno důvěryhodné zařízení účtu (cizí id
+    /// neodvolá nic). Vrací, jestli zařízení existovalo.
+    pub fn revoke_admin_trusted_device(&self, email: &str, id: i64) -> Result<bool, DbError> {
+        let changed = self.lock().execute(
+            "DELETE FROM AdminTrustedDevice WHERE email = ?1 AND id = ?2",
+            params![email, id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Odvolá všechna důvěryhodná zařízení účtu; vrací počet.
+    pub fn revoke_all_admin_trusted_devices(&self, email: &str) -> Result<usize, DbError> {
+        Ok(self.lock().execute(
+            "DELETE FROM AdminTrustedDevice WHERE email = ?1",
+            params![email],
+        )?)
     }
 
     // --- Ban / whitelist hráčů a přehled přihlášení ---
@@ -2713,6 +2884,209 @@ impl Database {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    // --- Zařízení/session hráčů (session conflict) ---
+
+    /// Zaznamená úspěšné přihlášení zařízení hráče
+    /// (jen otisk identifikátoru, viz
+    /// [`crate::admin_auth::player_device_hash`]).
+    /// Konflikt = jiné neodvolané zařízení téhož účtu
+    /// bylo viděno v okně
+    /// [`PLAYER_DEVICE_CONFLICT_WINDOW_SECS`]; obě strany
+    /// se označí `conflict`. Přihlášení samo se nikdy
+    /// neblokuje – model je přehledový a odvolání řeší
+    /// rotace tokenu. Nové přihlášení odvolané zařízení
+    /// znovu aktivuje (hráč se prokazatelně přihlásil).
+    /// Záznamy neviděné přes 180 dní se uklidí.
+    pub fn record_player_device_login(
+        &self,
+        mayhem_id: &str,
+        user_id: Option<i64>,
+        device_hash: &str,
+        source: &str,
+        now: i64,
+    ) -> Result<PlayerDeviceLogin, DbError> {
+        let conn = self.lock();
+        conn.execute(
+            "DELETE FROM PlayerDeviceSession
+             WHERE mayhem_id = ?1 AND last_seen_at < ?2",
+            params![mayhem_id, now - 180 * 24 * 3600],
+        )?;
+        conn.execute(
+            "INSERT INTO PlayerDeviceSession
+                 (mayhem_id, user_id, device_hash, source,
+                  first_seen_at, last_seen_at, login_count)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5, 1)
+             ON CONFLICT(mayhem_id, device_hash) DO UPDATE SET
+                 user_id = excluded.user_id,
+                 source = excluded.source,
+                 last_seen_at = excluded.last_seen_at,
+                 login_count = login_count + 1,
+                 revoked_at = NULL",
+            params![mayhem_id, user_id, device_hash, source, now],
+        )?;
+        let device_id: i64 = conn.query_row(
+            "SELECT id FROM PlayerDeviceSession
+             WHERE mayhem_id = ?1 AND device_hash = ?2",
+            params![mayhem_id, device_hash],
+            |row| row.get(0),
+        )?;
+        let other_active: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM PlayerDeviceSession
+             WHERE mayhem_id = ?1 AND id != ?2
+               AND revoked_at IS NULL AND last_seen_at >= ?3",
+            params![
+                mayhem_id,
+                device_id,
+                now - PLAYER_DEVICE_CONFLICT_WINDOW_SECS
+            ],
+            |row| row.get(0),
+        )?;
+        let conflict = other_active > 0;
+        if conflict {
+            conn.execute(
+                "UPDATE PlayerDeviceSession
+                 SET conflict = 1, conflict_at = ?3
+                 WHERE mayhem_id = ?1 AND revoked_at IS NULL
+                   AND (id = ?2 OR last_seen_at >= ?4)",
+                params![
+                    mayhem_id,
+                    device_id,
+                    now,
+                    now - PLAYER_DEVICE_CONFLICT_WINDOW_SECS
+                ],
+            )?;
+        }
+        Ok(PlayerDeviceLogin {
+            device_id,
+            conflict,
+            other_active: other_active.max(0) as usize,
+        })
+    }
+
+    /// Zařízení hráčů pro přehled v dashboardu
+    /// (nejnověji viděná první); `mayhem_id` volitelně
+    /// filtruje na jednoho hráče. Vrací i otisk, volající
+    /// z něj ukazuje jen krátký prefix.
+    pub fn list_player_device_sessions(
+        &self,
+        mayhem_id: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<PlayerDeviceSession>, DbError> {
+        let conn = self.read_lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, mayhem_id, user_id, device_hash, source,
+                    first_seen_at, last_seen_at, login_count,
+                    conflict, conflict_at, revoked_at
+             FROM PlayerDeviceSession
+             WHERE ?1 IS NULL OR mayhem_id = ?1
+             ORDER BY last_seen_at DESC, id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![mayhem_id, limit.clamp(1, 1000)], |row| {
+            Ok(PlayerDeviceSession {
+                id: row.get(0)?,
+                mayhem_id: row.get(1)?,
+                user_id: row.get(2)?,
+                device_hash: row.get(3)?,
+                source: row.get(4)?,
+                first_seen_at: row.get(5)?,
+                last_seen_at: row.get(6)?,
+                login_count: row.get(7)?,
+                conflict: row.get::<_, i64>(8)? != 0,
+                conflict_at: row.get(9)?,
+                revoked_at: row.get(10)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Odvolá zařízení hráče kromě volitelně ponechaného
+    /// (`keep_device_id` musí patřit hráči, jinak vrací
+    /// `None` a nic nemění). Konflikt příznaky se čistí.
+    /// Samotné odvolání tokenu řeší rotace credentials;
+    /// tohle je evidence pro přehled. Vrací počet
+    /// odvolaných zařízení.
+    pub fn revoke_player_device_sessions(
+        &self,
+        mayhem_id: &str,
+        keep_device_id: Option<i64>,
+        now: i64,
+    ) -> Result<Option<usize>, DbError> {
+        let conn = self.lock();
+        if let Some(keep) = keep_device_id {
+            let belongs: bool = conn.query_row(
+                "SELECT COUNT(*) FROM PlayerDeviceSession
+                 WHERE mayhem_id = ?1 AND id = ?2",
+                params![mayhem_id, keep],
+                |row| row.get::<_, i64>(0),
+            )? > 0;
+            if !belongs {
+                return Ok(None);
+            }
+            conn.execute(
+                "UPDATE PlayerDeviceSession
+                 SET revoked_at = NULL, conflict = 0, conflict_at = NULL
+                 WHERE mayhem_id = ?1 AND id = ?2",
+                params![mayhem_id, keep],
+            )?;
+        }
+        // Počet ostatních zařízení (i těch už označených
+        // rotací tokenu, která běží před tímhle voláním).
+        let others: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM PlayerDeviceSession
+             WHERE mayhem_id = ?1 AND (?2 IS NULL OR id != ?2)",
+            params![mayhem_id, keep_device_id],
+            |row| row.get(0),
+        )?;
+        conn.execute(
+            "UPDATE PlayerDeviceSession
+             SET revoked_at = COALESCE(revoked_at, ?2),
+                 conflict = 0, conflict_at = NULL
+             WHERE mayhem_id = ?1
+               AND (?3 IS NULL OR id != ?3)",
+            params![mayhem_id, now, keep_device_id],
+        )?;
+        Ok(Some(others.max(0) as usize))
+    }
+
+    /// Přesune záznamy zařízení z anonymního účtu na
+    /// registrovaný po sloučení města, aby přehled
+    /// i detekce konfliktu pokračovaly na novém účtu.
+    /// Stejný otisk na cíli se sloučí (novější časy,
+    /// součet přihlášení). Best effort volajícího –
+    /// selhání nesmí shodit samotné sloučení města.
+    pub fn transfer_player_device_sessions(
+        &self,
+        from_mayhem_id: &str,
+        to_mayhem_id: &str,
+        to_user_id: Option<i64>,
+    ) -> Result<usize, DbError> {
+        if from_mayhem_id == to_mayhem_id {
+            return Ok(0);
+        }
+        let conn = self.lock();
+        let moved = conn.execute(
+            "INSERT INTO PlayerDeviceSession
+                 (mayhem_id, user_id, device_hash, source,
+                  first_seen_at, last_seen_at, login_count,
+                  conflict, conflict_at, revoked_at)
+             SELECT ?2, ?3, device_hash, source,
+                    first_seen_at, last_seen_at, login_count,
+                    conflict, conflict_at, revoked_at
+             FROM PlayerDeviceSession WHERE mayhem_id = ?1
+             ON CONFLICT(mayhem_id, device_hash) DO UPDATE SET
+                 user_id = excluded.user_id,
+                 first_seen_at = MIN(first_seen_at, excluded.first_seen_at),
+                 last_seen_at = MAX(last_seen_at, excluded.last_seen_at),
+                 login_count = login_count + excluded.login_count",
+            params![from_mayhem_id, to_mayhem_id, to_user_id],
+        )?;
+        conn.execute(
+            "DELETE FROM PlayerDeviceSession WHERE mayhem_id = ?1",
+            params![from_mayhem_id],
+        )?;
+        Ok(moved)
+    }
+
     // --- Audit log admin akcí ---
 
     /// Zapíše záznam do audit logu: kdo (`actor` – e-mail
@@ -3053,6 +3427,57 @@ pub struct PlayerLogin {
     pub created_at: i64,
 }
 
+/// Důvěryhodné zařízení admin 2FA (tabulka
+/// `AdminTrustedDevice`): v DB je jen SHA-256 hash tokenu
+/// cookie, nikdy token sám. `label` je hrubý popis
+/// prohlížeče/OS pro přehled, ne otisk zařízení.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdminTrustedDevice {
+    pub id: i64,
+    pub email: String,
+    pub label: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub last_used_at: Option<i64>,
+}
+
+/// Zařízení/session hráče pro session-conflict model
+/// (tabulka `PlayerDeviceSession`): `device_hash` je
+/// SHA-256 otisk existujícího identifikátoru
+/// (`advertising_id`, případně IP+User-Agent), hodnota
+/// sama se neukládá. `conflict` = v okně souběžného
+/// přihlášení bylo aktivní i jiné zařízení téhož účtu.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerDeviceSession {
+    pub id: i64,
+    pub mayhem_id: String,
+    pub user_id: Option<i64>,
+    pub device_hash: String,
+    /// `advertising_id` / `ip_user_agent`.
+    pub source: String,
+    pub first_seen_at: i64,
+    pub last_seen_at: i64,
+    pub login_count: i64,
+    pub conflict: bool,
+    pub conflict_at: Option<i64>,
+    pub revoked_at: Option<i64>,
+}
+
+/// Výsledek zápisu přihlášení zařízení hráče.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerDeviceLogin {
+    pub device_id: i64,
+    /// Jiné zařízení téhož účtu bylo aktivní v okně
+    /// souběžného přihlášení (session conflict).
+    pub conflict: bool,
+    /// Počet ostatních aktivních zařízení v okně.
+    pub other_active: usize,
+}
+
+/// Okno souběžného přihlášení pro session conflict:
+/// jiné zařízení viděné v posledních 15 minutách.
+pub const PLAYER_DEVICE_CONFLICT_WINDOW_SECS: i64 = 15 * 60;
+
 /// Kolik záznamů audit logu se drží (starší se při zápisu mažou).
 pub const AUDIT_LOG_KEEP: i64 = 10_000;
 
@@ -3329,6 +3754,35 @@ CREATE TABLE IF NOT EXISTS PlayerRewards (
     welcome_granted_at INTEGER,
     last_daily_reward_day TEXT
 );
+CREATE TABLE IF NOT EXISTS AdminTrustedDevice (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    label TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    last_used_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_admin_trusted_device_email
+    ON AdminTrustedDevice(email, expires_at);
+CREATE TABLE IF NOT EXISTS PlayerDeviceSession (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mayhem_id TEXT NOT NULL,
+    user_id INTEGER,
+    device_hash TEXT NOT NULL,
+    source TEXT NOT NULL,
+    first_seen_at INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    login_count INTEGER NOT NULL DEFAULT 1,
+    conflict INTEGER NOT NULL DEFAULT 0,
+    conflict_at INTEGER,
+    revoked_at INTEGER,
+    UNIQUE(mayhem_id, device_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_player_device_mayhem
+    ON PlayerDeviceSession(mayhem_id, last_seen_at DESC);
+CREATE INDEX IF NOT EXISTS idx_player_device_conflict
+    ON PlayerDeviceSession(conflict, last_seen_at DESC);
 ";
 
 #[cfg(test)]
