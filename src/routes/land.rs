@@ -4,6 +4,7 @@
 //! Routy se mountují pod `/mh/games` (viz [`super::games_router`]).
 
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use axum::Router;
 use axum::body::Bytes;
@@ -355,6 +356,14 @@ async fn save_land(
     body: Bytes,
 ) -> Response {
     blocking(move || {
+        // Měření fází uložení (2026-12-31: POST protoland
+        // na VPS trval 4,9 s, jednou 120 s do 504 a 14,3 s).
+        // Tělo už je v tuhle chvíli celé přečtené axumem,
+        // takže čas nahrávání těla klientem v měření není;
+        // když access log ukáže dlouhý požadavek a fáze
+        // tady budou rychlé, čas vznikl při nahrávání.
+        let handler_started = Instant::now();
+        let compressed_size = body.len();
         let Some(token) = request_token(&headers) else {
             return missing_token();
         };
@@ -404,6 +413,7 @@ async fn save_land(
             );
         }
 
+        let auth_ms = handler_started.elapsed().as_millis();
         let save_path: PathBuf = match user.land_save_path.filter(|p| !p.is_empty()) {
             Some(path) => PathBuf::from(path),
             None => {
@@ -442,6 +452,7 @@ async fn save_land(
         // Klient 4.69.5 posílá město gzipované; rozbalit před
         // validací a uložením, limit = limit města. Při chybě
         // dekomprese původní město zůstává nedotčené.
+        let decode_started = Instant::now();
         let body = match decode_request_body(&headers, &body, crate::town_store::MAX_TOWN_BYTES) {
             Ok(body) => body,
             Err(err) => {
@@ -460,6 +471,8 @@ async fn save_land(
                 );
             }
         };
+        let decode_ms = decode_started.elapsed().as_millis();
+        let save_started = Instant::now();
         if let Err(err) = crate::town_store::save_town(&save_path, &body) {
             // Jen velikost a důvod, nikdy obsah města.
             tracing::warn!(
@@ -479,19 +492,49 @@ async fn save_land(
                 ),
             };
         }
+        let save_ms = save_started.elapsed().as_millis();
         // Write-through: disk je zapsaný, cache drží stejné bajty.
+        let cache_started = Instant::now();
         state.town_cache.store(&land_id, &save_path, &body);
+        let cache_ms = cache_started.elapsed().as_millis();
         // Snímek verze do historie (s minimálním rozestupem
-        // z konfigurace); selhání snímku uložení neshodí.
-        if !body.is_empty() {
-            crate::town_history::record_version_best_effort(
-                &save_path,
-                &body,
-                crate::town_history::TownVersionSource::Game,
-                state.config.town_history_limits(),
-            );
+        // z konfigurace) běží na pozadí: je to druhý atomický
+        // zápis s fsync a úklid adresáře historie, který
+        // klient v odpovědi na uložení čekat nemusí (město
+        // už je bezpečně na disku). Selhání snímku uložení
+        // neshodí a při vypnutí procesu se snímek může
+        // ztratit, stejně jako dosud při chybě zápisu.
+        if !body.is_empty()
+            && let Some(limits) = state.config.town_history_limits()
+        {
+            let history_path = save_path.clone();
+            let history_body = body.clone();
+            std::thread::spawn(move || {
+                crate::town_history::record_version_best_effort(
+                    &history_path,
+                    &history_body,
+                    crate::town_history::TownVersionSource::Game,
+                    Some(limits),
+                );
+            });
         }
         clear_events_file(&state.config.data_directory, &land_id);
+        let handler_ms = handler_started.elapsed().as_millis();
+        if handler_ms >= 1_000 {
+            // Jen časy a velikosti, nikdy obsah města ani token.
+            tracing::warn!(
+                mayhem_id = land_id,
+                compressed_size,
+                size = body.len(),
+                auth_ms,
+                decode_ms,
+                save_ms,
+                cache_ms,
+                handler_ms,
+                "pomalé uložení města (fáze handleru; nahrávání těla klientem v měření není)"
+            );
+            metrics::counter!("town_save_slow_total").increment(1);
+        }
         xml_response(LAND_UPDATE_RESPONSE)
     })
     .await

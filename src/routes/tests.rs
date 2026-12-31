@@ -492,6 +492,89 @@ async fn friends_and_invitations_flow() {
 }
 
 #[tokio::test]
+async fn cancel_outbound_invitation_delete() {
+    let fx = fixture();
+
+    // C pozve B, pak pozvánku zruší přesně cestou, kterou
+    // klient volá živě (dřív 405).
+    let (status, _) = call(
+        &fx.app,
+        "POST",
+        "/friends/333/invitations/outbound/222",
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = call(
+        &fx.app,
+        "GET",
+        "/friends/333/invitations/outbound",
+        None,
+        Body::empty(),
+    )
+    .await;
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["pagingInfo"]["totalSize"], 1);
+
+    let (status, _) = call(
+        &fx.app,
+        "DELETE",
+        "/friends/2/users/333/invitations/outbound/222",
+        Some("token-c"),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = call(
+        &fx.app,
+        "GET",
+        "/friends/333/invitations/outbound",
+        None,
+        Body::empty(),
+    )
+    .await;
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["pagingInfo"]["totalSize"], 0);
+    let (_, body) = call(
+        &fx.app,
+        "GET",
+        "/2/users/222/invitations/inbound",
+        None,
+        Body::empty(),
+    )
+    .await;
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["pagingInfo"]["totalSize"], 0);
+
+    // Idempotentní: opakované smazání i neexistující
+    // pozvánka/účet vrací 204, ne chybu.
+    for uri in [
+        "/friends/2/users/333/invitations/outbound/222",
+        "/friends/333/invitations/outbound/222/",
+        "/mh/games/333/invitations/outbound/999",
+        "/2/users/999/invitations/outbound/222",
+    ] {
+        let (status, _) = call(&fx.app, "DELETE", uri, Some("token-c"), Body::empty()).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{uri}");
+    }
+
+    // Přijaté přátelství DELETE pozvánky nikdy nesmaže.
+    let (status, _) = call(
+        &fx.app,
+        "DELETE",
+        "/friends/2/users/111/invitations/outbound/222",
+        Some("token-a"),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = call(&fx.app, "GET", "/friends/111/friends", None, Body::empty()).await;
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["pagingInfo"]["totalSize"], 1);
+}
+
+#[tokio::test]
 async fn events_roundtrip_and_clear_on_save() {
     let fx = fixture();
     let base = "/mh/games/bg_gameserver_plugin/event/111/protoland/";

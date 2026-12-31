@@ -5222,7 +5222,16 @@ async fn game_save_records_town_version() {
     )
     .await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.text());
-    let versions = crate::town_history::list_versions(&land_path);
+    // Snímek historie po herním uložení běží na pozadí,
+    // aby nezdržoval odpověď klientovi; počkej na něj.
+    let mut versions = crate::town_history::list_versions(&land_path);
+    for _ in 0..100 {
+        if !versions.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        versions = crate::town_history::list_versions(&land_path);
+    }
     assert_eq!(versions.len(), 1);
     assert_eq!(
         versions[0].source,

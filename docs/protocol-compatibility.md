@@ -128,4 +128,13 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
   (nejstarší vztahy první, strop 50), vrací i přátele bez
   landu/friendData s minimálními daty a počet akcí přátel
   (`allFriendActionsCount`) se plní i vlastníkovi; návštěvy
-  a akce v DB se po 90 dnech uklízejí.
+  a akce v DB se po 90 dnech uklízejí. Zrušení odeslané
+  pozvánky `DELETE .../invitations/outbound/{toUserId}`
+  (všechny mounty včetně `/friends/2/users/...`, kterou
+  klient volá živě) maže jen pending řádek vlastník → cíl,
+  přijaté přátelství nikdy, a je idempotentní (204 i při
+  opakování). Uložení města měří fáze handleru (auth,
+  dekomprese, zápis s fsync, cache); nad 1 s se zaloguje
+  varování s časy a velikostmi bez obsahu města a snímek
+  historie verzí po herním uložení běží na pozadí, aby
+  druhý atomický zápis s fsync nezdržoval odpověď klientovi.
