@@ -492,6 +492,89 @@ async fn friends_and_invitations_flow() {
 }
 
 #[tokio::test]
+async fn cancel_outbound_invitation_delete() {
+    let fx = fixture();
+
+    // C pozve B, pak pozvánku zruší přesně cestou, kterou
+    // klient volá živě (dřív 405).
+    let (status, _) = call(
+        &fx.app,
+        "POST",
+        "/friends/333/invitations/outbound/222",
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = call(
+        &fx.app,
+        "GET",
+        "/friends/333/invitations/outbound",
+        None,
+        Body::empty(),
+    )
+    .await;
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["pagingInfo"]["totalSize"], 1);
+
+    let (status, _) = call(
+        &fx.app,
+        "DELETE",
+        "/friends/2/users/333/invitations/outbound/222",
+        Some("token-c"),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = call(
+        &fx.app,
+        "GET",
+        "/friends/333/invitations/outbound",
+        None,
+        Body::empty(),
+    )
+    .await;
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["pagingInfo"]["totalSize"], 0);
+    let (_, body) = call(
+        &fx.app,
+        "GET",
+        "/2/users/222/invitations/inbound",
+        None,
+        Body::empty(),
+    )
+    .await;
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["pagingInfo"]["totalSize"], 0);
+
+    // Idempotentní: opakované smazání i neexistující
+    // pozvánka/účet vrací 204, ne chybu.
+    for uri in [
+        "/friends/2/users/333/invitations/outbound/222",
+        "/friends/333/invitations/outbound/222/",
+        "/mh/games/333/invitations/outbound/999",
+        "/2/users/999/invitations/outbound/222",
+    ] {
+        let (status, _) = call(&fx.app, "DELETE", uri, Some("token-c"), Body::empty()).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{uri}");
+    }
+
+    // Přijaté přátelství DELETE pozvánky nikdy nesmaže.
+    let (status, _) = call(
+        &fx.app,
+        "DELETE",
+        "/friends/2/users/111/invitations/outbound/222",
+        Some("token-a"),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = call(&fx.app, "GET", "/friends/111/friends", None, Body::empty()).await;
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["pagingInfo"]["totalSize"], 1);
+}
+
+#[tokio::test]
 async fn events_roundtrip_and_clear_on_save() {
     let fx = fixture();
     let base = "/mh/games/bg_gameserver_plugin/event/111/protoland/";
@@ -568,6 +651,36 @@ async fn config_platform_and_telemetry() {
     assert_eq!(status, StatusCode::OK);
     let client = data::ClientConfigResponse::decode(body.as_slice()).unwrap();
     assert!(!client.items.is_empty());
+
+    // Rychlé výhry z analýzy klienta: /custom aliasy
+    // configů (s /mh i bez), prázdné offers a
+    // telemetrylog místo 404.
+    for path in [
+        "/mh/gameplayconfig/custom",
+        "/gameplayconfig/custom",
+        "/mh/games/bg_gameserver_plugin/protoClientConfig/custom",
+        "/games/bg_gameserver_plugin/protoClientConfig/custom",
+    ] {
+        let (status, body) = call(&fx.app, "GET", path, None, Body::empty()).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert!(!body.is_empty(), "{path}");
+    }
+    for path in [
+        "/mh/games/bg_gameserver_plugin/offers/",
+        "/games/bg_gameserver_plugin/offers/123",
+    ] {
+        let (status, body) = call(&fx.app, "GET", path, None, Body::empty()).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let offers = data::OffersResponseMessage::decode(body.as_slice()).unwrap();
+        assert!(offers.offer_items.is_empty(), "{path}");
+    }
+    for path in [
+        "/mh/games/bg_gameserver_plugin/telemetrylog/",
+        "/games/bg_gameserver_plugin/telemetrylog/x",
+    ] {
+        let (status, _) = call(&fx.app, "POST", path, None, Body::from("{}")).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+    }
 
     let (status, body) = call(&fx.app, "GET", "/mh/games/lobby/time", None, Body::empty()).await;
     assert_eq!(status, StatusCode::OK);
@@ -1156,7 +1269,8 @@ async fn batch1_link_stub_slashes_paging_personas_events_diagnostics() {
     assert!(
         unknown.iter().any(|row| row["method"] == "GET"
             && row["path"] == "/neznamy/{id}/cesta"
-            && row["count"].as_u64().unwrap() >= 1),
+            && row["count"].as_u64().unwrap() >= 1
+            && row["last_seen"].as_i64().unwrap() > 0),
         "{json}"
     );
     assert!(!text(&body).contains("tajny"), "query nesmí do agregace");

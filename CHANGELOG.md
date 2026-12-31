@@ -2,6 +2,48 @@
 
 ## Unreleased
 
+### Fixed
+
+- Cancelling a sent friend invitation works:
+  `DELETE .../invitations/outbound/{toUserId}` on every
+  mount (including `/friends/2/users/...`, the path the
+  client actually calls) deletes only the pending
+  owner → target row, never an accepted friendship, and
+  is idempotent (204 on repeats and unknown ids)
+  instead of returning 405. The owner token is checked
+  under `friend_read_auth_mode` like the other friend
+  reads (default log-only, because the client does not
+  always send a valid owner token on friend routes).
+- Town saving no longer waits for the version-history
+  snapshot: after a game save the snapshot (a second
+  atomic write with fsync plus history pruning) runs in
+  the background, since the town itself is already safely
+  on disk. Slow saves are now diagnosable: a save whose
+  handler phases (auth, decompression, write with fsync,
+  cache) take at least 1 s logs a warning with phase
+  timings and sizes (never town content or tokens) and
+  increments `town_save_slow_total`. The client body
+  upload time is not part of the handler phases, so a
+  long request with fast phases points at the upload.
+
+### Added
+
+- Quick wins from the static client analysis: `/custom`
+  variants of the gameplay and client configs
+  (`/mh/gameplayconfig/custom`,
+  `/mh/games/bg_gameserver_plugin/protoClientConfig/custom`
+  and the same paths without the `/mh` prefix) alias the
+  existing config handlers instead of returning 404.
+  `offers/` under `bg_gameserver_plugin` (with and
+  without `/mh`) returns an empty `OffersResponseMessage`
+  and `telemetrylog/` is accepted and discarded like the
+  other telemetry endpoints; purchases, gamble,
+  matchmaking, migrateLand and upgradeland stay
+  unimplemented rather than guessed. The unknown-route
+  aggregation in the dashboard now also shows when each
+  unknown path was last seen (method, normalized path
+  without ids or query, count, last seen).
+
 ## v0.1.0-alpha.30 — 2026-12-31
 
 ### Fixed

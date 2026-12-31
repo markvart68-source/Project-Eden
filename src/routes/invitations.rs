@@ -27,11 +27,11 @@ pub fn router() -> Router<AppState> {
         .route("/{user_id}/invitations/outbound/", get(outbound))
         .route(
             "/{user_id}/invitations/outbound/{to_user_id}",
-            post(send_invitation),
+            post(send_invitation).delete(cancel_outbound_invitation),
         )
         .route(
             "/{user_id}/invitations/outbound/{to_user_id}/",
-            post(send_invitation),
+            post(send_invitation).delete(cancel_outbound_invitation),
         )
         .route(
             "/{user_id}/invitations/inbound/{from_user_id}",
@@ -61,11 +61,11 @@ pub fn router() -> Router<AppState> {
         .route("/2/users/{user_id}/invitations/outbound/", get(outbound))
         .route(
             "/2/users/{user_id}/invitations/outbound/{to_user_id}",
-            post(send_invitation_alias),
+            post(send_invitation_alias).delete(cancel_outbound_invitation),
         )
         .route(
             "/2/users/{user_id}/invitations/outbound/{to_user_id}/",
-            post(send_invitation_alias),
+            post(send_invitation_alias).delete(cancel_outbound_invitation),
         )
         .route(
             "/2/users/{user_id}/invitations/inbound/{from_user_id}",
@@ -179,6 +179,42 @@ async fn send_invitation_alias(
     AxumPath((user_id, to_user_id)): AxumPath<(String, String)>,
 ) -> Response {
     send_invitation(State(state), AxumPath((user_id, to_user_id))).await
+}
+
+/// DELETE odchozí pozvánka – zrušení odeslané žádosti
+/// o přátelství (klient volá
+/// `DELETE /friends/2/users/<id>/invitations/outbound/<id>`,
+/// dřív 405). Maže jen pending řádek vlastník → cíl,
+/// přijaté přátelství nikdy. Idempotentní: opakované
+/// smazání i neexistující pozvánka/účet vrací 204 jako
+/// ostatní herní invitation zápisy. Token vlastníka se
+/// ověřuje podle `friend_read_auth_mode` (výchozí log,
+/// protože klient u friends cest platný token vlastníka
+/// prokazatelně neposílá vždy; enforce až po ověření
+/// v logu).
+async fn cancel_outbound_invitation(
+    State(state): State<AppState>,
+    AxumPath((user_id, to_user_id)): AxumPath<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    blocking(move || {
+        let (Some(owner), Some(target)) = (
+            resolve_mayhem_id(&state, &user_id),
+            resolve_mayhem_id(&state, &to_user_id),
+        ) else {
+            return StatusCode::NO_CONTENT.into_response();
+        };
+        if let Err(response) =
+            check_friend_read_auth(&state, &headers, &owner, "invitations_outbound_delete")
+        {
+            return response;
+        }
+        match state.db.delete_friend(&owner, &target, "pending") {
+            Ok(_) => StatusCode::NO_CONTENT.into_response(),
+            Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        }
+    })
+    .await
 }
 
 /// POST přijetí pozvánky – vždy 204, reciproční vztah
