@@ -11,35 +11,40 @@ Technická a vývojová dokumentace je v [`docs/`](docs/README.md).
 GitHub Wiki je rozcestník pro provozovatele, hráče i vývojáře a odkazuje
 do `docs/`, kde je zdroj pravdy verzovaný spolu s kódem.
 
-## Alpha release v0.1.0-alpha.26
+## Alpha release v0.1.0-alpha.27
 
-Aktuální alpha verze (30. 12. 2026) je zkompilovaná a zabalená pro Windows
+Aktuální alpha verze (31. 12. 2026) je zkompilovaná a zabalená pro Windows
 i Ubuntu, bez nutnosti instalovat Rust:
 
-- `Project-Eden-v0.1.0-alpha.26-windows-x64.zip` – rozbal a dvojklik
+- `Project-Eden-v0.1.0-alpha.27-windows-x64.zip` – rozbal a dvojklik
   na `Project-Eden.exe`, dashboard se otevře v prohlížeči.
-- `Project-Eden-v0.1.0-alpha.26-ubuntu-x64.tar.gz` – rozbal a spusť
+- `Project-Eden-v0.1.0-alpha.27-ubuntu-x64.tar.gz` – rozbal a spusť
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – kontrolní součty balíčků.
 - `sbom-server.cdx.json` a `sbom-launcher.cdx.json` – SBOM;
   balíčky i SBOM mají GitHub atestaci původu.
 
 Balíčky jsou v sekci Releases:
-[v0.1.0-alpha.26](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.26).
+[v0.1.0-alpha.27](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.27).
 Změny a známá omezení popisuje [CHANGELOG.md](CHANGELOG.md).
 
-Novinky alpha.26: oprava výběru SystemMenus balíčku pro
-title screen mod na úplném DLC. Takové DLC obsahuje mnoho
-historických revizí SystemMenus a mod se kvůli tomu
-nezapnul; teď rozhodne nejnovější DLC index a v něm
-nejvyšší revize, takže se mod zapne a klient si override
-balíček stáhne (spolu s opravou DLC index override
-z alpha.25: velikosti v KB, původní CRC a podpis,
-`Version` +1). Alpha.25 předtím přinesla pět dávek
-z analýzy reálného klienta: chybějící endpoint a aliasy
-cest, agregaci neznámých cest a telemetrie, validátor DLC
-a linter menu definic, manifest modů v2, robustní přátele
-a eventy, avatary jako PNG, rotaci tokenu hráče
+Novinky alpha.27: oprava sloučení title screen modu,
+když nejnovější DLC index odkazuje na SystemMenus
+balíček, který v DLC na disku chybí. Mod předtím
+servíroval fallback jen s title screen komponentami,
+klient ho stáhl, ale title screen se nezobrazil a login
+menu mohlo chybět. Teď se ke sloučení použije nejnovější
+revize, která v DLC fyzicky existuje, tentýž sloučený
+balíček se servíruje i na chybějící cestě z indexu
+a override indexy vzniknou pro obě revize; když
+v DLC neexistuje žádný SystemMenus balíček, mod se
+nezapne a důvod ohlásí. Alpha.26 předtím opravila výběr
+SystemMenus na úplném DLC s mnoha historickými
+revizemi a alpha.25 přinesla pět dávek z analýzy
+reálného klienta: chybějící endpoint a aliasy cest,
+agregaci neznámých cest a telemetrie, validátor DLC
+a linter menu definic, manifest modů v2, robustní
+přátele a eventy, avatary jako PNG, rotaci tokenu hráče
 a výkonové přepínače (čtecí pool SQLite, raw GET
 protoland), výchozí vypnuté. Samostatná CLI binárka
 patcheru v balíčcích není, staví se přes cargo (viz

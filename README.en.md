@@ -11,38 +11,43 @@ Technical and developer documentation lives in [`docs/`](docs/README.md).
 The GitHub Wiki is a landing page for operators, players and developers
 and links into `docs/`, the versioned source of truth.
 
-## Alpha release v0.1.0-alpha.26
+## Alpha release v0.1.0-alpha.27
 
-The current alpha (30 Dec 2026) is compiled and packaged for Windows and
+The current alpha (31 Dec 2026) is compiled and packaged for Windows and
 Ubuntu, with no need to install Rust:
 
-- `Project-Eden-v0.1.0-alpha.26-windows-x64.zip` – unzip and double-click
+- `Project-Eden-v0.1.0-alpha.27-windows-x64.zip` – unzip and double-click
   `Project-Eden.exe`; the dashboard opens in your browser.
-- `Project-Eden-v0.1.0-alpha.26-ubuntu-x64.tar.gz` – unzip and run
+- `Project-Eden-v0.1.0-alpha.27-ubuntu-x64.tar.gz` – unzip and run
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – package checksums.
 - `sbom-server.cdx.json` and `sbom-launcher.cdx.json` – SBOM files;
   packages and SBOMs carry GitHub build-provenance attestation.
 
 Packages are in Releases:
-[v0.1.0-alpha.26](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.26).
+[v0.1.0-alpha.27](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.27).
 Changes and known limitations are in [CHANGELOG.md](CHANGELOG.md).
 
-New in alpha.26: SystemMenus package selection for the
-title screen mod on a complete DLC. Such a DLC holds many
-historical SystemMenus revisions and the mod refused to
-enable itself; now the newest DLC index and, within it,
-the highest revision win, so the mod enables and the
-client downloads the override package (together with the
-alpha.25 DLC index override fix: sizes in KB, original
-CRC and signature, `Version` +1). Alpha.25 before it
-brought five batches from analysing the real client: the
-missing endpoint and path aliases, unknown-route and
-telemetry aggregation, a DLC package validator and menu
-linter, mod manifest v2, robust friends and events, PNG
-avatars, player token rotation and performance switches
-(SQLite read pool, raw GET protoland), off by default.
-The standalone patcher CLI binary is not in the packages;
+New in alpha.27: title screen mod merging when the
+newest DLC index points at a SystemMenus package that
+is missing from the DLC on disk. The mod previously
+served a title-screen-only fallback package; the client
+downloaded it, but the title screen never showed and
+the login menu could be missing. Now the newest
+revision that physically exists in the DLC is merged,
+the same merged package is also served at the missing
+index path, and index overrides are generated for both
+revisions; when no SystemMenus package exists in the
+DLC at all, the mod does not enable itself and reports
+why. Alpha.26 before it fixed SystemMenus selection on
+a complete DLC with many historical revisions, and
+alpha.25 brought five batches from analysing the real
+client: the missing endpoint and path aliases,
+unknown-route and telemetry aggregation, a DLC package
+validator and menu linter, mod manifest v2, robust
+friends and events, PNG avatars, player token rotation
+and performance switches (SQLite read pool, raw GET
+protoland), off by default. The standalone patcher CLI binary is not in the packages;
 build it with cargo (see `docs/apk-patcher.md`).
 
 > The real 4.69.5 client was verified live: about 12 minutes

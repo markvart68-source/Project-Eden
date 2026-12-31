@@ -16,9 +16,18 @@
 //! Override balíček se **sloučí s původním balíčkem**
 //! SystemMenus z DLC složky: ostatní menu (login, vytvoření
 //! účtu…) zůstanou, nahradí se jen title screen komponenty
-//! a položka `0` (BGrm index) se převezme. Když původní
-//! balíček v DLC chybí, použije se bezpečný fallback jen
-//! s title screen komponentami a zaloguje se varování.
+//! a položka `0` (BGrm index) se převezme. Ke sloučení
+//! se použije balíček, který v DLC fyzicky existuje:
+//! když nejnovější index odkazuje na chybějící balíček,
+//! sloučí se nejnovější existující revize a tentýž
+//! sloučený balíček se servíruje i na chybějící cestě
+//! z indexu, kterou klient stahuje (fallback jen
+//! s title screen komponentami klient sice stáhl, ale
+//! title screen se nezobrazil, živě alpha.26). Když
+//! v DLC neexistuje žádný SystemMenus balíček, mod se
+//! nezapne a důvod se zaloguje; fallback jen
+//! s komponentami zůstává pro DLC bez indexu
+//! i balíčku (čerstvá instalace).
 //! Zároveň se vygenerují override DLC indexů, které balíček
 //! uvádějí, s novou velikostí v kilobajtech a zvýšenou
 //! `Version` (CRC a podpis zůstávají původní), aby klient
@@ -32,9 +41,10 @@
 //! indexů provozovatele ([`crate::dlc_tools::discover_system_menus`]),
 //! ne natvrdo: novější DLC má jinou složku/revizi a úplné
 //! DLC obsahuje mnoho historických revizí, takže rozhodne
-//! nejnovější index a v něm nejvyšší revize. Jen při
+//! nejnovější index a v něm nejvyšší revize mezi
+//! balíčky, které v DLC existují. Jen při
 //! skutečné nejednoznačnosti (shoda verze indexu i revize
-//! na víc cestách) se mod nezapne, důvod se zaloguje,
+//! na víc existujících cestách) se mod nezapne, důvod se zaloguje,
 //! zapíše do markeru a dashboard ho ukáže jako blokovaný.
 //! Stará cesta
 //! [`SYSTEM_MENUS_PACKAGE`] je jen fallback, když DLC
@@ -488,10 +498,10 @@ pub fn build_override_package(original: Option<&[u8]>) -> Result<(Vec<u8>, u64, 
 /// hlavní MasterDLCIndex), se nepřepisuje.
 pub fn build_index_overrides(
     dlc_dir: &Path,
-    package_basename: &str,
+    package_basenames: &[String],
     package: &[u8],
 ) -> Vec<ModFile> {
-    crate::dlc_tools::build_index_overrides(dlc_dir, package_basename, package)
+    crate::dlc_tools::build_index_overrides_for_packages(dlc_dir, package_basenames, package)
         .into_iter()
         .map(|index_override| {
             tracing::info!(
@@ -512,24 +522,36 @@ pub fn build_index_overrides(
 /// z DLC složky a override DLC indexů s novou
 /// velikostí/CRC. Cesta balíčku se hledá dynamicky
 /// z DLC indexů provozovatele (nejnovější index, v něm
-/// nejvyšší revize); při skutečné nejednoznačnosti
-/// (nebo balíčku v indexu bez určitelné složky) vrátí
+/// nejvyšší revize mezi existujícími balíčky; chybějící
+/// cesta z nejnovějšího indexu dostane tentýž sloučený
+/// balíček); při skutečné nejednoznačnosti (nebo když
+/// v DLC neexistuje žádný balíček ke sloučení) vrátí
 /// chybu a mod se nezapne.
 pub fn build_title_screen_mod_from_dlc(dlc_dir: Option<&Path>) -> Result<Vec<ModFile>, String> {
     let mut files = base_mod_files()?;
-    let package_path: String = match dlc_dir {
-        None => SYSTEM_MENUS_PACKAGE.to_owned(),
+    let (package_path, missing_index_paths): (String, Vec<String>) = match dlc_dir {
+        None => (SYSTEM_MENUS_PACKAGE.to_owned(), Vec::new()),
         Some(dir) => match crate::dlc_tools::discover_system_menus(dir) {
-            crate::dlc_tools::SystemMenusDiscovery::Found { relative_path } => {
+            crate::dlc_tools::SystemMenusDiscovery::Found {
+                relative_path,
+                missing_index_paths,
+            } => {
                 tracing::info!(
                     package = %relative_path,
                     "SystemMenus balíček nalezen dynamicky z DLC indexu provozovatele"
                 );
-                relative_path
+                if !missing_index_paths.is_empty() {
+                    tracing::warn!(
+                        missing = %missing_index_paths.join(", "),
+                        package = %relative_path,
+                        "nejnovější DLC index odkazuje na SystemMenus balíček, který v DLC chybí; ke sloučení se použije nejnovější existující revize a sloučený balíček se bude servírovat i na chybějící cestě z indexu"
+                    );
+                }
+                (relative_path, missing_index_paths)
             }
             crate::dlc_tools::SystemMenusDiscovery::Ambiguous { candidates } => {
                 return Err(format!(
-                    "nejednoznačný SystemMenus balíček v DLC ({}): víc cest se stejnou nejvyšší revizí, title screen mod se nezapne; nech v DLC jen jeden z nich",
+                    "nejednoznačný SystemMenus balíček v DLC ({}): víc existujících cest se stejnou nejvyšší revizí, title screen mod se nezapne; nech v DLC jen jeden z nich",
                     candidates.join(", ")
                 ));
             }
@@ -539,10 +561,10 @@ pub fn build_title_screen_mod_from_dlc(dlc_dir: Option<&Path>) -> Result<Vec<Mod
                         package = SYSTEM_MENUS_PACKAGE,
                         "DLC nemá index ani SystemMenus balíček, title screen mod použije starou cestu jako fallback"
                     );
-                    SYSTEM_MENUS_PACKAGE.to_owned()
+                    (SYSTEM_MENUS_PACKAGE.to_owned(), Vec::new())
                 } else {
                     return Err(format!(
-                        "SystemMenus balíček {} je v DLC indexu, ale složku nejde určit (balíček v DLC chybí a index neuvádí LocalDir); title screen mod se nezapne",
+                        "SystemMenus balíček {} je v DLC indexu, ale v DLC fyzicky chybí a žádná jiná revize ke sloučení neexistuje; title screen mod se nezapne (fallback jen s title screen komponentami by klient stáhl, ale title screen se nezobrazí a login menu může chybět)",
                         unresolved.join(", ")
                     ));
                 }
@@ -572,17 +594,27 @@ pub fn build_title_screen_mod_from_dlc(dlc_dir: Option<&Path>) -> Result<Vec<Mod
             "title screen mod sloučen s původním SystemMenus balíčkem (ostatní menu zachována)"
         );
     }
-    let package_basename = package_path
-        .rsplit('/')
-        .next()
-        .unwrap_or(&package_path)
-        .to_owned();
-    files.push(ModFile {
-        path: PathBuf::from("dlc").join(&package_path),
-        bytes: package.clone(),
-    });
+    // Sloučený balíček na cestě existující revize i na
+    // chybějících cestách z nejnovějšího indexu, které
+    // klient podle indexu skutečně stahuje.
+    let mut package_paths = vec![package_path];
+    package_paths.extend(missing_index_paths);
+    let mut package_basenames: Vec<String> = Vec::new();
+    for path in &package_paths {
+        let basename = path.rsplit('/').next().unwrap_or(path).to_owned();
+        if !package_basenames.contains(&basename) {
+            package_basenames.push(basename);
+        }
+        files.push(ModFile {
+            path: PathBuf::from("dlc").join(path),
+            bytes: package.clone(),
+        });
+    }
     if let Some(dlc_dir) = dlc_dir {
-        files.extend(build_index_overrides(dlc_dir, &package_basename, &package));
+        // Override indexů pro existující i chybějící
+        // revizi, aby si klient sloučený balíček stáhl
+        // znovu, ať už jede podle kteréhokoli indexu.
+        files.extend(build_index_overrides(dlc_dir, &package_basenames, &package));
     }
     Ok(files)
 }
@@ -976,6 +1008,106 @@ mod tests {
                 .override_path(Path::new("new/SystemMenus-r489034-NEW.zip"))
                 .is_some()
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_newest_system_menus_merges_existing_revision() {
+        // Živě alpha.26: nejnovější index odkazuje na
+        // balíček, který v DLC chybí, klient fallback jen
+        // s title screen komponentami stáhl, ale title
+        // screen se nezobrazil. Teď se sloučí nejnovější
+        // existující revize a tentýž sloučený balíček se
+        // servíruje i na chybějící cestě z indexu;
+        // override indexy vzniknou pro obě revize.
+        let dir = std::env::temp_dir().join(format!("eden-title-missing-{}", uuid::Uuid::new_v4()));
+        let dlc = dir.join("dlc");
+        let old_path = dlc.join("old/SystemMenus-r400000-OLD.zip");
+        std::fs::create_dir_all(old_path.parent().unwrap()).unwrap();
+        std::fs::write(&old_path, fake_original_package()).unwrap();
+        std::fs::create_dir_all(dlc.join("dlc")).unwrap();
+        for (index_name, local_dir, basename) in [
+            (
+                "DLCIndex-v4-69-5-x.zip",
+                "new",
+                "SystemMenus-r489034-NEW.zip",
+            ),
+            (
+                "DLCIndex-v4-62-0-x.zip",
+                "old",
+                "SystemMenus-r400000-OLD.zip",
+            ),
+        ] {
+            let index_xml = format!(
+                "<DlcIndex><Package><LocalDir name=\"{local_dir}\" />\
+                 <FileSize val=\"1\" /><UncompressedFileSize val=\"2\" />\
+                 <IndexFileCRC val=\"3\" /><IndexFileSig val=\"sig\" />\
+                 <Version val=\"1\" />\
+                 <FileName val=\"Main:{basename}\" /></Package></DlcIndex>"
+            );
+            std::fs::write(
+                dlc.join("dlc").join(index_name),
+                zip_bytes(&[("index.xml".to_owned(), index_xml.into_bytes())]).unwrap(),
+            )
+            .unwrap();
+        }
+        let files = build_title_screen_mod_from_dlc(Some(&dlc)).unwrap();
+        let paths: Vec<String> = files
+            .iter()
+            .map(|f| f.path.to_string_lossy().replace('\\', "/"))
+            .collect();
+        // Sloučený balíček na existující i chybějící cestě.
+        for expected in [
+            "dlc/old/SystemMenus-r400000-OLD.zip",
+            "dlc/new/SystemMenus-r489034-NEW.zip",
+            "dlc/dlc/DLCIndex-v4-69-5-x.zip",
+            "dlc/dlc/DLCIndex-v4-62-0-x.zip",
+        ] {
+            assert!(paths.contains(&expected.to_owned()), "{paths:?}");
+        }
+        // Oba balíčky jsou sloučené: login menu i položka
+        // 0 z původního balíčku zůstaly, title screen je
+        // nový. Žádný fallback jen s komponentami.
+        for basename in ["SystemMenus-r400000-OLD.zip", "SystemMenus-r489034-NEW.zip"] {
+            let package = files.iter().find(|f| f.path.ends_with(basename)).unwrap();
+            let outer = read_zip_entries(&package.bytes).unwrap();
+            assert!(
+                outer.iter().any(|(name, _)| name == "0"),
+                "{basename}: chybí položka 0"
+            );
+            let inner_bytes = &outer.iter().find(|(name, _)| name == "1").unwrap().1;
+            let inner = read_zip_entries(inner_bytes).unwrap();
+            let names: Vec<&str> = inner.iter().map(|(name, _)| name.as_str()).collect();
+            assert!(
+                names.contains(&"welcometoorigin.mnt"),
+                "{basename}: {names:?}"
+            );
+            assert!(names.contains(&"titlescreen.mnt"), "{basename}: {names:?}");
+            assert!(
+                names.contains(&"BSE_EDEN_TitleBackground.rgb"),
+                "{basename}: {names:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Žádný existující balíček ke sloučení: mod se
+        // nezapne místo fallbacku bez ostatních menu.
+        let dir = std::env::temp_dir().join(format!("eden-title-none-{}", uuid::Uuid::new_v4()));
+        let dlc = dir.join("dlc");
+        std::fs::create_dir_all(dlc.join("dlc")).unwrap();
+        let index_xml = "<DlcIndex><Package><LocalDir name=\"new\" />\
+            <FileName val=\"Main:SystemMenus-r489034-NEW.zip\" /></Package></DlcIndex>";
+        std::fs::write(
+            dlc.join("dlc/DLCIndex-v4-69-5-x.zip"),
+            zip_bytes(&[("index.xml".to_owned(), index_xml.as_bytes().to_vec())]).unwrap(),
+        )
+        .unwrap();
+        let err = match build_title_screen_mod_from_dlc(Some(&dlc)) {
+            Ok(_) => panic!("mod se bez existujícího balíčku nesmí sestavit"),
+            Err(err) => err,
+        };
+        assert!(err.contains("chybí"), "{err}");
+        assert!(err.contains("nezapne"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+## v0.1.0-alpha.27 — 2026-12-31
+
+### Fixed
+
+- Title screen mod merge no longer uses a SystemMenus
+  package that only exists as an entry in the newest DLC
+  index: on the live server that package file was
+  missing from the DLC on disk, so the mod served a
+  title-screen-only fallback package. The client
+  downloaded it, but the new title screen never showed
+  and the login menu could be missing. The dynamic
+  lookup now picks the newest SystemMenus revision that
+  physically exists in the DLC for the merge (a package
+  with the same name in a different folder than the
+  index says is used first), serves the same merged
+  package at the missing path from the newest index
+  that the client actually downloads, and generates
+  index overrides for both revisions. When no
+  SystemMenus package exists in the DLC at all, the mod
+  no longer enables itself with the fallback and
+  reports the reason in the log and dashboard; the
+  title-screen-only fallback remains only for a DLC
+  with neither an index nor a package (fresh install).
+  A tie between an existing and a missing path with
+  the same revision is no longer ambiguity — the
+  existing package wins and the missing path is served
+  as an alias. Live verification of the title screen
+  in the client is still pending.
+
 ## v0.1.0-alpha.26 — 2026-12-30
 
 ### Fixed
