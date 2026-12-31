@@ -84,6 +84,38 @@
   dashboard, CLI and `config validate`. Live verification
   with the real client and complete DLC is still pending.
 
+- Public mode terms, avatar moderation, Town Operator
+  role and moderation UI (see `docs/public-mode.md`).
+  Terms of service: `public_tos_version` (default `"1"`,
+  empty disables) and `public_tos_text` in config; players
+  must accept the current version at public registration
+  and userdash signup and before town/avatar upload and
+  game login (accounts with an e-mail), acceptance
+  (version + time) is stored and audited (`tos_accept`),
+  bumping the version forces re-acceptance via
+  `GET /public/api/terms` + `POST /public/api/terms/accept`
+  and the checkbox/button on `/public`. Avatars in public
+  mode get a change cooldown
+  (`public_avatar_cooldown_secs`, default 300, 429 +
+  Retry-After), decodable-image validation and, with
+  `public_avatar_moderation_enabled` (default on), a
+  moderator approval queue: the pending avatar is never
+  served to players, approval moves it into place,
+  rejection removes it and the previous avatar so the
+  default avatar shows; uploads, approvals, rejections
+  and content violations are audited. Outside public
+  mode avatars still apply immediately. New dashboard
+  role `town_operator` can only work with towns (list
+  without e-mails/donuts, viewer, editor, analysis,
+  export/import, history and restore) and its own
+  account; accounts, tokens, SQL console, config,
+  moderation, logins and audit stay forbidden, and
+  moderators gain no new rights. The Users page now has
+  account/avatar moderation queues with approve/block/
+  reject buttons, an account-repair button (admin only)
+  and a latest-logins overview without e-mails or
+  tokens. No version change.
+
 ## v0.1.0-alpha.30 — 2026-12-31
 
 ### Fixed

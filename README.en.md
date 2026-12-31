@@ -285,10 +285,14 @@ public dashboard with safe data only (name, online state, counts,
 name/level leaderboard – no e-mails or tokens), player registration
 and a town uploader for logged-in players (towns are validated, the
 original is backed up). New accounts can optionally require moderator
-approval (`public_require_approval`); moderation and account repair
-live in the admin dashboard API. Registration, uploads and reads are
-rate limited and actions are audit-logged. Details:
-[docs/public-mode.md](docs/public-mode.md) (Czech).
+approval (`public_require_approval`). Versioned terms of service
+(`public_tos_version`) must be accepted at registration and before
+uploads and playing, avatars get a change cooldown and approval
+moderation in public mode, the dashboard has a towns-only
+`town_operator` role, and the Users page has moderation and
+account-repair buttons plus a latest-logins overview. Registration,
+uploads and reads are rate limited and actions are audit-logged.
+Details: [docs/public-mode.md](docs/public-mode.md) (Czech).
 
 ## Features
 
@@ -307,7 +311,7 @@ rate limited and actions are audit-logged. Details:
   with time, size and source, count/age caps and restoring an
   earlier version with a backup of the current town. Players
   only restore their own town; in the admin dashboard restoring
-  is full-admin only and moderators can view the list.
+  is full-admin and town-operator only, moderators can view the list.
 - Town viewer with sprites directly from DLC, friends' towns and
   safeguards for actively played towns.
 - SQL console, game-data browser with building, decoration and

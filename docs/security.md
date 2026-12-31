@@ -26,10 +26,15 @@ Admin a hráčské účty, oprávnění, rate limiting, audit a HTTPS.
   server-side session token (platnost 48 h), je HttpOnly a
   SameSite=Strict; logout session na serveru ruší.
 - **Více účtů s rolemi**: účtů dashboardu může být víc, každý
-  s rolí `admin` (smí vše) nebo `moderator` (jen čtení
+  s rolí `admin` (smí vše), `moderator` (jen čtení
   a bezpečné akce: ban/odbanování a whitelist hráčů, nastavení
   donutů, reset timerů, event a plánování eventů, vytvoření
-  zálohy, vlastní heslo a 2FA). Moderátor nesmí konfiguraci
+  zálohy, vlastní heslo a 2FA) nebo `town_operator` (jen
+  města: výpis bez e-mailů/donutů, town viewer, editor,
+  analýza, export/import, historie a její obnova, vlastní
+  heslo a 2FA; bez účtů hráčů, tokenů, moderace, měn,
+  latest logins, auditu, SQL konzole a konfigurace).
+  Moderátor nesmí konfiguraci
   (ani číst), obnovu ani mazání záloh, mazání hráčů/měst/logů,
   úpravu identity hráče, import města, hromadné akce,
   start/stop/restart serveru, aktualizace ani správu účtů –
@@ -187,9 +192,10 @@ Admin a hráčské účty, oprávnění, rate limiting, audit a HTTPS.
   Obnova verze validuje město přes town_store, současné
   město před ní zálohuje (`.bak` i verze `pre_restore`),
   zapisuje atomicky a jde do audit logu bez obsahu města.
-  Přehled verzí smí admin i moderátor, obnovu v admin
-  dashboardu jen plný admin (přepisuje celé město jako
-  import) a hráč jen vlastní město ze session – cizí
+  Přehled verzí smí admin, moderátor i town operator,
+  obnovu v admin dashboardu plný admin a town operator
+  (přepisuje celé město jako import) a hráč jen vlastní
+  město ze session – cizí
   MayhemId v těle se ignoruje a cizí ID verze se nenajde.
   Při online hráči obnova vyžaduje potvrzení navíc.
 - **Pre-sql záloha** před zápisem z SQL konzole (a před
@@ -199,7 +205,8 @@ Admin a hráčské účty, oprávnění, rate limiting, audit a HTTPS.
 - **Audit log admin akcí** v tabulce `AdminAuditLog`
   v `users.db`: kdo (e-mail účtu, `x-admin-key` pro API
   klienty, nebo `system`), s jakou rolí (`admin`/`moderator`/
-  `system`; starší záznamy roli nemají), co, kdy a detail bez
+  `town_operator`/`system`; starší záznamy roli nemají), co,
+  kdy a detail bez
   citlivých dat (nikdy hesla, kódy, secrety ani pozvánkové
   tokeny; u změn konfigurace jen názvy klíčů). Loguje se
   setup/login/logout, pozvánky, přijetí pozvánky, změny rolí

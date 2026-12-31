@@ -34,7 +34,7 @@ use rand::RngExt;
 use serde_json::{Value, json};
 
 use super::common::{blocking, now_secs};
-use super::dashboard::{cookie_secure_suffix, cookie_value};
+use super::dashboard::{AdminIdentity, audit, cookie_secure_suffix, cookie_value};
 use super::dashboard_api::{
     TownViewerBusy, apply_currency_update, apply_town_editor_update, apply_town_history_restore,
     currency_balances, export_town_file, read_town_upload, town_editor_state, town_history_state,
@@ -144,6 +144,23 @@ async fn signup(State(state): State<AppState>, body: Bytes) -> Response {
     if !crate::verification::valid_email(&email) {
         return (StatusCode::BAD_REQUEST, "Invalid email").into_response();
     }
+    // Veřejný režim + TOS: registrace přes userdash
+    // nesmí podmínky obejít (stejně jako schvalování).
+    let tos_version = state
+        .config
+        .public_tos_required_version()
+        .map(str::to_owned);
+    if let Some(version) = &tos_version {
+        let accepted = body.get("acceptTerms").and_then(Value::as_bool) == Some(true);
+        let seen = body.get("tosVersion").and_then(Value::as_str);
+        if !accepted || seen.is_some_and(|seen| seen.trim() != version) {
+            return (
+                StatusCode::FORBIDDEN,
+                "Terms of service must be accepted (see /public)",
+            )
+                .into_response();
+        }
+    }
     if let Some(retry_after) = crate::rate_limit::check_code_email_limit(&state, &email) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -222,6 +239,19 @@ async fn signup(State(state): State<AppState>, body: Bytes) -> Response {
         Ok(user) => user,
         Err((status, text)) => return (status, text).into_response(),
     };
+    if let (Some(version), Some(mayhem_id)) = (&tos_version, user.mayhem_id.as_deref())
+        && state
+            .db
+            .record_tos_acceptance(mayhem_id, version, now_secs())
+            .is_ok()
+    {
+        audit(
+            &state,
+            &AdminIdentity::system(),
+            "tos_accept",
+            &format!("mayhemId={mayhem_id} version={version} source=userdash-signup"),
+        );
+    }
     crate::verification::audit(
         &state,
         "registration",
@@ -484,6 +514,8 @@ async fn get_account_info(State(state): State<AppState>, headers: HeaderMap) -> 
     blocking(move || match user_from_cookie(&state, &headers) {
         Some(user) => {
             let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
+            let access = state.db.player_access(&mayhem_id).unwrap_or_default();
+            let tos_version = state.config.public_tos_required_version();
             axum::Json(json!({
                 "username": user.user_name,
                 "email": user.user_email,
@@ -496,6 +528,15 @@ async fn get_account_info(State(state): State<AppState>, headers: HeaderMap) -> 
                 } else {
                     None
                 },
+                "avatarStatus": access.avatar_status,
+                "avatarPending": crate::avatar::has_pending_avatar(
+                    &state.config.data_directory,
+                    &mayhem_id,
+                ),
+                "tosRequired": tos_version.is_some(),
+                "tosVersion": tos_version,
+                "tosAccepted": tos_version
+                    .is_none_or(|version| access.tos_accepted(version)),
             }))
             .into_response()
         }
@@ -508,6 +549,12 @@ async fn get_account_info(State(state): State<AppState>, headers: HeaderMap) -> 
 /// nahraje vlastní avatar hráče. Jen PNG/JPEG/WebP podle
 /// magic bytes, max. 1 MiB; ukládá se do
 /// `data/<mayhemId>/avatar.<ext>` (zálohy ho vezmou samy).
+/// Ve veřejném režimu navíc: přijaté TOS, cooldown změny
+/// (`public_avatar_cooldown_secs`, 429 + Retry-After),
+/// dekódovatelný obrázek v bezpečných limitech a při
+/// `public_avatar_moderation_enabled` fronta ke schválení
+/// moderátorem (do té doby platí starý/výchozí avatar).
+/// Mimo veřejný režim platí avatar hned jako dosud.
 async fn upload_avatar(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -551,8 +598,82 @@ async fn upload_avatar(
             return (StatusCode::BAD_REQUEST, "No user found with that token").into_response();
         };
         let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
-        match crate::avatar::store_avatar(&state.config.data_directory, &mayhem_id, &bytes) {
-            Ok(_kind) => (StatusCode::OK, "Avatar uploaded").into_response(),
+        let public = state.config.public_mode_enabled;
+        if public {
+            let access = state.db.player_access(&mayhem_id).unwrap_or_default();
+            if access.banned || !access.is_approved() {
+                return (StatusCode::FORBIDDEN, "Account is not approved").into_response();
+            }
+            if let Some(version) = state.config.public_tos_required_version()
+                && !access.tos_accepted(version)
+            {
+                return (
+                    StatusCode::FORBIDDEN,
+                    "Terms of service must be accepted first (see /public)",
+                )
+                    .into_response();
+            }
+            // Cooldown změny avataru (jen veřejný režim).
+            let cooldown = state.config.public_avatar_cooldown_secs;
+            if cooldown > 0
+                && let Some(updated_at) = access.avatar_updated_at
+            {
+                let elapsed = now_secs().saturating_sub(updated_at);
+                if elapsed >= 0 && (elapsed as u64) < cooldown {
+                    let retry_after = cooldown - elapsed as u64;
+                    return (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [(header::RETRY_AFTER, retry_after.to_string())],
+                        "Avatar change cooldown, try again later",
+                    )
+                        .into_response();
+                }
+            }
+            // Ve veřejném režimu jen skutečně dekódovatelný
+            // obrázek v bezpečných limitech rozměrů.
+            if !crate::avatar::avatar_decodable(&bytes) {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    "Unsupported avatar format (PNG, JPEG or WebP only)",
+                )
+                    .into_response();
+            }
+        }
+        let moderated = public && state.config.public_avatar_moderation_enabled;
+        let stored = if moderated {
+            crate::avatar::store_pending_avatar(&state.config.data_directory, &mayhem_id, &bytes)
+        } else {
+            crate::avatar::store_avatar(&state.config.data_directory, &mayhem_id, &bytes)
+        };
+        match stored {
+            Ok(_kind) => {
+                let status = if moderated { "pending" } else { "approved" };
+                if let Err(err) = state.db.set_avatar_upload(&mayhem_id, status, now_secs()) {
+                    tracing::error!(%err, mayhem_id, "záznam stavu avataru selhal");
+                }
+                audit(
+                    &state,
+                    &AdminIdentity::system(),
+                    if moderated {
+                        "avatar_upload_pending"
+                    } else {
+                        "avatar_upload_approved"
+                    },
+                    &format!(
+                        "mayhemId={mayhem_id} mode={}",
+                        if moderated { "moderation" } else { "immediate" }
+                    ),
+                );
+                if moderated {
+                    (
+                        StatusCode::OK,
+                        "Avatar uploaded and waiting for moderator approval",
+                    )
+                        .into_response()
+                } else {
+                    (StatusCode::OK, "Avatar uploaded").into_response()
+                }
+            }
             Err(crate::avatar::AvatarError::TooLarge) => {
                 (StatusCode::PAYLOAD_TOO_LARGE, "Avatar file is too large").into_response()
             }
@@ -584,6 +705,16 @@ async fn delete_avatar(State(state): State<AppState>, headers: HeaderMap) -> Res
         };
         let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
         crate::avatar::delete_avatar(&state.config.data_directory, &mayhem_id);
+        crate::avatar::delete_pending_avatar(&state.config.data_directory, &mayhem_id);
+        let _ = state
+            .db
+            .set_avatar_moderation(&mayhem_id, "approved", "player", now_secs());
+        audit(
+            &state,
+            &AdminIdentity::system(),
+            "avatar_deleted",
+            &format!("mayhemId={mayhem_id}"),
+        );
         (StatusCode::OK, "Avatar deleted").into_response()
     })
     .await

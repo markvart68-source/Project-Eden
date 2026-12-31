@@ -144,6 +144,113 @@ pub fn store_avatar(
     Ok(kind)
 }
 
+fn pending_avatar_file(data_directory: &Path, mayhem_id: &str, kind: AvatarKind) -> PathBuf {
+    crate::mayhem_id::player_dir(data_directory, mayhem_id)
+        .map(|dir| dir.join(format!("avatar.pending.{}", kind.extension())))
+        .unwrap_or_default()
+}
+
+/// Avatar čekající na moderaci (veřejný režim), pokud
+/// nějaký je. Neservíruje se hráčům, jen moderátorovi
+/// jako náhled.
+pub fn existing_pending_avatar(
+    data_directory: &Path,
+    mayhem_id: &str,
+) -> Option<(PathBuf, AvatarKind)> {
+    if !safe_mayhem_id(mayhem_id) {
+        return None;
+    }
+    AvatarKind::ALL.into_iter().find_map(|kind| {
+        let path = pending_avatar_file(data_directory, mayhem_id, kind);
+        path.is_file().then_some((path, kind))
+    })
+}
+
+pub fn has_pending_avatar(data_directory: &Path, mayhem_id: &str) -> bool {
+    existing_pending_avatar(data_directory, mayhem_id).is_some()
+}
+
+/// Uloží avatar do moderace (`avatar.pending.<ext>`);
+/// schválený avatar zůstává beze změny, dokud moderátor
+/// pending neschválí. Validace jako [`store_avatar`].
+pub fn store_pending_avatar(
+    data_directory: &Path,
+    mayhem_id: &str,
+    bytes: &[u8],
+) -> Result<AvatarKind, AvatarError> {
+    if !safe_mayhem_id(mayhem_id) {
+        return Err(AvatarError::InvalidId);
+    }
+    if bytes.is_empty() {
+        return Err(AvatarError::Empty);
+    }
+    if bytes.len() > MAX_AVATAR_BYTES {
+        return Err(AvatarError::TooLarge);
+    }
+    let kind = detect_kind(bytes).ok_or(AvatarError::UnsupportedFormat)?;
+    let dir =
+        crate::mayhem_id::player_dir(data_directory, mayhem_id).ok_or(AvatarError::InvalidId)?;
+    std::fs::create_dir_all(&dir)?;
+    let tmp = dir.join("avatar.pending.upload.tmp");
+    std::fs::write(&tmp, bytes)?;
+    let target = pending_avatar_file(data_directory, mayhem_id, kind);
+    if let Err(err) = std::fs::rename(&tmp, &target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.into());
+    }
+    for other in AvatarKind::ALL {
+        if other != kind {
+            let _ = std::fs::remove_file(pending_avatar_file(data_directory, mayhem_id, other));
+        }
+    }
+    Ok(kind)
+}
+
+/// Schválí pending avatar: přesune ho na místo schváleného
+/// (starý schválený v jiném formátu smaže). Vrací false,
+/// když žádný pending avatar není.
+pub fn approve_pending_avatar(data_directory: &Path, mayhem_id: &str) -> bool {
+    let Some((path, kind)) = existing_pending_avatar(data_directory, mayhem_id) else {
+        return false;
+    };
+    let target = avatar_file(data_directory, mayhem_id, kind);
+    if std::fs::rename(&path, &target).is_err() {
+        // Přesun mezi souborovými systémy apod.: kopie+smazání.
+        if std::fs::copy(&path, &target).is_err() {
+            return false;
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+    for other in AvatarKind::ALL {
+        if other != kind {
+            let _ = std::fs::remove_file(avatar_file(data_directory, mayhem_id, other));
+            let _ = std::fs::remove_file(pending_avatar_file(data_directory, mayhem_id, other));
+        }
+    }
+    true
+}
+
+/// Smaže pending avatar (všechny formáty).
+pub fn delete_pending_avatar(data_directory: &Path, mayhem_id: &str) -> bool {
+    if !safe_mayhem_id(mayhem_id) {
+        return false;
+    }
+    let mut removed = false;
+    for kind in AvatarKind::ALL {
+        if std::fs::remove_file(pending_avatar_file(data_directory, mayhem_id, kind)).is_ok() {
+            removed = true;
+        }
+    }
+    removed
+}
+
+/// Jde avatar skutečně dekódovat v bezpečných limitech
+/// rozměrů? Ve veřejném režimu se nedekódovatelný upload
+/// odmítá rovnou (moderátor by viděl jen výchozí obrázek).
+pub fn avatar_decodable(bytes: &[u8]) -> bool {
+    detect_kind(bytes).is_some_and(|kind| decode_avatar(bytes, kind).is_some())
+}
+
 /// Smaže avatar hráče (všechny formáty). Vrací, jestli nějaký
 /// existoval.
 pub fn delete_avatar(data_directory: &Path, mayhem_id: &str) -> bool {

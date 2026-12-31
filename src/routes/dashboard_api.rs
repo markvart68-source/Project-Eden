@@ -39,7 +39,8 @@ use serde_json::{Value, json};
 
 use super::common::{blocking, now_ms, now_secs};
 use super::dashboard::{
-    admin_actor, admin_unauthorized, audit, cookie_value, is_admin, require_full_admin,
+    admin_actor, admin_unauthorized, audit, can_access_towns, cookie_value, is_admin,
+    require_full_admin, require_town_access, require_town_write,
 };
 use crate::app::AppState;
 use crate::config::Config;
@@ -651,6 +652,9 @@ async fn users_get(State(state): State<AppState>, headers: HeaderMap, body: Byte
                         "Whitelisted": a.is_some_and(|a| a.whitelisted),
                         "ApprovalStatus": a.map(|a| a.approval_status.clone())
                             .unwrap_or_else(|| "approved".to_owned()),
+                        "TosVersion": a.and_then(|a| a.tos_version.clone()),
+                        "AvatarStatus": a.map(|a| a.avatar_status.clone())
+                            .unwrap_or_else(|| "approved".to_owned()),
                     })
                 })
                 .collect();
@@ -793,6 +797,10 @@ fn access_json(access: &crate::db::PlayerAccess) -> Value {
         "approvalStatus": access.approval_status,
         "moderatedBy": access.moderated_by,
         "moderatedAt": access.moderated_at,
+        "tosVersion": access.tos_version,
+        "tosAcceptedAt": access.tos_accepted_at,
+        "avatarStatus": access.avatar_status,
+        "avatarUpdatedAt": access.avatar_updated_at,
     })
 }
 
@@ -1268,6 +1276,158 @@ async fn users_repair(State(state): State<AppState>, headers: HeaderMap, body: B
             "issues": issues,
         }))
         .into_response()
+    })
+    .await
+}
+
+/// GET /dashboard/api/avatars/moderation – fronta avatarů
+/// čekajících na schválení (veřejný režim): jméno +
+/// MayhemId + čas uploadu, bez e-mailů/tokenů. Admin
+/// i moderátor (town operator ne – avatary nejsou města).
+async fn avatars_moderation_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    blocking(move || {
+        let access = state.db.all_player_access().unwrap_or_default();
+        let mut pending = Vec::new();
+        for entry in access.iter().filter(|a| a.avatar_status == "pending") {
+            if !crate::avatar::has_pending_avatar(&state.config.data_directory, &entry.mayhem_id) {
+                continue;
+            }
+            let username = state
+                .db
+                .user_by_mayhem_id(&entry.mayhem_id)
+                .ok()
+                .flatten()
+                .and_then(|u| u.user_name);
+            pending.push(json!({
+                "mayhemId": entry.mayhem_id,
+                "username": username,
+                "avatarStatus": entry.avatar_status,
+                "uploadedAt": entry.avatar_updated_at,
+            }));
+        }
+        axum::Json(json!({
+            "success": true,
+            "publicModeEnabled": state.config.public_mode_enabled,
+            "avatarModerationEnabled": state.config.public_avatar_moderation_enabled,
+            "pending": pending,
+        }))
+        .into_response()
+    })
+    .await
+}
+
+/// GET /dashboard/api/avatars/pending?mayhemId=… – náhled
+/// avataru čekajícího na schválení (čtvercové PNG) jen pro
+/// staff; hráčům se pending avatar nikdy neservíruje.
+async fn avatars_pending_image(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<MayhemQuery>,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let Some(mayhem_id) = query.mayhem_id.filter(|id| safe_mayhem_id(id)) else {
+        return (StatusCode::BAD_REQUEST, "Invalid mayhemId").into_response();
+    };
+    blocking(move || {
+        let Some((path, kind)) =
+            crate::avatar::existing_pending_avatar(&state.config.data_directory, &mayhem_id)
+        else {
+            return (StatusCode::NOT_FOUND, "No pending avatar").into_response();
+        };
+        let Ok(bytes) = std::fs::read(&path) else {
+            return (StatusCode::NOT_FOUND, "No pending avatar").into_response();
+        };
+        match crate::avatar::square_avatar_png(&bytes, kind, 256) {
+            Some(png) => (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "image/png".to_owned()),
+                    (header::CACHE_CONTROL, "no-store".to_owned()),
+                ],
+                png,
+            )
+                .into_response(),
+            None => (StatusCode::UNPROCESSABLE_ENTITY, "Avatar cannot be decoded").into_response(),
+        }
+    })
+    .await
+}
+
+/// POST /dashboard/api/avatars/moderation
+/// {mayhemId, action: approve|reject, reason?} – schválení
+/// pending avataru (přesune se na místo schváleného) nebo
+/// zamítnutí (pending i dosavadní avatar se smažou a hráč
+/// dostane výchozí avatar). `reason: "content_violation"`
+/// se audituje jako `avatar_content_violation`, jinak
+/// `avatar_rejected`; schválení jako
+/// `avatar_upload_approved`. Admin i moderátor.
+async fn avatars_moderation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let actor = admin_actor(&state, &headers);
+    let body = json_body(&body);
+    let Some(mayhem_id) = str_field(&body, "mayhemId").filter(|id| safe_mayhem_id(id)) else {
+        return (StatusCode::BAD_REQUEST, "Invalid mayhemId").into_response();
+    };
+    let Some(action) =
+        str_field(&body, "action").filter(|v| matches!(v.as_str(), "approve" | "reject"))
+    else {
+        return (StatusCode::BAD_REQUEST, "Invalid action (approve|reject)").into_response();
+    };
+    let content_violation = str_field(&body, "reason").as_deref() == Some("content_violation");
+    blocking(move || {
+        if !crate::avatar::has_pending_avatar(&state.config.data_directory, &mayhem_id) {
+            return (StatusCode::NOT_FOUND, "No pending avatar").into_response();
+        }
+        let (status, audit_action) = if action == "approve" {
+            if !crate::avatar::approve_pending_avatar(&state.config.data_directory, &mayhem_id) {
+                return (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response();
+            }
+            ("approved", "avatar_upload_approved")
+        } else {
+            crate::avatar::delete_pending_avatar(&state.config.data_directory, &mayhem_id);
+            // Zamítnutí = výchozí avatar: smaže se i dosavadní.
+            crate::avatar::delete_avatar(&state.config.data_directory, &mayhem_id);
+            (
+                "rejected",
+                if content_violation {
+                    "avatar_content_violation"
+                } else {
+                    "avatar_rejected"
+                },
+            )
+        };
+        match state
+            .db
+            .set_avatar_moderation(&mayhem_id, status, &actor.actor, now_secs())
+        {
+            Ok(Some(access)) => {
+                audit(
+                    &state,
+                    &actor,
+                    audit_action,
+                    &format!("mayhemId={mayhem_id} mode=moderation"),
+                );
+                let mut out = access_json(&access);
+                out["success"] = json!(true);
+                axum::Json(out).into_response()
+            }
+            Ok(None) => (StatusCode::BAD_REQUEST, "Invalid status").into_response(),
+            Err(err) => {
+                tracing::error!(%err, "dashboard avatars/moderation selhal");
+                (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response()
+            }
+        }
     })
     .await
 }
@@ -2355,7 +2515,7 @@ async fn savefiles_town_editor(
     headers: HeaderMap,
     Query(query): Query<MayhemQuery>,
 ) -> Response {
-    if !is_admin(&state, &headers) {
+    if !can_access_towns(&state, &headers) {
         return admin_unauthorized();
     }
     let Some(mayhem_id) = query.mayhem_id else {
@@ -2380,7 +2540,7 @@ async fn savefiles_town_editor_update(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if !is_admin(&state, &headers) {
+    if !can_access_towns(&state, &headers) {
         return admin_unauthorized();
     }
     let actor = admin_actor(&state, &headers);
@@ -2430,33 +2590,61 @@ async fn savefiles_town_editor_update(
 }
 
 async fn savefiles_get(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    if !is_admin(&state, &headers) {
-        return admin_unauthorized();
-    }
+    // Staff i town operator; town operator ale bez
+    // e-mailů a donutů (jen jméno + MayhemId pro města).
+    let actor = match require_town_access(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let town_only = actor.is_town_operator();
     let (page, page_size, query) = paging(&json_body(&body));
-    blocking(move || match state.db.list_users(page, page_size, &query) {
-        Ok(rows) => {
-            let data: Vec<Value> = rows
-                .iter()
-                .map(|u| {
-                    let donuts = currency_path(&state, u)
-                        .map(|path| {
-                            crate::currency_store::peek_balance(&path, state.config.starting_donuts)
-                        })
-                        .unwrap_or(state.config.starting_donuts);
-                    json!({
-                        "UserName": u.user_name,
-                        "UserEmail": u.user_email,
-                        "MayhemId": u.mayhem_id,
-                        "DonutCount": donuts,
-                    })
-                })
-                .collect();
-            axum::Json(json!({"data": data})).into_response()
+    blocking(move || {
+        if town_only {
+            // Town operator: jen jméno + MayhemId a hledání
+            // bez e-mailů (list_towns), žádné donuty.
+            return match state.db.list_towns(page, page_size, &query) {
+                Ok(rows) => axum::Json(json!({
+                    "data": rows.iter().map(|(mayhem_id, user_name)| json!({
+                        "UserName": user_name,
+                        "UserEmail": Value::Null,
+                        "MayhemId": mayhem_id,
+                        "DonutCount": Value::Null,
+                    })).collect::<Vec<_>>(),
+                }))
+                .into_response(),
+                Err(err) => {
+                    tracing::error!(%err, "dashboard savefiles/get (town) selhal");
+                    (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response()
+                }
+            };
         }
-        Err(err) => {
-            tracing::error!(%err, "dashboard savefiles/get selhal");
-            (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response()
+        match state.db.list_users(page, page_size, &query) {
+            Ok(rows) => {
+                let data: Vec<Value> = rows
+                    .iter()
+                    .map(|u| {
+                        let donuts = currency_path(&state, u)
+                            .map(|path| {
+                                crate::currency_store::peek_balance(
+                                    &path,
+                                    state.config.starting_donuts,
+                                )
+                            })
+                            .unwrap_or(state.config.starting_donuts);
+                        json!({
+                            "UserName": u.user_name,
+                            "UserEmail": u.user_email,
+                            "MayhemId": u.mayhem_id,
+                            "DonutCount": donuts,
+                        })
+                    })
+                    .collect();
+                axum::Json(json!({"data": data})).into_response()
+            }
+            Err(err) => {
+                tracing::error!(%err, "dashboard savefiles/get selhal");
+                (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response()
+            }
         }
     })
     .await
@@ -2592,7 +2780,7 @@ async fn savefiles_upload(
     headers: HeaderMap,
     multipart: Multipart,
 ) -> Response {
-    let actor = match require_full_admin(&state, &headers) {
+    let actor = match require_town_write(&state, &headers) {
         Ok(actor) => actor,
         Err(response) => return response,
     };
@@ -2656,7 +2844,7 @@ async fn savefiles_export(
     headers: HeaderMap,
     Query(query): Query<MayhemQuery>,
 ) -> Response {
-    if !is_admin(&state, &headers) {
+    if !can_access_towns(&state, &headers) {
         return admin_unauthorized();
     }
     let actor = admin_actor(&state, &headers);
@@ -2696,7 +2884,7 @@ async fn savefiles_town_analysis(
     headers: HeaderMap,
     Query(query): Query<MayhemQuery>,
 ) -> Response {
-    if !is_admin(&state, &headers) {
+    if !can_access_towns(&state, &headers) {
         return admin_unauthorized();
     }
     let Some(mayhem_id) = query.mayhem_id else {
@@ -2958,7 +3146,7 @@ async fn savefiles_town_history(
     headers: HeaderMap,
     Query(query): Query<MayhemQuery>,
 ) -> Response {
-    if !is_admin(&state, &headers) {
+    if !can_access_towns(&state, &headers) {
         return admin_unauthorized();
     }
     let Some(mayhem_id) = query.mayhem_id else {
@@ -2985,7 +3173,7 @@ async fn savefiles_town_history_restore(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let actor = match require_full_admin(&state, &headers) {
+    let actor = match require_town_write(&state, &headers) {
         Ok(actor) => actor,
         Err(response) => return response,
     };
@@ -4583,7 +4771,7 @@ async fn savefiles_town_layout(
     headers: HeaderMap,
     Query(query): Query<MayhemQuery>,
 ) -> Response {
-    if !is_admin(&state, &headers) {
+    if !can_access_towns(&state, &headers) {
         return admin_unauthorized();
     }
     let Some(mayhem_id) = query.mayhem_id else {
@@ -4765,7 +4953,7 @@ async fn town_viewer_sprite(
     headers: HeaderMap,
     Query(query): Query<SpriteQuery>,
 ) -> Response {
-    if !can_read_game_data(&state, &headers) {
+    if !can_read_game_data(&state, &headers) && !can_access_towns(&state, &headers) {
         return admin_unauthorized();
     }
     let Some(relative) = query.path else {
@@ -5149,6 +5337,11 @@ pub fn router() -> Router<AppState> {
             get(users_moderation_list).post(users_moderation),
         )
         .route("/users/repair", post(users_repair))
+        .route(
+            "/avatars/moderation",
+            get(avatars_moderation_list).post(avatars_moderation),
+        )
+        .route("/avatars/pending", get(avatars_pending_image))
         .route("/bulk/donuts", post(bulk_donuts))
         .route("/bulk/reset-timers", post(bulk_reset_timers))
         .route("/logins", get(logins_list))

@@ -542,6 +542,30 @@ pub struct Config {
     /// Rate limit uploadu města: max. uploadů za hodinu
     /// na hráče i IP (0 = vypnuto).
     pub rate_limit_public_upload_per_hour: u32,
+    /// Verze podmínek použití (TOS) veřejného režimu.
+    /// Neprázdná (výchozí `"1"`) = hráč musí aktuální verzi
+    /// přijmout při registraci a před použitím veřejného
+    /// režimu (upload města/avataru, přihlášení do hry
+    /// účtem s e-mailem); přijetí se ukládá s verzí a časem.
+    /// Změna verze vynutí nové přijetí. Prázdná = TOS se
+    /// nevynucuje. Jen při zapnutém veřejném režimu.
+    pub public_tos_version: String,
+    /// Text podmínek použití zobrazený na `/public`
+    /// a v `GET /public/api/terms`. Výchozí je obecný text;
+    /// provozovatel si nastaví vlastní a při změně zvýší
+    /// `public_tos_version`.
+    pub public_tos_text: String,
+    /// Moderace avatarů ve veřejném režimu: true (výchozí)
+    /// = nahraný avatar čeká ve frontě na schválení
+    /// moderátorem/adminem a do té doby se servíruje starý,
+    /// resp. výchozí avatar. false = avatar platí hned i ve
+    /// veřejném režimu. Mimo veřejný režim platí avatar
+    /// vždy hned jako dosud.
+    pub public_avatar_moderation_enabled: bool,
+    /// Cooldown změny avataru ve veřejném režimu
+    /// v sekundách (výchozí 300; 0 = vypnuto). Mimo veřejný
+    /// režim se cooldown neuplatňuje.
+    pub public_avatar_cooldown_secs: u64,
     /// Sledování odpojení (možných pádů) herního klienta
     /// (viz `client_disconnect`): true (výchozí) = server si
     /// pro herní session pamatuje poslední požadavky
@@ -782,6 +806,18 @@ impl Default for Config {
             rate_limit_public_per_minute: 120,
             rate_limit_public_registration_per_hour: 5,
             rate_limit_public_upload_per_hour: 10,
+            public_tos_version: "1".to_owned(),
+            public_tos_text: "Používáním tohoto serveru souhlasíš s pravidly \
+                provozovatele: žádný nevhodný obsah (včetně avatarů), žádné \
+                podvádění ani zneužívání chyb, respekt k ostatním hráčům. \
+                Provozovatel může účet omezit nebo zablokovat při porušení \
+                pravidel. / By using this server you agree to the operator's \
+                rules: no inappropriate content (including avatars), no \
+                cheating or exploiting bugs, respect other players. The \
+                operator may restrict or block accounts that break the rules."
+                .to_owned(),
+            public_avatar_moderation_enabled: true,
+            public_avatar_cooldown_secs: 300,
             client_disconnect_tracking_enabled: true,
             client_disconnect_max_requests: 20,
             client_disconnect_max_records: 200,
@@ -898,6 +934,16 @@ impl Config {
             path: path.to_owned(),
             source,
         })
+    }
+
+    /// Aktuální verze TOS, pokud se má vynucovat: veřejný
+    /// režim zapnutý a `public_tos_version` neprázdná.
+    pub fn public_tos_required_version(&self) -> Option<&str> {
+        if !self.public_mode_enabled {
+            return None;
+        }
+        let version = self.public_tos_version.trim();
+        (!version.is_empty()).then_some(version)
     }
 
     /// Cesta k databázi uživatelů – stejně jako originál `data/users.db`.
@@ -1257,6 +1303,19 @@ impl Config {
             self.rate_limit_public_upload_per_hour =
                 parse_env("GSR_RATE_LIMIT_PUBLIC_UPLOAD_PER_HOUR", &v)?;
         }
+        if let Ok(v) = std::env::var("GSR_PUBLIC_TOS_VERSION") {
+            self.public_tos_version = v;
+        }
+        if let Ok(v) = std::env::var("GSR_PUBLIC_TOS_TEXT") {
+            self.public_tos_text = v;
+        }
+        if let Ok(v) = std::env::var("GSR_PUBLIC_AVATAR_MODERATION_ENABLED") {
+            self.public_avatar_moderation_enabled =
+                parse_env("GSR_PUBLIC_AVATAR_MODERATION_ENABLED", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_PUBLIC_AVATAR_COOLDOWN_SECS") {
+            self.public_avatar_cooldown_secs = parse_env("GSR_PUBLIC_AVATAR_COOLDOWN_SECS", &v)?;
+        }
         if let Ok(v) = std::env::var("GSR_CLIENT_DISCONNECT_TRACKING_ENABLED") {
             self.client_disconnect_tracking_enabled =
                 parse_env("GSR_CLIENT_DISCONNECT_TRACKING_ENABLED", &v)?;
@@ -1383,6 +1442,10 @@ mod tests {
         assert_eq!(c.rate_limit_public_per_minute, 120);
         assert_eq!(c.rate_limit_public_registration_per_hour, 5);
         assert_eq!(c.rate_limit_public_upload_per_hour, 10);
+        assert_eq!(c.public_tos_version, "1");
+        assert!(!c.public_tos_text.is_empty());
+        assert!(c.public_avatar_moderation_enabled);
+        assert_eq!(c.public_avatar_cooldown_secs, 300);
         assert!(c.client_disconnect_tracking_enabled);
         assert_eq!(c.client_disconnect_max_requests, 20);
         assert_eq!(c.client_disconnect_max_records, 200);

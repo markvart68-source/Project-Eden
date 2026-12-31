@@ -321,6 +321,25 @@ fn login_gate(
             "not_whitelisted",
             "Account is not on the whitelist".to_owned(),
         ))
+    } else if let Some(version) = state.config.public_tos_required_version()
+        && user
+            .user_email
+            .as_deref()
+            .is_some_and(|email| !email.trim().is_empty())
+        && !access.tos_accepted(version)
+    {
+        // Veřejný režim + TOS: účet s e-mailem musí mít
+        // přijatou aktuální verzi podmínek (přijetí na
+        // /public po přihlášení v user dashboardu).
+        // Anonymní účet bez e-mailu se nemá jak přihlásit
+        // na web, ten TOS brána do hry neblokuje.
+        Some((
+            "tos_not_accepted",
+            format!(
+                "Terms of service (version {version}) not accepted: \
+                 log in to the user dashboard and accept them at /public"
+            ),
+        ))
     } else if state.config.public_mode_enabled && !access.is_approved() {
         // Jen veřejný režim: pending/blocked účet se do
         // hry nedostane, dokud ho moderátor neschválí.

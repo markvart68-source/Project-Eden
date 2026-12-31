@@ -20,6 +20,16 @@
 //! záloha původního, atomický zápis), neplatné město se
 //! odmítne a původní zůstane beze změny.
 //!
+//! Podmínky použití (TOS): při neprázdné
+//! `public_tos_version` musí hráč aktuální verzi přijmout
+//! při registraci a před uploadem města/avataru
+//! i přihlášením do hry (účet s e-mailem); přijetí
+//! (verze + čas) se ukládá do `PlayerAccess` a audituje
+//! bez citlivých dat. Změna verze vynutí nové přijetí
+//! přes `POST /public/api/terms/accept` (cookie
+//! user dashboardu), text a verzi vrací
+//! `GET /public/api/terms`.
+//!
 //! Ochrana proti zneužití: rate limity na čtení, registraci
 //! i upload (config `rate_limit_public_*`, 0 = vypnuto),
 //! honeypot pole v registraci, generické chybové odpovědi
@@ -59,6 +69,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/status", get(api_status))
         .route("/api/players", get(api_players))
         .route("/api/register", post(register))
+        .route("/api/terms", get(api_terms))
+        .route("/api/terms/accept", post(terms_accept))
         .route("/api/town/upload", post(town_upload))
 }
 
@@ -205,6 +217,8 @@ fn status_json(state: &AppState) -> Value {
         "registrationEnabled": state.config.public_registration_enabled,
         "requireApproval": state.config.public_require_approval,
         "townUploadEnabled": state.config.public_town_upload_enabled,
+        "tosVersion": state.config.public_tos_required_version(),
+        "tosRequired": state.config.public_tos_required_version().is_some(),
     })
 }
 
@@ -244,9 +258,33 @@ async fn index(
         if rows.is_empty() {
             rows = "<tr><td colspan=\"3\">Zatím žádní hráči.</td></tr>".to_owned();
         }
+        // Podmínky použití: text + verze z konfigurace,
+        // checkbox při registraci a tlačítko přijetí pro
+        // už přihlášeného hráče (nová verze podmínek).
+        let tos_version = state
+            .config
+            .public_tos_required_version()
+            .map(str::to_owned);
+        let terms = match &tos_version {
+            Some(version) => format!(
+                "<h2>Podmínky použití (verze {})</h2><p>{}</p>\
+                 <p>Už máš účet? Přihlas se v <a href=\"/userdash/login\">user dashboardu</a> \
+                 a přijmi aktuální verzi: <button id=\"terms-accept\" type=\"button\">\
+                 Přijímám podmínky</button></p><p id=\"terms-result\"></p>",
+                escape_html(version),
+                escape_html(&state.config.public_tos_text),
+            ),
+            None => String::new(),
+        };
         let registration = if state.config.public_registration_enabled {
             let approval_note = if state.config.public_require_approval {
                 "<p>Nový účet musí nejdřív schválit moderátor.</p>"
+            } else {
+                ""
+            };
+            let tos_checkbox = if tos_version.is_some() {
+                "<label><input name=\"acceptTerms\" type=\"checkbox\" required> \
+                 Souhlasím s podmínkami použití výše.</label>"
             } else {
                 ""
             };
@@ -255,6 +293,7 @@ async fn index(
                  <form id=\"register-form\">\
                  <label>E-mail <input name=\"email\" type=\"email\" required maxlength=\"254\"></label>\
                  <label>Jméno hráče (volitelné) <input name=\"username\" maxlength=\"32\"></label>\
+                 {tos_checkbox}\
                  <input name=\"website\" tabindex=\"-1\" autocomplete=\"off\" style=\"display:none\">\
                  <button type=\"submit\">Registrovat</button></form>\
                  <p id=\"register-result\"></p>"
@@ -287,13 +326,14 @@ async fn index(
              připojení hráči: {players_online} · celkem hráčů: {total_players} · \
              verze {version}</p>\n\
              <h2>Hráči</h2>\n<table><tr><th>#</th><th>Jméno</th><th>Úroveň</th></tr>{rows}</table>\n\
-             {registration}\n{upload}\n\
+             {terms}\n{registration}\n{upload}\n\
              <script>\n\
              const reg=document.getElementById('register-form');\n\
              if(reg)reg.addEventListener('submit',async e=>{{e.preventDefault();\
              const f=new FormData(reg);\
              const r=await fetch('/public/api/register',{{method:'POST',headers:{{'content-type':'application/json'}},\
-             body:JSON.stringify({{email:f.get('email'),username:f.get('username'),website:f.get('website')}})}});\
+             body:JSON.stringify({{email:f.get('email'),username:f.get('username'),website:f.get('website'),\
+             acceptTerms:!!f.get('acceptTerms'),tosVersion:{tos_js}}})}});\
              const d=await r.json().catch(()=>({{}}));\
              document.getElementById('register-result').textContent=r.ok?\
              (d.status==='pending'?'Účet vytvořen, čeká na schválení moderátorem.':'Účet vytvořen. Přihlas se v user dashboardu.'):\
@@ -303,8 +343,18 @@ async fn index(
              const r=await fetch('/public/api/town/upload',{{method:'POST',body:new FormData(up)}});\
              const d=await r.json().catch(()=>({{}}));\
              document.getElementById('upload-result').textContent=r.ok?'Město nahráno.':(d.error||'Upload selhal.');}});\n\
+             const ta=document.getElementById('terms-accept');\n\
+             if(ta)ta.addEventListener('click',async ()=>{{\
+             const r=await fetch('/public/api/terms/accept',{{method:'POST',headers:{{'content-type':'application/json'}},\
+             body:JSON.stringify({{tosVersion:{tos_js}}})}});\
+             const d=await r.json().catch(()=>({{}}));\
+             document.getElementById('terms-result').textContent=r.ok?'Podmínky přijaty.':(d.error||'Přijetí selhalo – jsi přihlášený v user dashboardu?');}});\n\
              </script>\n</body>\n</html>\n",
             version = env!("CARGO_PKG_VERSION"),
+            tos_js = tos_version
+                .as_deref()
+                .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "null".to_owned()))
+                .unwrap_or_else(|| "null".to_owned()),
         );
         Html(html).into_response()
     })
@@ -433,6 +483,29 @@ async fn register(
         }
         _ => None,
     };
+    // TOS: aktuální verze musí být přijatá už při
+    // registraci (checkbox na /public posílá acceptTerms
+    // a verzi, kterou hráč viděl).
+    let tos_version = state
+        .config
+        .public_tos_required_version()
+        .map(str::to_owned);
+    if let Some(version) = &tos_version {
+        let accepted = body.get("acceptTerms").and_then(Value::as_bool) == Some(true);
+        let seen_version = body.get("tosVersion").and_then(Value::as_str);
+        if !accepted || seen_version.is_some_and(|seen| seen.trim() != version) {
+            return (
+                StatusCode::FORBIDDEN,
+                axum::Json(json!({
+                    "success": false,
+                    "error": "Terms of service must be accepted",
+                    "code": "tos_required",
+                    "tosVersion": version,
+                })),
+            )
+                .into_response();
+        }
+    }
     blocking(move || {
         // Generická kolize: neprozrazovat existenci účtu.
         let email_taken = matches!(state.db.user_by_email(&email), Ok(Some(_)));
@@ -535,6 +608,20 @@ async fn register(
                     } else {
                         "approved"
                     };
+                    if let Some(version) = &tos_version {
+                        if let Err(err) =
+                            state.db.record_tos_acceptance(&mayhem_id, version, now_secs())
+                        {
+                            tracing::error!(%err, mayhem_id, "záznam přijetí TOS selhal");
+                        } else {
+                            audit(
+                                &state,
+                                &AdminIdentity::system(),
+                                "tos_accept",
+                                &format!("mayhemId={mayhem_id} version={version} source=register"),
+                            );
+                        }
+                    }
                     crate::rewards::grant_welcome_donuts(&state, &user);
                     audit(
                         &state,
@@ -641,6 +728,20 @@ async fn town_upload(
                 "Account is not approved for town upload",
             );
         }
+        if let Some(version) = state.config.public_tos_required_version()
+            && !access.tos_accepted(version)
+        {
+            return (
+                StatusCode::FORBIDDEN,
+                axum::Json(json!({
+                    "success": false,
+                    "error": "Terms of service must be accepted first",
+                    "code": "tos_required",
+                    "tosVersion": version,
+                })),
+            )
+                .into_response();
+        }
         let path = match user.land_save_path.as_deref().filter(|p| !p.is_empty()) {
             Some(path) => std::path::PathBuf::from(path),
             None => {
@@ -682,6 +783,139 @@ async fn town_upload(
                 } else {
                     json_error(status, "Town upload failed")
                 }
+            }
+        }
+    })
+    .await
+}
+
+/// GET /public/api/terms – aktuální verze a text podmínek
+/// použití. S cookie user dashboardu navíc `accepted`
+/// (přijal přihlášený hráč právě tuhle verzi?) a čas
+/// přijetí. Bez e-mailů/tokenů.
+async fn api_terms(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+) -> Response {
+    if !state.config.public_mode_enabled {
+        return disabled();
+    }
+    if let Some(response) = read_rate_limited(&state, &headers, connect_info.as_ref()) {
+        return response;
+    }
+    blocking(move || {
+        let version = state.config.public_tos_required_version();
+        let mut accepted = Value::Null;
+        let mut accepted_at = Value::Null;
+        if let Some(token) = cookie_value(&headers, "userToken")
+            && let Ok(Some(user)) = state.db.user_by_access_token(&token)
+            && let Some(mayhem_id) = user.mayhem_id.as_deref()
+            && let Ok(access) = state.db.player_access(mayhem_id)
+        {
+            accepted = json!(version.is_none_or(|v| access.tos_accepted(v)));
+            accepted_at = json!(access.tos_accepted_at);
+        }
+        axum::Json(json!({
+            "success": true,
+            "required": version.is_some(),
+            "version": version,
+            "text": state.config.public_tos_text,
+            "accepted": accepted,
+            "acceptedAt": accepted_at,
+        }))
+        .into_response()
+    })
+    .await
+}
+
+/// POST /public/api/terms/accept {tosVersion?} – přijetí
+/// aktuální verze podmínek přihlášeným hráčem (cookie
+/// `userToken`). Ukládá verzi a čas, audit `tos_accept`
+/// bez citlivých dat. Verze v těle, pokud je poslaná,
+/// musí sedět s aktuální (hráč přijímá to, co viděl).
+async fn terms_accept(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    body: Bytes,
+) -> Response {
+    if !state.config.public_mode_enabled {
+        return disabled();
+    }
+    let ip = client_ip(&state, &headers, connect_info.as_ref());
+    if let Some(response) = rate_limited(
+        &state,
+        "terms",
+        &ip,
+        None,
+        state.config.rate_limit_public_per_minute,
+        MINUTE,
+    ) {
+        return response;
+    }
+    let Some(token) = cookie_value(&headers, "userToken") else {
+        return json_error(StatusCode::UNAUTHORIZED, "Not logged in");
+    };
+    let body: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+    blocking(move || {
+        let Some(version) = state.config.public_tos_required_version() else {
+            return axum::Json(json!({
+                "success": true,
+                "required": false,
+                "accepted": true,
+            }))
+            .into_response();
+        };
+        let version = version.to_owned();
+        if body
+            .get("tosVersion")
+            .and_then(Value::as_str)
+            .is_some_and(|seen| seen.trim() != version)
+        {
+            return (
+                StatusCode::CONFLICT,
+                axum::Json(json!({
+                    "success": false,
+                    "error": "Terms version changed, reload the terms",
+                    "code": "tos_version_changed",
+                    "tosVersion": version,
+                })),
+            )
+                .into_response();
+        }
+        let user = match state.db.user_by_access_token(&token) {
+            Ok(Some(user)) => user,
+            Ok(None) => return json_error(StatusCode::UNAUTHORIZED, "Not logged in"),
+            Err(err) => {
+                tracing::error!(%err, "přijetí TOS: dotaz na hráče selhal");
+                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error");
+            }
+        };
+        let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
+        match state
+            .db
+            .record_tos_acceptance(&mayhem_id, &version, now_secs())
+        {
+            Ok(access) => {
+                audit(
+                    &state,
+                    &AdminIdentity::system(),
+                    "tos_accept",
+                    &format!("mayhemId={mayhem_id} version={version} source=public"),
+                );
+                axum::Json(json!({
+                    "success": true,
+                    "required": true,
+                    "version": version,
+                    "accepted": true,
+                    "acceptedAt": access.tos_accepted_at,
+                }))
+                .into_response()
+            }
+            Err(err) => {
+                tracing::error!(%err, mayhem_id, "záznam přijetí TOS selhal");
+                json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error")
             }
         }
     })

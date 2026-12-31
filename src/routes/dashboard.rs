@@ -10,11 +10,14 @@
 //! `AdminAccount`), volitelně s druhým faktorem TOTP (6místný kód
 //! z autentizační aplikace, případně jednorázový záložní kód);
 //! 2FA i heslo má každý účet vlastní. Účtů může být víc s rolemi
-//! `admin` (vše) a `moderator` (jen čtení + bezpečné akce:
+//! `admin` (vše), `moderator` (jen čtení + bezpečné akce:
 //! ban/whitelist, donuty, reset timerů, event, vytvoření zálohy;
 //! nesmí konfiguraci, restore/mazání, hromadné akce,
 //! start/stop/restart, aktualizace ani správu účtů – vynuceno
-//! na serveru, 403). Stávající účet z doby před rolemi je po
+//! na serveru, 403) a `town_operator` (jen města: prohlížení,
+//! editor, analýza, export/import, historie a její obnova,
+//! plus vlastní účet; bez účtů hráčů, tokenů, SQL konzole
+//! a konfigurace). Stávající účet z doby před rolemi je po
 //! migraci první admin. Další účty zakládá admin v sekci
 //! Zabezpečení pozvánkou: jednorázový odkaz
 //! `/dashboard/invite?token=…` (platnost 7 dní, v DB jen hash
@@ -147,7 +150,17 @@ impl AdminIdentity {
         self.role.is_some_and(AdminRole::is_admin)
     }
 
-    /// Role pro audit log (`admin`/`moderator`/`system`).
+    /// Admin/moderátor (ne town operator).
+    pub fn is_staff(&self) -> bool {
+        self.role.is_some_and(AdminRole::is_staff)
+    }
+
+    pub fn is_town_operator(&self) -> bool {
+        self.role.is_some_and(AdminRole::is_town_operator)
+    }
+
+    /// Role pro audit log
+    /// (`admin`/`moderator`/`town_operator`/`system`).
     pub fn role_str(&self) -> &'static str {
         match self.role {
             Some(role) => role.as_str(),
@@ -204,10 +217,18 @@ pub fn admin_identity(state: &AppState, headers: &HeaderMap) -> Option<AdminIden
     session
 }
 
-/// Je požadavek od přihlášeného účtu dashboardu (admin
-/// i moderátor), nebo s platným `x-admin-key`? Pro čtení
-/// a bezpečné akce; plný admin viz [`require_full_admin`].
+/// Je požadavek od staff účtu dashboardu (admin
+/// i moderátor, NE town operator), nebo s platným
+/// `x-admin-key`? Pro čtení a bezpečné akce; plný admin
+/// viz [`require_full_admin`], města včetně town
+/// operatora viz [`require_town_access`].
 pub fn is_admin(state: &AppState, headers: &HeaderMap) -> bool {
+    admin_identity(state, headers).is_some_and(|identity| identity.is_staff())
+}
+
+/// Smí požadavek pracovat s městy? Staff i town operator
+/// (a `x-admin-key` jako plný admin).
+pub fn can_access_towns(state: &AppState, headers: &HeaderMap) -> bool {
     admin_identity(state, headers).is_some()
 }
 
@@ -225,9 +246,44 @@ pub fn admin_forbidden() -> Response {
         .into_response()
 }
 
-/// Vyžaduje přihlášený účet (libovolná role) nebo `x-admin-key`.
+/// Vyžaduje staff účet (admin/moderátor) nebo
+/// `x-admin-key`. Town operator dostane 403.
 pub fn require_staff(state: &AppState, headers: &HeaderMap) -> Result<AdminIdentity, Response> {
+    match admin_identity(state, headers) {
+        Some(identity) if identity.is_staff() => Ok(identity),
+        Some(_) => Err(admin_forbidden()),
+        None => Err(admin_unauthorized()),
+    }
+}
+
+/// Vyžaduje přihlášený účet libovolné role (včetně town
+/// operatora) nebo `x-admin-key` – pro vlastní účet
+/// (heslo, 2FA) v sekci Zabezpečení.
+pub fn require_account(state: &AppState, headers: &HeaderMap) -> Result<AdminIdentity, Response> {
     admin_identity(state, headers).ok_or_else(admin_unauthorized)
+}
+
+/// Vyžaduje přístup k městům: staff, town operator, nebo
+/// `x-admin-key`. Pro savefiles/town endpointy.
+pub fn require_town_access(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<AdminIdentity, Response> {
+    admin_identity(state, headers).ok_or_else(admin_unauthorized)
+}
+
+/// Vyžaduje plného admina, nebo town operatora: akce nad
+/// městy, které dřív směl jen admin (import města, obnova
+/// z historie). Moderátor je získat nesmí.
+pub fn require_town_write(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<AdminIdentity, Response> {
+    match admin_identity(state, headers) {
+        Some(identity) if identity.is_full_admin() || identity.is_town_operator() => Ok(identity),
+        Some(_) => Err(admin_forbidden()),
+        None => Err(admin_unauthorized()),
+    }
 }
 
 /// Vyžaduje plného admina (role `admin`, nebo `x-admin-key`):
@@ -472,13 +528,36 @@ struct StatsPage {
     online: usize,
 }
 
-/// Stránka pro přihlášený účet (admin i moderátor);
+/// Stránka pro staff účet (admin i moderátor);
 /// bez účtu setup (první spuštění), bez přihlášení login.
+/// Town operator dostane 403 (je přihlášený, jen sem nesmí).
 fn admin_page<T: Template>(state: &AppState, headers: &HeaderMap, page: T) -> Response {
-    if is_admin(state, headers) {
+    match admin_identity(state, headers) {
+        Some(identity) if identity.is_staff() => render(page),
+        Some(_) => forbidden_page(headers),
+        None => unauthenticated_page(state, headers),
+    }
+}
+
+/// Stránka přístupná i town operatorovi (města, vlastní
+/// účet); bez přihlášení login/setup jako u staff stránek.
+fn account_page<T: Template>(state: &AppState, headers: &HeaderMap, page: T) -> Response {
+    if admin_identity(state, headers).is_some() {
         return render(page);
     }
     unauthenticated_page(state, headers)
+}
+
+fn forbidden_page(headers: &HeaderMap) -> Response {
+    let lang = Lang::from_headers(headers);
+    (
+        StatusCode::FORBIDDEN,
+        lang.pick(
+            "Tato sekce není pro vaši roli dostupná.",
+            "This section is not available for your role.",
+        ),
+    )
+        .into_response()
 }
 
 /// Stránka jen pro plného admina (konfigurace, hromadné
@@ -522,14 +601,24 @@ macro_rules! page_handler {
     };
 }
 
+/// Stránka i pro town operatora (města / vlastní účet).
+macro_rules! account_page_handler {
+    ($name:ident, $page:ident) => {
+        async fn $name(State(state): State<AppState>, headers: HeaderMap) -> Response {
+            let ui = Ui::from_headers(&headers);
+            account_page(&state, &headers, $page { ui })
+        }
+    };
+}
+
 page_handler!(event, EventPage);
 page_handler!(users, UsersPage);
 page_handler!(players, PlayersPage);
-page_handler!(savefiles, SavefilesPage);
+account_page_handler!(savefiles, SavefilesPage);
 page_handler!(backups, BackupsPage);
 page_handler!(logs, LogsPage);
 page_handler!(console_page, ConsolePage);
-page_handler!(security_page, SecurityPage);
+account_page_handler!(security_page, SecurityPage);
 page_handler!(audit_page, AuditPage);
 
 async fn config_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -557,7 +646,7 @@ async fn mods_page(State(state): State<AppState>, headers: HeaderMap) -> Respons
     let ui = Ui::from_headers(&headers);
     full_admin_page(&state, &headers, ModsPage { ui })
 }
-page_handler!(townviewer_page, TownViewerPage);
+account_page_handler!(townviewer_page, TownViewerPage);
 
 /// Nápověda k příkazům z registru `commands` (stejný zdroj
 /// jako CLI --help a shell completions); admin i moderátor.
@@ -1436,6 +1525,15 @@ async fn general(State(state): State<AppState>, headers: HeaderMap) -> Response 
     let Some(identity) = admin_identity(&state, &headers) else {
         return unauthenticated_page(&state, &headers);
     };
+    if identity.is_town_operator() {
+        // Town operator má jen města; hlavní stránka
+        // s checklistem a varováními konfigurace není pro něj.
+        return (
+            StatusCode::SEE_OTHER,
+            [(axum::http::header::LOCATION, "/dashboard/savefiles")],
+        )
+            .into_response();
+    }
     let lang = Lang::from_headers(&headers);
     let checklist = setup_checklist_lang(&state, lang);
     let checklist_all_done = checklist.iter().all(|item| item.done);
@@ -1465,7 +1563,11 @@ async fn stats_page(
     Query(query): Query<StatsPageQuery>,
 ) -> Response {
     if !is_admin(&state, &headers) {
-        return unauthenticated_page(&state, &headers);
+        return if admin_identity(&state, &headers).is_some() {
+            forbidden_page(&headers)
+        } else {
+            unauthenticated_page(&state, &headers)
+        };
     }
     let days = if query.days == Some(30) { 30 } else { 14 };
     match state.db.daily_stats(days, now_secs()) {
@@ -1600,7 +1702,8 @@ struct CredentialsBody {
     new_password: Option<Zeroizing<String>>,
     /// Pozvánkový token (přijetí pozvánky).
     token: Option<Zeroizing<String>>,
-    /// Role pro pozvánku / změnu role (`admin`/`moderator`).
+    /// Role pro pozvánku / změnu role
+    /// (`admin`/`moderator`/`town_operator`).
     role: Option<String>,
 }
 
@@ -1970,7 +2073,7 @@ fn recovery_codes_remaining(account: &AdminAccount) -> usize {
 
 /// GET /dashboard/api/security/status
 async fn security_status(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let actor = match require_staff(&state, &headers) {
+    let actor = match require_account(&state, &headers) {
         Ok(actor) => actor,
         Err(response) => return response,
     };
@@ -1995,7 +2098,7 @@ async fn security_password(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let actor = match require_staff(&state, &headers) {
+    let actor = match require_account(&state, &headers) {
         Ok(actor) => actor,
         Err(response) => return response,
     };
@@ -2045,7 +2148,7 @@ async fn security_password(
 /// POST /dashboard/api/security/totp/enable – vygeneruje secret
 /// (zatím nepotvrzený) a vrátí ho s otpauth URI a QR SVG.
 async fn security_totp_enable(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let actor = match require_staff(&state, &headers) {
+    let actor = match require_account(&state, &headers) {
         Ok(actor) => actor,
         Err(response) => return response,
     };
@@ -2093,7 +2196,7 @@ async fn security_totp_confirm(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let actor = match require_staff(&state, &headers) {
+    let actor = match require_account(&state, &headers) {
         Ok(actor) => actor,
         Err(response) => return response,
     };
@@ -2138,7 +2241,7 @@ async fn security_totp_disable(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let actor = match require_staff(&state, &headers) {
+    let actor = match require_account(&state, &headers) {
         Ok(actor) => actor,
         Err(response) => return response,
     };
@@ -2183,7 +2286,7 @@ async fn security_recovery_regenerate(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let actor = match require_staff(&state, &headers) {
+    let actor = match require_account(&state, &headers) {
         Ok(actor) => actor,
         Err(response) => return response,
     };
@@ -2275,7 +2378,7 @@ async fn security_accounts_invite(
     let Some(role) = parsed.role.as_deref().and_then(AdminRole::parse) else {
         return error_response(
             StatusCode::BAD_REQUEST,
-            "Role musí být admin, nebo moderator.",
+            "Role musí být admin, moderator, nebo town_operator.",
         );
     };
     if !admin_auth::valid_email(&email) {
@@ -2358,7 +2461,7 @@ async fn security_accounts_role(
     let Some(role) = parsed.role.as_deref().and_then(AdminRole::parse) else {
         return error_response(
             StatusCode::BAD_REQUEST,
-            "Role musí být admin, nebo moderator.",
+            "Role musí být admin, moderator, nebo town_operator.",
         );
     };
     if email == actor.actor {

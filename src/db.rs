@@ -300,6 +300,37 @@ impl Database {
                 "moderated_at",
                 "ALTER TABLE PlayerAccess ADD COLUMN moderated_at INTEGER",
             ),
+            // TOS přijetí a moderace avatarů (veřejný režim).
+            (
+                "PlayerAccess",
+                "tos_version",
+                "ALTER TABLE PlayerAccess ADD COLUMN tos_version TEXT",
+            ),
+            (
+                "PlayerAccess",
+                "tos_accepted_at",
+                "ALTER TABLE PlayerAccess ADD COLUMN tos_accepted_at INTEGER",
+            ),
+            (
+                "PlayerAccess",
+                "avatar_status",
+                "ALTER TABLE PlayerAccess ADD COLUMN avatar_status TEXT NOT NULL DEFAULT 'approved'",
+            ),
+            (
+                "PlayerAccess",
+                "avatar_updated_at",
+                "ALTER TABLE PlayerAccess ADD COLUMN avatar_updated_at INTEGER",
+            ),
+            (
+                "PlayerAccess",
+                "avatar_moderated_by",
+                "ALTER TABLE PlayerAccess ADD COLUMN avatar_moderated_by TEXT",
+            ),
+            (
+                "PlayerAccess",
+                "avatar_moderated_at",
+                "ALTER TABLE PlayerAccess ADD COLUMN avatar_moderated_at INTEGER",
+            ),
         ] {
             let exists: bool = conn.query_row(
                 &format!(
@@ -810,6 +841,30 @@ impl Database {
                 advertising_id: row.get(13)?,
                 last_played_time: row.get(14)?,
             })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+    }
+
+    /// Výpis měst pro roli town_operator: jen MayhemId
+    /// a jméno, hledání jen podle jména/MayhemId (žádné
+    /// e-maily ani tokeny, ani jako vyhledávací orákulum).
+    pub fn list_towns(
+        &self,
+        page: i64,
+        page_size: i64,
+        query: &str,
+    ) -> Result<Vec<(String, Option<String>)>, DbError> {
+        let offset = (page.max(1) - 1) * page_size.max(1);
+        let conn = self.read_lock();
+        let mut stmt = conn.prepare(
+            "SELECT MayhemId, UserName FROM UserData
+             WHERE MayhemId IS NOT NULL
+               AND (?1 = '' OR UserName LIKE ?2 OR MayhemId LIKE ?2)
+             ORDER BY UserId LIMIT ?3 OFFSET ?4",
+        )?;
+        let like = format!("%{query}%");
+        let rows = stmt.query_map(params![query, like, page_size.max(1), offset], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
     }
@@ -2245,7 +2300,9 @@ impl Database {
             .read_lock()
             .query_row(
                 "SELECT mayhem_id, banned, ban_reason, banned_at, banned_by, whitelisted,
-                        approval_status, moderated_by, moderated_at
+                        approval_status, moderated_by, moderated_at,
+                        tos_version, tos_accepted_at, avatar_status,
+                        avatar_updated_at, avatar_moderated_by, avatar_moderated_at
                  FROM PlayerAccess WHERE mayhem_id = ?1",
                 params![mayhem_id],
                 |row| {
@@ -2259,6 +2316,12 @@ impl Database {
                         approval_status: row.get(6)?,
                         moderated_by: row.get(7)?,
                         moderated_at: row.get(8)?,
+                        tos_version: row.get(9)?,
+                        tos_accepted_at: row.get(10)?,
+                        avatar_status: row.get(11)?,
+                        avatar_updated_at: row.get(12)?,
+                        avatar_moderated_by: row.get(13)?,
+                        avatar_moderated_at: row.get(14)?,
                     })
                 },
             )
@@ -2274,7 +2337,9 @@ impl Database {
         let conn = self.read_lock();
         let mut stmt = conn.prepare(
             "SELECT mayhem_id, banned, ban_reason, banned_at, banned_by, whitelisted,
-                    approval_status, moderated_by, moderated_at
+                    approval_status, moderated_by, moderated_at,
+                        tos_version, tos_accepted_at, avatar_status,
+                        avatar_updated_at, avatar_moderated_by, avatar_moderated_at
              FROM PlayerAccess",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -2288,6 +2353,12 @@ impl Database {
                 approval_status: row.get(6)?,
                 moderated_by: row.get(7)?,
                 moderated_at: row.get(8)?,
+                tos_version: row.get(9)?,
+                tos_accepted_at: row.get(10)?,
+                avatar_status: row.get(11)?,
+                avatar_updated_at: row.get(12)?,
+                avatar_moderated_by: row.get(13)?,
+                avatar_moderated_at: row.get(14)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -2363,6 +2434,74 @@ impl Database {
              ON CONFLICT(mayhem_id) DO UPDATE SET
                  approval_status = ?2, moderated_by = ?3,
                  moderated_at = ?4, updated_at = ?4",
+            params![mayhem_id, status, actor, now],
+        )?;
+        Ok(Some(self.player_access(mayhem_id)?))
+    }
+
+    /// Zaznamená přijetí TOS hráčem (verze + čas). Ban,
+    /// whitelist ani schválení se nemění.
+    pub fn record_tos_acceptance(
+        &self,
+        mayhem_id: &str,
+        version: &str,
+        now: i64,
+    ) -> Result<PlayerAccess, DbError> {
+        self.lock().execute(
+            "INSERT INTO PlayerAccess
+                 (mayhem_id, banned, whitelisted, tos_version, tos_accepted_at, updated_at)
+             VALUES (?1, 0, 0, ?2, ?3, ?3)
+             ON CONFLICT(mayhem_id) DO UPDATE SET
+                 tos_version = ?2, tos_accepted_at = ?3, updated_at = ?3",
+            params![mayhem_id, version, now],
+        )?;
+        self.player_access(mayhem_id)
+    }
+
+    /// Zaznamená upload avataru: nový stav (`pending` při
+    /// moderaci, jinak `approved`) a čas změny pro cooldown.
+    /// Neplatný stav vrací `None`.
+    pub fn set_avatar_upload(
+        &self,
+        mayhem_id: &str,
+        status: &str,
+        now: i64,
+    ) -> Result<Option<PlayerAccess>, DbError> {
+        if !matches!(status, "pending" | "approved") {
+            return Ok(None);
+        }
+        self.lock().execute(
+            "INSERT INTO PlayerAccess
+                 (mayhem_id, banned, whitelisted, avatar_status, avatar_updated_at, updated_at)
+             VALUES (?1, 0, 0, ?2, ?3, ?3)
+             ON CONFLICT(mayhem_id) DO UPDATE SET
+                 avatar_status = ?2, avatar_updated_at = ?3, updated_at = ?3",
+            params![mayhem_id, status, now],
+        )?;
+        Ok(Some(self.player_access(mayhem_id)?))
+    }
+
+    /// Moderace avataru (`approved` / `rejected`) včetně
+    /// aktéra a času. Čas uploadu (cooldown) se nemění.
+    /// Neplatný stav vrací `None`.
+    pub fn set_avatar_moderation(
+        &self,
+        mayhem_id: &str,
+        status: &str,
+        actor: &str,
+        now: i64,
+    ) -> Result<Option<PlayerAccess>, DbError> {
+        if !matches!(status, "approved" | "rejected") {
+            return Ok(None);
+        }
+        self.lock().execute(
+            "INSERT INTO PlayerAccess
+                 (mayhem_id, banned, whitelisted, avatar_status,
+                  avatar_moderated_by, avatar_moderated_at, updated_at)
+             VALUES (?1, 0, 0, ?2, ?3, ?4, ?4)
+             ON CONFLICT(mayhem_id) DO UPDATE SET
+                 avatar_status = ?2, avatar_moderated_by = ?3,
+                 avatar_moderated_at = ?4, updated_at = ?4",
             params![mayhem_id, status, actor, now],
         )?;
         Ok(Some(self.player_access(mayhem_id)?))
@@ -2843,6 +2982,21 @@ pub struct PlayerAccess {
     pub moderated_by: Option<String>,
     /// Unix sekundy poslední moderace.
     pub moderated_at: Option<i64>,
+    /// Verze TOS, kterou hráč naposledy přijal.
+    pub tos_version: Option<String>,
+    /// Unix sekundy přijetí TOS.
+    pub tos_accepted_at: Option<i64>,
+    /// Stav avataru: `approved` (výchozí), `pending`
+    /// (čeká na moderaci ve veřejném režimu) nebo
+    /// `rejected` (zamítnutý, servíruje se výchozí).
+    pub avatar_status: String,
+    /// Unix sekundy poslední změny avataru (upload);
+    /// základ cooldownu.
+    pub avatar_updated_at: Option<i64>,
+    /// Kdo naposledy moderoval avatar.
+    pub avatar_moderated_by: Option<String>,
+    /// Unix sekundy poslední moderace avataru.
+    pub avatar_moderated_at: Option<i64>,
 }
 
 impl Default for PlayerAccess {
@@ -2857,6 +3011,12 @@ impl Default for PlayerAccess {
             approval_status: "approved".to_owned(),
             moderated_by: None,
             moderated_at: None,
+            tos_version: None,
+            tos_accepted_at: None,
+            avatar_status: "approved".to_owned(),
+            avatar_updated_at: None,
+            avatar_moderated_by: None,
+            avatar_moderated_at: None,
         }
     }
 }
@@ -2867,6 +3027,11 @@ impl PlayerAccess {
     /// aby existující hráči nebyli omylem zamknuti.
     pub fn is_approved(&self) -> bool {
         matches!(self.approval_status.as_str(), "" | "approved")
+    }
+
+    /// Přijal hráč právě tuhle verzi TOS?
+    pub fn tos_accepted(&self, version: &str) -> bool {
+        self.tos_version.as_deref() == Some(version)
     }
 }
 
@@ -2931,7 +3096,7 @@ fn admin_account_from_row(row: &rusqlite::Row<'_>) -> Result<AdminAccount, rusql
         recovery_codes_hashes: row.get(4)?,
         created_at: row.get(5)?,
         // Neznámá role v DB = nejmenší oprávnění.
-        role: AdminRole::parse(&row.get::<_, String>(6)?).unwrap_or(AdminRole::Moderator),
+        role: AdminRole::parse(&row.get::<_, String>(6)?).unwrap_or(AdminRole::TownOperator),
         invite_pending: row.get::<_, Option<String>>(7)?.is_some(),
         invite_expires_at: row.get(8)?,
         invited_by: row.get(9)?,
@@ -3117,6 +3282,12 @@ CREATE TABLE IF NOT EXISTS PlayerAccess (
     approval_status TEXT NOT NULL DEFAULT 'approved',
     moderated_by TEXT,
     moderated_at INTEGER,
+    tos_version TEXT,
+    tos_accepted_at INTEGER,
+    avatar_status TEXT NOT NULL DEFAULT 'approved',
+    avatar_updated_at INTEGER,
+    avatar_moderated_by TEXT,
+    avatar_moderated_at INTEGER,
     updated_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS PlayerLogins (

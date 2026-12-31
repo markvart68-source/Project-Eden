@@ -5,7 +5,10 @@
 //! donuty, reset timerů, event, vytvoření zálohy) – nesmí
 //! konfiguraci, obnovu/mazání záloh, mazání hráčů/měst/logů,
 //! hromadné akce, start/stop/restart serveru, aktualizace ani
-//! správu účtů. Heslo se ukládá jen jako argon2id hash (PHC
+//! správu účtů. `town_operator` smí jen města (prohlížení,
+//! editor, analýza, export/import, historie a její obnova)
+//! a vlastní účet – žádný přístup k účtům hráčů, tokenům,
+//! SQL konzoli ani konfiguraci. Heslo se ukládá jen jako argon2id hash (PHC
 //! string), TOTP secret jako base32 a záložní kódy jen jako
 //! SHA-256 hashe. Účty žijí v tabulce `AdminAccount`
 //! v `users.db` (viz [`crate::db`]); nový účet zakládá admin
@@ -32,12 +35,14 @@ pub const RECOVERY_CODE_COUNT: usize = 8;
 pub const INVITE_TTL_SECS: i64 = 7 * 24 * 3600;
 
 /// Role účtu admin dashboardu. V DB se ukládá jako text
-/// (`admin` / `moderator`); neznámá hodnota se při čtení
-/// bere jako `moderator` (nejmenší oprávnění).
+/// (`admin` / `moderator` / `town_operator`); neznámá
+/// hodnota se při čtení bere jako `town_operator`
+/// (nejmenší oprávnění).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdminRole {
     Admin,
     Moderator,
+    TownOperator,
 }
 
 impl AdminRole {
@@ -45,6 +50,7 @@ impl AdminRole {
         match self {
             AdminRole::Admin => "admin",
             AdminRole::Moderator => "moderator",
+            AdminRole::TownOperator => "town_operator",
         }
     }
 
@@ -52,12 +58,23 @@ impl AdminRole {
         match value.trim().to_lowercase().as_str() {
             "admin" => Some(AdminRole::Admin),
             "moderator" => Some(AdminRole::Moderator),
+            "town_operator" | "town-operator" | "town operator" => Some(AdminRole::TownOperator),
             _ => None,
         }
     }
 
     pub fn is_admin(self) -> bool {
         self == AdminRole::Admin
+    }
+
+    /// Admin nebo moderátor (běžná staff oprávnění).
+    /// Town operator sem záměrně nepatří.
+    pub fn is_staff(self) -> bool {
+        matches!(self, AdminRole::Admin | AdminRole::Moderator)
+    }
+
+    pub fn is_town_operator(self) -> bool {
+        self == AdminRole::TownOperator
     }
 }
 
@@ -349,6 +366,18 @@ mod tests {
     fn role_parse_and_invite_hash() {
         assert_eq!(AdminRole::parse("admin"), Some(AdminRole::Admin));
         assert_eq!(AdminRole::parse(" Moderator "), Some(AdminRole::Moderator));
+        assert_eq!(
+            AdminRole::parse("town_operator"),
+            Some(AdminRole::TownOperator)
+        );
+        assert_eq!(
+            AdminRole::parse("town-operator"),
+            Some(AdminRole::TownOperator)
+        );
+        assert!(AdminRole::Moderator.is_staff());
+        assert!(!AdminRole::TownOperator.is_staff());
+        assert!(AdminRole::TownOperator.is_town_operator());
+        assert_eq!(AdminRole::TownOperator.as_str(), "town_operator");
         assert_eq!(AdminRole::parse("superuser"), None);
         assert!(AdminRole::Admin.is_admin());
         assert!(!AdminRole::Moderator.is_admin());

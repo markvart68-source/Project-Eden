@@ -40,6 +40,11 @@
         <input id="avatar-file" type="file" accept="image/png,image/jpeg,image/webp" onchange="uploadAvatar(this)" hidden>
         <button class="btn btn-secondary" id="avatar-delete" onclick="deleteAvatar()" hidden>{{ ui.t.ud_avatar_delete }}</button>
       </div>
+      <p class="ud-muted" id="avatar-status" hidden></p>
+    </div>
+    <div class="ud-field" id="tos-section" hidden>
+      <p class="ud-muted" id="tos-note"></p>
+      <button class="btn btn-secondary" onclick="acceptTerms()" id="tos-accept"></button>
     </div>
   </section>
 
@@ -229,6 +234,39 @@ async function loadAccount(){
     document.getElementById('avatar').hidden = false;
     section.hidden = true;
   }
+  const en = document.documentElement.lang === 'en';
+  const status = document.getElementById('avatar-status');
+  if (r.data.avatarStatus === 'pending') {
+    status.hidden = false;
+    status.textContent = en
+      ? 'Your new avatar is waiting for moderator approval.'
+      : 'Tvůj nový avatar čeká na schválení moderátorem.';
+  } else if (r.data.avatarStatus === 'rejected') {
+    status.hidden = false;
+    status.textContent = en
+      ? 'Your avatar was rejected by a moderator; the default avatar is shown.'
+      : 'Tvůj avatar moderátor zamítl; zobrazuje se výchozí avatar.';
+  } else {
+    status.hidden = true;
+  }
+  const tos = document.getElementById('tos-section');
+  if (r.data.tosRequired && !r.data.tosAccepted) {
+    tos.hidden = false;
+    document.getElementById('tos-note').textContent = en
+      ? 'Please accept the current terms of service (version ' + r.data.tosVersion + ') at /public.'
+      : 'Přijmi prosím aktuální podmínky použití (verze ' + r.data.tosVersion + ') na /public.';
+    document.getElementById('tos-accept').textContent = en
+      ? 'I accept the terms' : 'Přijímám podmínky';
+    window._tosVersion = r.data.tosVersion;
+  } else {
+    tos.hidden = true;
+  }
+}
+async function acceptTerms(){
+  const r = await api('/public/api/terms/accept', {method:'POST',
+    body: JSON.stringify({tosVersion: window._tosVersion})});
+  msg(r.ok ? 'OK' : ((r.data && r.data.error) || r.text));
+  if (r.ok) loadAccount();
 }
 async function uploadAvatar(input){
   if (!input.files.length) return;

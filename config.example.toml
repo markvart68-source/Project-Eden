@@ -323,6 +323,28 @@ public_town_upload_enabled = true
 rate_limit_public_per_minute = 120
 rate_limit_public_registration_per_hour = 5
 rate_limit_public_upload_per_hour = 10
+# Podmínky použití (TOS) veřejného režimu: neprázdná verze
+# = hráč ji musí přijmout při registraci a před uploadem
+# města/avataru i přihlášením do hry (účet s e-mailem);
+# změna verze vynutí nové přijetí, prázdná verze TOS vypne.
+# Text si provozovatel nastaví vlastní.
+# EN: Public-mode terms of service: a non-empty version must
+# be accepted at registration and before town/avatar upload
+# and game login (e-mail accounts); bumping the version
+# forces re-acceptance, an empty version disables TOS.
+# Set your own text.
+public_tos_version = "1"
+public_tos_text = "Používáním tohoto serveru souhlasíš s pravidly provozovatele: žádný nevhodný obsah (včetně avatarů), žádné podvádění ani zneužívání chyb, respekt k ostatním hráčům. Provozovatel může účet omezit nebo zablokovat při porušení pravidel."
+# Moderace avatarů ve veřejném režimu: true = avatar čeká
+# na schválení moderátorem, do té doby platí starý/výchozí.
+# Cooldown změny avataru ve veřejném režimu v sekundách
+# (0 = vypnuto). Mimo veřejný režim platí avatar hned.
+# EN: Avatar moderation in public mode: true = the avatar
+# waits for moderator approval. Avatar change cooldown in
+# public mode in seconds (0 = off). Outside public mode
+# avatars apply immediately.
+public_avatar_moderation_enabled = true
+public_avatar_cooldown_secs = 300
 # Discord Rich Presence (volitelné, výchozí vypnuto): server přes
 # lokální Discord IPC nastaví aktivitu v Discord klientovi běžícím
 # na stejném počítači (details = hardcodovaný text „Hosting Project

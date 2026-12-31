@@ -279,9 +279,14 @@ veřejný dashboard jen s bezpečnými údaji (název, online stav, počty,
 žebříček jmen/úrovní – žádné e-maily ani tokeny), registrace hráčů
 a town uploader pro přihlášeného hráče (město se validuje, původní
 zálohuje). Volitelně jde vyžadovat schválení nového účtu moderátorem
-(`public_require_approval`); moderace i oprava účtu jsou v admin
-dashboard API. Registrace, upload i čtení mají rate limity a akce
-jdou do audit logu. Detail: [docs/public-mode.md](docs/public-mode.md).
+(`public_require_approval`). Podmínky použití (TOS) s verzí
+(`public_tos_version`) musí hráč přijmout při registraci a před
+uploadem i hrou, avatary mají ve veřejném režimu cooldown
+a moderaci schvalování, dashboard má roli `town_operator` jen
+na města a stránka Users tlačítka moderace, opravy účtu
+a přehled posledních přihlášení. Registrace, upload i čtení mají
+rate limity a akce jdou do audit logu. Detail:
+[docs/public-mode.md](docs/public-mode.md).
 
 ## Funkce
 

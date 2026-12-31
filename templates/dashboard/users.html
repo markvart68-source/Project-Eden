@@ -14,10 +14,113 @@
 <table class="dash-table"><thead><tr>
 <th>UserName</th><th>UserEmail</th><th>MayhemId</th><th>UserId</th><th>LastPlayedTime</th><th>{{ ui.t.col_state }}</th><th></th>
 </tr></thead><tbody id="users-body"></tbody></table>
+<section id="moderation-box">
+  <h2 id="moderation-title"></h2>
+  <p id="moderation-note"></p>
+  <table class="dash-table"><thead><tr>
+  <th>UserName</th><th>MayhemId</th><th>{{ ui.t.col_state }}</th><th></th>
+  </tr></thead><tbody id="moderation-body"></tbody></table>
+</section>
+<section id="avatar-moderation-box">
+  <h2 id="avatar-moderation-title"></h2>
+  <table class="dash-table"><thead><tr>
+  <th></th><th>UserName</th><th>MayhemId</th><th></th><th></th>
+  </tr></thead><tbody id="avatar-moderation-body"></tbody></table>
+</section>
+<section id="latest-logins-box">
+  <h2 id="latest-logins-title"></h2>
+  <table class="dash-table"><thead><tr>
+  <th>{{ ui.t.col_when }}</th><th>{{ ui.t.col_player }}</th><th>MayhemId</th><th>IP</th><th>{{ ui.t.col_method }}</th><th>{{ ui.t.col_result }}</th>
+  </tr></thead><tbody id="latest-logins-body"></tbody></table>
+</section>
 {% endblock %}
 {% block scripts %}
 <script>
 let page = 1;
+let isAdmin = false;
+const U = document.documentElement.lang === 'en' ? {
+  moderation: 'Account moderation (public mode)', avatars: 'Avatar moderation',
+  logins: 'Latest logins', approve: 'Approve', block: 'Block', pending: 'Back to queue',
+  repair: 'Repair account', repairDone: 'Account repaired', reject: 'Reject (content violation)',
+  empty: 'Queue is empty.', publicOff: 'Public mode is off; moderation state can still be preset.',
+  uploaded: 'Uploaded'
+} : {
+  moderation: 'Moderace účtů (veřejný režim)', avatars: 'Moderace avatarů',
+  logins: 'Poslední přihlášení', approve: 'Schválit', block: 'Blokovat', pending: 'Zpět do fronty',
+  repair: 'Opravit účet', repairDone: 'Účet opraven', reject: 'Zamítnout (porušení pravidel)',
+  empty: 'Fronta je prázdná.', publicOff: 'Veřejný režim je vypnutý; stav moderace jde i tak nastavit předem.',
+  uploaded: 'Nahráno'
+};
+document.getElementById('moderation-title').textContent = U.moderation;
+document.getElementById('avatar-moderation-title').textContent = U.avatars;
+document.getElementById('latest-logins-title').textContent = U.logins;
+async function moderateUser(mayhemId, status){
+  const r = await api('/dashboard/api/users/moderation', {method:'POST',
+    body: JSON.stringify({mayhemId, status})});
+  document.getElementById('msg').textContent = r.ok ? 'OK' : r.text;
+  loadUsers(page); loadModeration();
+}
+async function repairUser(mayhemId){
+  const r = await api('/dashboard/api/users/repair', {method:'POST',
+    body: JSON.stringify({mayhemId})});
+  document.getElementById('msg').textContent = r.ok
+    ? U.repairDone + ': ' + ((r.data.repaired || []).join(', ') || '–')
+      + ((r.data.issues || []).length ? ' ! ' + r.data.issues.join(', ') : '')
+    : r.text;
+  loadUsers(page);
+}
+async function loadModeration(){
+  const r = await api('/dashboard/api/users/moderation');
+  const body = document.getElementById('moderation-body');
+  if (!r.ok) { body.innerHTML = ''; return; }
+  document.getElementById('moderation-note').textContent =
+    r.data.publicModeEnabled ? '' : U.publicOff;
+  const rows = [...(r.data.pending || []), ...(r.data.blocked || [])];
+  body.innerHTML = rows.length ? rows.map(u => `<tr>
+    <td>${esc(u.username ?? '')}</td><td>${esc(u.mayhemId)}</td>
+    <td>${esc(u.approvalStatus)}${u.banned ? ' banned' : ''}</td>
+    <td>
+      <button onclick="moderateUser('${esc(u.mayhemId)}', 'approved')">${U.approve}</button>
+      ${u.approvalStatus !== 'blocked'
+        ? `<button onclick="moderateUser('${esc(u.mayhemId)}', 'blocked')">${U.block}</button>`
+        : `<button onclick="moderateUser('${esc(u.mayhemId)}', 'pending')">${U.pending}</button>`}
+      ${isAdmin ? `<button onclick="repairUser('${esc(u.mayhemId)}')">${U.repair}</button>` : ''}
+    </td></tr>`).join('')
+    : '<tr><td colspan="4">' + U.empty + '</td></tr>';
+}
+async function moderateAvatar(mayhemId, action){
+  const body = {mayhemId, action};
+  if (action === 'reject') body.reason = 'content_violation';
+  const r = await api('/dashboard/api/avatars/moderation', {method:'POST',
+    body: JSON.stringify(body)});
+  document.getElementById('msg').textContent = r.ok ? 'OK' : r.text;
+  loadAvatarModeration(); loadUsers(page);
+}
+async function loadAvatarModeration(){
+  const r = await api('/dashboard/api/avatars/moderation');
+  const body = document.getElementById('avatar-moderation-body');
+  if (!r.ok) { body.innerHTML = ''; return; }
+  const rows = r.data.pending || [];
+  body.innerHTML = rows.length ? rows.map(u => `<tr>
+    <td><img class="dash-avatar-small" src="/dashboard/api/avatars/pending?mayhemId=${encodeURIComponent(u.mayhemId)}" alt="" loading="lazy"></td>
+    <td>${esc(u.username ?? '')}</td><td>${esc(u.mayhemId)}</td>
+    <td>${u.uploadedAt ? U.uploaded + ' ' + esc(new Date(u.uploadedAt * 1000).toLocaleString()) : ''}</td>
+    <td>
+      <button onclick="moderateAvatar('${esc(u.mayhemId)}', 'approve')">${U.approve}</button>
+      <button onclick="moderateAvatar('${esc(u.mayhemId)}', 'reject')">${U.reject}</button>
+    </td></tr>`).join('')
+    : '<tr><td colspan="5">' + U.empty + '</td></tr>';
+}
+async function loadLatestLogins(){
+  const r = await api('/dashboard/api/logins?limit=20');
+  const body = document.getElementById('latest-logins-body');
+  if (!r.ok) { body.innerHTML = ''; return; }
+  body.innerHTML = (r.data.data || []).map(e => `<tr>
+    <td>${esc(new Date(e.created_at * 1000).toLocaleString())}</td>
+    <td>${esc(e.userName ?? '')}</td><td>${esc(e.mayhemId)}</td>
+    <td>${esc(e.ip)}</td><td>${esc(e.method)}</td><td>${esc(e.result)}</td></tr>`).join('')
+    || '<tr><td colspan="6">' + T.loginsEmpty + '</td></tr>';
+}
 async function loadUsers(p){
   page = Math.max(1, p);
   const r = await api('/dashboard/api/users/get', {method:'POST', body: JSON.stringify({
@@ -29,9 +132,13 @@ async function loadUsers(p){
   body.innerHTML = r.data.data.map(u => `<tr>
     <td><img class="dash-avatar-small" src="/avatar/${esc(u.MayhemId)}" alt="" loading="lazy" onerror="this.remove()">${esc(u.UserName)}</td><td>${esc(u.UserEmail)}</td><td>${esc(u.MayhemId)}</td>
     <td>${esc(u.UserId)}</td><td>${esc(u.LastPlayedTime ?? '')}</td>
-    <td>${u.Banned ? T.banned + ': ' + esc(u.BanReason ?? '') : ''}${u.Whitelisted ? ' whitelist' : ''}</td>
+    <td>${u.Banned ? T.banned + ': ' + esc(u.BanReason ?? '') : ''}${u.Whitelisted ? ' whitelist' : ''}${u.ApprovalStatus && u.ApprovalStatus !== 'approved' ? ' ' + esc(u.ApprovalStatus) : ''}${u.AvatarStatus && u.AvatarStatus !== 'approved' ? ' avatar:' + esc(u.AvatarStatus) : ''}</td>
     <td>
       <button onclick="editUser('${esc(u.MayhemId)}')">${T.edit}</button>
+      ${u.ApprovalStatus !== 'approved'
+        ? `<button onclick="moderateUser('${esc(u.MayhemId)}', 'approved')">${U.approve}</button>`
+        : `<button onclick="moderateUser('${esc(u.MayhemId)}', 'blocked')">${U.block}</button>`}
+      ${isAdmin ? `<button onclick="repairUser('${esc(u.MayhemId)}')">${U.repair}</button>` : ''}
       ${u.Banned
         ? `<button onclick="unbanUser('${esc(u.MayhemId)}')">${T.unban}</button>`
         : `<button onclick="banUser('${esc(u.MayhemId)}')">${T.ban}</button>`}
@@ -79,6 +186,8 @@ async function toggleWhitelist(mayhemId, whitelisted){
     ? (whitelisted ? '{{ ui.t.whitelist_added }}' : '{{ ui.t.whitelist_removed }}') : r.text;
   loadUsers(page);
 }
-loadUsers(1);
+window.DASH_ROLE.then(role => { isAdmin = role === 'admin'; loadUsers(1); loadModeration(); });
+loadAvatarModeration();
+loadLatestLogins();
 </script>
 {% endblock %}

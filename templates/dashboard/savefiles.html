@@ -96,6 +96,7 @@
 {% block scripts %}
 <script>
 let page = 1;
+let townOnly = false;
 async function loadSavefiles(p){
   page = Math.max(1, p);
   const r = await api('/dashboard/api/savefiles/get', {method:'POST', body: JSON.stringify({
@@ -106,12 +107,12 @@ async function loadSavefiles(p){
     <td>${esc(u.UserName)}</td><td>${esc(u.UserEmail)}</td><td>${esc(u.MayhemId)}</td>
     <td>${esc(u.DonutCount)}</td>
     <td>
-      <button onclick="openCurrencyEditor('${esc(u.MayhemId)}')">${T.editCurrencies}</button>
+      ${townOnly ? '' : `<button onclick="openCurrencyEditor('${esc(u.MayhemId)}')">${T.editCurrencies}</button>`}
       <button onclick="teOpen('${esc(u.MayhemId)}')">${T.editTown}</button>
       <a href="/dashboard/api/savefiles/export?mayhemId=${encodeURIComponent(u.MayhemId)}">${T.exportTown}</a>
       <label>${T.importTown} <input type="file" accept=".land" onchange="uploadTown('${esc(u.MayhemId)}', this)"></label>
-      <button onclick="resetTimers('${esc(u.MayhemId)}')">${T.resetTimers}</button>
-      <button onclick="deleteTown('${esc(u.MayhemId)}')">${T.deleteTown}</button>
+      ${townOnly ? '' : `<button onclick="resetTimers('${esc(u.MayhemId)}')">${T.resetTimers}</button>
+      <button onclick="deleteTown('${esc(u.MayhemId)}')">${T.deleteTown}</button>`}
       <button onclick="analyzeTown('${esc(u.MayhemId)}')">${T.analyzeTown}</button>
       <button onclick="openTownHistory('${esc(u.MayhemId)}')">${T.townHistory}</button>
     </td></tr>`).join('');
@@ -338,6 +339,6 @@ async function analyzeTown(mayhemId){
     (c.detail ? ' (' + esc(c.detail) + ')' : '') + '</li>').join('');
   panel.scrollIntoView({behavior:'smooth'});
 }
-loadSavefiles(1);
+window.DASH_ROLE.then(role => { townOnly = role === 'town_operator'; loadSavefiles(1); });
 </script>
 {% endblock %}
