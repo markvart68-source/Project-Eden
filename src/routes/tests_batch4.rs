@@ -233,11 +233,9 @@ async fn avatar_default_png_sizes_etag_and_uploaded_square() {
 }
 
 #[tokio::test]
-async fn avatar_origin_path_legacy_double_empty_id_and_enum_size() {
+async fn avatar_origin_xml_list_then_image_legacy_multi_and_empty_id() {
     let fx = fixture(|_| {});
-    // Nahraný progresivní JPEG (8x4) jako na VPS: klient
-    // ho v původní podobě ve hře nezobrazil, server ho
-    // proto dekóduje na čtvercové PNG.
+    // Nahraný progresivní JPEG (8x4) jako na VPS.
     use base64::Engine as _;
     let jpeg = base64::engine::general_purpose::STANDARD
         .decode(
@@ -246,20 +244,90 @@ async fn avatar_origin_path_legacy_double_empty_id_and_enum_size() {
         .unwrap();
     crate::avatar::store_avatar(&fx.state.config.data_directory, "111", &jpeg).unwrap();
 
-    // Origin tvar cesty, size=1 je výčtová velikost (32 px).
+    // První krok Origin protokolu: /avatars vrací XML
+    // seznam s odkazem na obrázek, ne obrázek samotný;
+    // size se v XML kroku ignoruje. Legacy dvojitá cesta
+    // ze starší základny funguje stejně.
     for uri in [
         "/avatar/user/111/avatars?size=1",
-        // Legacy dvojitá cesta ze starší základny.
         "/avatar/avatar/user/111/avatars?size=1",
     ] {
         let (status, headers, body) = call(&fx.app, "GET", uri, &[], Body::empty()).await;
         assert_eq!(status, StatusCode::OK, "{uri}");
-        assert_eq!(headers["content-type"], "image/png", "{uri}");
-        assert_eq!(&body[16..20], &32u32.to_be_bytes(), "{uri}");
-        assert_eq!(&body[20..24], &32u32.to_be_bytes(), "{uri}");
+        assert_eq!(headers["content-type"], "text/xml; charset=UTF-8", "{uri}");
+        assert_eq!(
+            headers["cache-control"], "no-cache, no-store, must-revalidate",
+            "{uri}"
+        );
+        let xml = text(&body);
+        assert!(xml.contains("<users>"), "{uri}: {xml}");
+        assert!(xml.contains("<userId>111</userId>"), "{uri}: {xml}");
+        assert!(xml.contains("<typeName>premium</typeName>"), "{uri}: {xml}");
+        assert!(
+            xml.contains("<statusName>approved</statusName>"),
+            "{uri}: {xml}"
+        );
+        assert!(
+            xml.contains("<galleryName>default</galleryName>"),
+            "{uri}: {xml}"
+        );
+        assert!(
+            xml.contains("<link>http://127.0.0.1:4242/avatar/user/111/avatar.jpg</link>"),
+            "{uri}: {xml}"
+        );
     }
 
-    // Prázdné ID před přihlášením: výchozí PNG, ne 404.
+    // Druhý krok: odkaz z XML vede na funkční obrázek,
+    // čtvercové PNG 256x256 s image/png i pod avatar.jpg.
+    for uri in [
+        "/avatar/user/111/avatar.jpg",
+        "/avatar/avatar/user/111/avatar.jpg",
+    ] {
+        let (status, headers, body) = call(&fx.app, "GET", uri, &[], Body::empty()).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(headers["content-type"], "image/png", "{uri}");
+        assert!(body.starts_with(b"\x89PNG\r\n\x1a\n"), "{uri}");
+        assert_eq!(&body[16..20], &256u32.to_be_bytes(), "{uri}");
+        assert_eq!(&body[20..24], &256u32.to_be_bytes(), "{uri}");
+        assert!(headers.contains_key("etag"), "{uri}");
+    }
+
+    // Více ID středníkem (seznam přátel): XML záznam pro
+    // každé ID, i pro účet bez vlastního avataru (222).
+    let (status, headers, body) = call(
+        &fx.app,
+        "GET",
+        "/avatar/user/111;222/avatars?size=1",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "text/xml; charset=UTF-8");
+    let xml = text(&body);
+    assert_eq!(xml.matches("<user>").count(), 2, "{xml}");
+    assert!(xml.contains("<userId>111</userId>"), "{xml}");
+    assert!(xml.contains("<userId>222</userId>"), "{xml}");
+    assert!(
+        xml.contains("<link>http://127.0.0.1:4242/avatar/user/222/avatar.jpg</link>"),
+        "{xml}"
+    );
+    // Účet bez avataru dostane na avatar.jpg výchozí
+    // obrázek, ne 404.
+    let (status, headers, body) = call(
+        &fx.app,
+        "GET",
+        "/avatar/user/222/avatar.jpg",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "image/png");
+    assert!(body.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    // Prázdné ID před přihlášením: XML s odkazem na
+    // výchozí obrázek, ne 404; obrázek samotný taky 200.
     let (status, headers, body) = call(
         &fx.app,
         "GET",
@@ -269,8 +337,24 @@ async fn avatar_origin_path_legacy_double_empty_id_and_enum_size() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "text/xml; charset=UTF-8");
+    let xml = text(&body);
+    assert!(xml.contains("<userId></userId>"), "{xml}");
+    assert!(
+        xml.contains("<link>http://127.0.0.1:4242/avatar/user//avatar.jpg</link>"),
+        "{xml}"
+    );
+    let (status, headers, body) = call(
+        &fx.app,
+        "GET",
+        "/avatar/user//avatar.jpg",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["content-type"], "image/png");
-    assert_eq!(&body[16..20], &32u32.to_be_bytes());
+    assert!(body.starts_with(b"\x89PNG\r\n\x1a\n"));
 }
 
 #[tokio::test]

@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Fixed
+
+- Player avatars now follow the two-step Origin protocol
+  the game client actually uses. `GET
+  /avatar/user/<id>/avatars?size=1` (and the legacy doubled
+  path) no longer returns the image itself, which the
+  client tried to parse as XML and silently dropped, but
+  an XML avatar list (`text/xml`, no-store cache headers)
+  with a `<link>` to `/avatar/user/<id>/avatar.jpg`; the
+  client then downloads the image as a second request.
+  Multiple ids separated by semicolons return one `<user>`
+  record each for the friend list, an empty id before
+  login gets a record pointing at the default image, and
+  `size` is ignored in the XML step. `avatar.jpg` serves
+  the square 256x256 PNG (default initial image for
+  accounts without an avatar, never 404). Live
+  verification in the client is still pending.
+
 ## v0.1.0-alpha.29 — 2026-12-31
 
 ### Fixed

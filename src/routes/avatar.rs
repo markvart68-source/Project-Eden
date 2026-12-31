@@ -20,7 +20,13 @@
 //! [`super::platform`] a [`super::gameplay`]. Původní Origin
 //! adresa je taky kořen hostitele bez cesty; klient si k ní
 //! sám přidá `/avatar/user/<id>/avatars?size=…` (živě
-//! ověřeno). Starší základna `<server>/avatar` vedla na
+//! ověřeno). Na této cestě klient nečeká obrázek, ale XML
+//! seznam avatarů (Origin protokol, ověřeno proti jinému
+//! serveru): z `<link>` v XML si vezme
+//! `/avatar/user/<id>/avatar.jpg` a obrázek stáhne jako
+//! druhý požadavek. Více ID oddělených středníkem vrátí
+//! XML s více `<user>` záznamy (seznam přátel), `size` se
+//! v XML kroku ignoruje. Starší základna `<server>/avatar` vedla na
 //! dvojitou cestu `/avatar/avatar/user/…`, která se pro
 //! už spuštěné klienty obsluhuje taky. Jiné neznámé tvary
 //! cest catch-all pod `/avatar/` zaloguje (info, včetně
@@ -171,6 +177,73 @@ fn serve_avatar(
     )
 }
 
+/// XML escape pro hodnoty vkládané do seznamu avatarů
+/// (ID z cesty i základna odkazu).
+fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// Základna pro absolutní odkaz na obrázek v XML: hostitel
+/// z požadavku (klient se na něj prokazatelně dostal, funguje
+/// i při `ip = "0.0.0.0"`), jinak nakonfigurovaná adresa
+/// serveru. Hostitel se validuje na bezpečné znaky, aby se
+/// do XML nedostal cizí obsah.
+fn request_base_url(state: &AppState, headers: &HeaderMap) -> String {
+    if let Some(host) = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .filter(|host| {
+            !host.is_empty()
+                && host.len() <= 255
+                && host
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
+        })
+    {
+        return format!("http://{host}");
+    }
+    avatar_base_url(state)
+        .unwrap_or_else(|| format!("http://{}:{}", state.config.ip, state.config.listen_port))
+}
+
+/// XML seznam avatarů ve tvaru Origin služby: klient si
+/// z `<link>` stáhne samotný obrázek jako druhý požadavek
+/// (`/avatar/user/<id>/avatar.jpg`). Jedno `<user>` na
+/// každé ID (více ID oddělených středníkem = seznam
+/// přátel), prázdné ID před přihlášením dostane záznam
+/// s odkazem na výchozí obrázek. `size` se v tomto kroku
+/// ignoruje, rozměr řeší až obrázek.
+fn origin_avatars_xml(state: &AppState, headers: &HeaderMap, ids: &[String]) -> Response {
+    let base = request_base_url(state, headers);
+    let mut body = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<users>");
+    for id in ids {
+        let link = format!("{base}/avatar/user/{id}/avatar.jpg");
+        body.push_str(&format!(
+            "<user><userId>{}</userId><avatar>             <avatarId>1</avatarId><orderNumber>1</orderNumber>             <isRecent>true</isRecent>             <typeId>1</typeId><typeName>premium</typeName>             <statusId>1</statusId><statusName>approved</statusName>             <galleryId>1</galleryId><galleryName>default</galleryName>             <link>{}</link></avatar></user>",
+            xml_escape(id),
+            xml_escape(&link),
+        ));
+    }
+    body.push_str("</users>");
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/xml; charset=UTF-8".to_owned()),
+            (
+                header::CACHE_CONTROL,
+                "no-cache, no-store, must-revalidate".to_owned(),
+            ),
+        ],
+        body,
+    )
+        .into_response()
+}
+
 async fn avatar_root(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -231,22 +304,46 @@ async fn avatar_catch_all(
     // úvodního /avatar), legacy dvojitá cesta ze starší
     // základny /avatar/avatar/user/<id>/avatars a prázdné
     // ID před přihlášením (/avatar/user//avatars) – to
-    // dostane výchozí obrázek, ne 404 ani log o neznámém
-    // formátu.
+    // dostane XML s odkazem na výchozí obrázek, ne 404 ani
+    // log o neznámém formátu.
     let origin_rest = rest.strip_prefix("avatar/").unwrap_or(&rest);
     if let Some(after_user) = origin_rest.strip_prefix("user/") {
         let mut segments = after_user.split('/');
-        let id = strip_image_extension(segments.next().unwrap_or("")).to_owned();
-        if segments.next() == Some("avatars") {
-            return blocking(move || {
-                let user = if id.is_empty() {
-                    None
-                } else {
-                    state.db.user_by_mayhem_or_user_id(&id).ok().flatten()
-                };
-                serve_avatar(&state, user.as_ref(), size, &headers)
-            })
-            .await;
+        let id_segment = segments.next().unwrap_or("");
+        match segments.next() {
+            // První krok Origin protokolu: XML seznam
+            // avatarů s odkazem na obrázek, ne obrázek
+            // samotný. Více ID oddělených středníkem =
+            // seznam přátel, prázdné ID před přihlášením
+            // dostane záznam s výchozím obrázkem.
+            Some("avatars") => {
+                let mut ids: Vec<String> = id_segment
+                    .split(';')
+                    .take(100)
+                    .map(|id| strip_image_extension(id.trim()).to_owned())
+                    .collect();
+                if ids.is_empty() {
+                    ids.push(String::new());
+                }
+                return origin_avatars_xml(&state, &headers, &ids);
+            }
+            // Druhý krok: samotný obrázek z odkazu v XML.
+            // Čtvercové PNG 256x256 (i pro účet bez avataru
+            // výchozí obrázek, ne 404), obsah image/png i
+            // pod názvem avatar.jpg.
+            Some("avatar.jpg") => {
+                let id = strip_image_extension(id_segment).to_owned();
+                return blocking(move || {
+                    let user = if id.is_empty() {
+                        None
+                    } else {
+                        state.db.user_by_mayhem_or_user_id(&id).ok().flatten()
+                    };
+                    serve_avatar(&state, user.as_ref(), avatar::DEFAULT_AVATAR_SIZE, &headers)
+                })
+                .await;
+            }
+            _ => {}
         }
     }
     // Neznámý tvar cesty = nejspíš herní klient ve formátu

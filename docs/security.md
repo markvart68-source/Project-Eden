@@ -276,13 +276,24 @@ hodnoty chování hry nemění:
   se servíruje výchozí PNG s iniciálou, nikdy původní
   soubor. Základna avatar služby pro herního klienta je
   kořen serveru bez cesty jako původní Origin adresa,
-  klient si sám přidá `/avatar/user/<id>/avatars?size=…`;
+  klient si sám přidá `/avatar/user/<id>/avatars?size=…`.
+  Na této cestě klient nečeká obrázek, ale XML seznam
+  avatarů (dvoufázový Origin protokol): server vrací
+  `text/xml` s `Cache-Control: no-cache, no-store,
+  must-revalidate` a `<link>` na
+  `/avatar/user/<id>/avatar.jpg`, odkud si klient obrázek
+  stáhne jako druhý požadavek (čtvercové PNG 256×256,
+  pro účet bez avataru výchozí obrázek, ne 404). Více ID
+  oddělených středníkem vrátí XML s více `<user>` záznamy
+  pro seznam přátel, `size` se v XML kroku ignoruje,
   legacy dvojitá cesta `/avatar/avatar/user/…` se
   obsluhuje taky a prázdné ID před přihlášením dostane
-  výchozí obrázek. Malé hodnoty `size=1`–`5` jsou výčtové
-  velikosti Origin služby (po řadě 32–512 px), ne pixely.
-  Odpověď má `ETag` a `Cache-Control: public, max-age=300`,
-  `If-None-Match` vrací 304.
+  záznam s odkazem na výchozí obrázek. Malé hodnoty
+  `size=1`–`5` u přímého endpointu `/avatar/<mayhemId>`
+  jsou výčtové velikosti Origin služby (po řadě
+  32–512 px), ne pixely. Obrázková odpověď má `ETag` a
+  `Cache-Control: public, max-age=300`, `If-None-Match`
+  vrací 304.
 - `friend_read_auth_mode = "log"` – čtení seznamu přátel a
   pozvánek (cesty s ID hráče) kontroluje token vlastníka
   (`nucleus_token`, `mh_auth_params`, `Authorization:

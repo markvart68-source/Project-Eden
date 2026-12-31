@@ -10,9 +10,11 @@
 //! (`avatars.url`) a ClientConfig (`OriginAvatarsUrl`), místo
 //! původního EA Origin (`m.avatar.dm.origin.com`), kde naši
 //! hráči neexistují. Klient si k základu sám přidá
-//! `/avatar/user/<id>/avatars?size=…`; legacy dvojitá cesta
-//! `/avatar/avatar/user/<id>/avatars` ze starších základen
-//! se obsluhuje taky. Vypnout jde přes `avatars_enabled = false`
+//! `/avatar/user/<id>/avatars?size=…`, kde klient čeká XML
+//! seznam avatarů s odkazem na `/avatar/user/<id>/avatar.jpg`
+//! (dvoufázový Origin protokol, viz [`crate::routes::avatar`]);
+//! legacy dvojitá cesta `/avatar/avatar/user/<id>/avatars`
+//! ze starších základen se obsluhuje taky. Vypnout jde přes `avatars_enabled = false`
 //! v konfiguraci – pak se adresy nechají původní a endpoint
 //! vrací 404.
 //!
