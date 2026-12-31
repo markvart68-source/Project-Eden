@@ -11,26 +11,36 @@ Technical and developer documentation lives in [`docs/`](docs/README.md).
 The GitHub Wiki is a landing page for operators, players and developers
 and links into `docs/`, the versioned source of truth.
 
-## Alpha release v0.1.0-alpha.29
+## Alpha release v0.1.0-alpha.30
 
 The current alpha (31 Dec 2026) is compiled and packaged for Windows and
 Ubuntu, with no need to install Rust:
 
-- `Project-Eden-v0.1.0-alpha.29-windows-x64.zip` – unzip and double-click
+- `Project-Eden-v0.1.0-alpha.30-windows-x64.zip` – unzip and double-click
   `Project-Eden.exe`; the dashboard opens in your browser.
-- `Project-Eden-v0.1.0-alpha.29-ubuntu-x64.tar.gz` – unzip and run
+- `Project-Eden-v0.1.0-alpha.30-ubuntu-x64.tar.gz` – unzip and run
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – package checksums.
 - `sbom-server.cdx.json` and `sbom-launcher.cdx.json` – SBOM files;
   packages and SBOMs carry GitHub build-provenance attestation.
 
 Packages are in Releases:
-[v0.1.0-alpha.29](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.29).
+[v0.1.0-alpha.30](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.30).
 Changes and known limitations are in [CHANGELOG.md](CHANGELOG.md).
 
-New in alpha.29: logging in with an existing email
-account takes over the anonymous town from the same
-device, and avatars show in the game. The client sends
+New in alpha.30: avatars follow the two-step Origin
+protocol the game client actually uses. The client
+does not expect an image at `/avatar/user/<id>/avatars`
+but an XML avatar list, and only then downloads
+`avatar.jpg` from the link as a second request; the
+server previously returned the PNG itself, which the
+client tried to parse as XML and silently dropped.
+It now returns XML with the link, multiple
+semicolon-separated ids for the friend list, and the
+image as a square 256x256 PNG. Alpha.29 before it
+brought anonymous-town takeover when logging in with
+an existing email account and conversion of uploaded
+avatars to square PNG. The client sends
 no device info with registration and only reveals it
 in the encoded `sig` at login; after the code is
 verified the server now merges the anonymous town,

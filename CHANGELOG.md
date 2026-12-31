@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.0-alpha.30 — 2026-12-31
+
 ### Fixed
 
 - Player avatars now follow the two-step Origin protocol
