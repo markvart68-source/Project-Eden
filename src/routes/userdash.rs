@@ -866,6 +866,7 @@ async fn upload_town(
             state.config.town_backup_max_age_days,
             crate::town_history::TownVersionSource::Import,
             state.config.town_history_limits(),
+            state.config.town_quarantine_enabled,
         ) {
             Ok(_backup) => (StatusCode::OK, "Town uploaded").into_response(),
             Err(response) => response,

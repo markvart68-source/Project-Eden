@@ -74,6 +74,7 @@ pub mod town_cache;
 pub mod town_cli;
 pub mod town_editor;
 pub mod town_history;
+pub mod town_safety;
 pub mod town_store;
 pub mod town_viewer;
 pub mod town_viewer_dlc;

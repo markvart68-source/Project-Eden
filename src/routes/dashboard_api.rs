@@ -2251,6 +2251,7 @@ pub(super) fn apply_currency_update(
             state.config.town_backup_max_age_days,
             crate::town_history::TownVersionSource::CurrencyEditor,
             state.config.town_history_limits(),
+            state.config.town_quarantine_enabled,
         )
         .map_err(|response| {
             // write_town_file vrací textové chyby importu;
@@ -2649,6 +2650,7 @@ pub(super) fn apply_town_editor_update(
         state.config.town_backup_max_age_days,
         crate::town_history::TownVersionSource::TownEditor,
         state.config.town_history_limits(),
+        state.config.town_quarantine_enabled,
     )
     .map_err(|response| {
         let status = response.status();
@@ -2876,6 +2878,7 @@ pub fn validate_town_bytes(bytes: &[u8]) -> Result<(), Response> {
 /// jakémkoli selhání zůstává původní město beze změny.
 /// Vrací cestu k záloze, pokud původní město existovalo
 /// a nebylo prázdné.
+#[allow(clippy::too_many_arguments)]
 pub fn write_town_file(
     path: &Path,
     bytes: &Bytes,
@@ -2884,6 +2887,7 @@ pub fn write_town_file(
     backup_max_age_days: u32,
     source: crate::town_history::TownVersionSource,
     history_limits: Option<crate::town_history::TownHistoryLimits>,
+    quarantine_enabled: bool,
 ) -> Result<Option<PathBuf>, Response> {
     validate_town_bytes(bytes)?;
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -2896,6 +2900,14 @@ pub fn write_town_file(
         tracing::error!(%err, what, "import města selhal");
         (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response()
     };
+    // Karanténa (dávka 6): poškozené současné město se před
+    // přepsáním zkopíruje do `<město>.quarantine/` s důvodem
+    // a hashem; když karanténa selže, přepsání se neprovede
+    // (poškozené město se nikdy tiše nepřepíše).
+    if quarantine_enabled {
+        crate::town_safety::quarantine_unparseable_current(path, source.as_str())
+            .map_err(|err| internal(err, "karanténa poškozeného města"))?;
+    }
     // Záloha původního města (jen neprázdného) před přepsáním
     // + úklid starších kopií podle stropů z konfigurace.
     let backup = crate::town_backup::backup_town_file(path, backup_keep, backup_max_age_days)
@@ -2975,6 +2987,7 @@ async fn savefiles_upload(
             state.config.town_backup_max_age_days,
             crate::town_history::TownVersionSource::Import,
             state.config.town_history_limits(),
+            state.config.town_quarantine_enabled,
         ) {
             Ok(backup) => {
                 let backup_name = backup
@@ -3114,6 +3127,32 @@ async fn savefiles_delete(
         if !dir.exists() {
             return (StatusCode::INTERNAL_SERVER_ERROR, "Land not found").into_response();
         }
+        // Dávka 6: adresář hráče se nesmaže, dokud v něm
+        // leží karanténa nebo chráněné verze a dokud má
+        // hráč pending položky – admin je musí nejdřív
+        // výslovně vyřešit (obnovit/smazat/schválit/zamítnout).
+        let town_path = state
+            .db
+            .user_by_mayhem_id(&mayhem_id)
+            .ok()
+            .flatten()
+            .and_then(|user| land_path(&state, &user))
+            .unwrap_or_else(|| dir.join(format!("{mayhem_id}.land")));
+        let quarantine = crate::town_safety::list_quarantine(&town_path).len();
+        let protected = crate::town_safety::protected_town_versions(&town_path);
+        let pending = crate::town_safety::list_pending(&state.config.data_directory)
+            .iter()
+            .filter(|entry| entry.mayhem_id == mayhem_id)
+            .count();
+        if quarantine > 0 || protected > 0 || pending > 0 {
+            return (
+                StatusCode::CONFLICT,
+                format!(
+                    "Town has {quarantine} quarantine entries, {protected} protected versions and {pending} pending uploads; resolve them first"
+                ),
+            )
+                .into_response();
+        }
         match std::fs::remove_dir_all(&dir) {
             Ok(()) => {
                 state.town_cache.invalidate(&mayhem_id);
@@ -3158,6 +3197,7 @@ pub(super) fn town_history_state(state: &AppState, user: &UserRecord) -> Value {
                         "sizeBytes": version.size_bytes,
                         "source": version.source.as_str(),
                         "legacyBackup": version.legacy_backup,
+                        "protected": crate::town_safety::is_protected(&version.path),
                         "isCurrent": !current.is_empty()
                             && version.is_current(current.len() as u64, &hash),
                     })
@@ -3254,6 +3294,17 @@ pub(super) fn apply_town_history_restore(
                 currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error")
             }
         });
+    }
+    // Karanténa poškozeného současného města před obnovou
+    // (dávka 6); při selhání karantény se neobnovuje.
+    if state.config.town_quarantine_enabled
+        && let Err(err) = crate::town_safety::quarantine_unparseable_current(&path, "restore")
+    {
+        tracing::error!(%err, "karanténa města před obnovou verze selhala");
+        return Err(currency_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal error",
+        ));
     }
     // `.bak` záloha současného města jako u importu;
     // verze `pre_restore` vzniká uvnitř restore_version.
@@ -3376,6 +3427,456 @@ async fn savefiles_town_history_restore(
                 axum::Json(history_state).into_response()
             }
             Err(response) => response,
+        }
+    })
+    .await
+}
+
+// --- Karanténa, pending fronta, chráněné verze (dávka 6) ---
+
+/// Přehled karantény a pending fronty pro dashboard.
+/// Obsah měst se nikdy neposílá, jen metadata a hashe.
+fn town_safety_state(state: &AppState) -> Value {
+    let quarantine = crate::town_safety::list_all_quarantine(&state.config.data_directory)
+        .into_iter()
+        .map(|(mayhem_id, entry)| {
+            // Platnost pro tlačítko obnovy: jen když jde
+            // obsah dekódovat a vejde se do limitu.
+            let valid = entry.size_bytes > 0
+                && entry.size_bytes <= crate::town_store::MAX_TOWN_BYTES as u64
+                && std::fs::read(&entry.path)
+                    .map(|bytes| crate::town_store::validate_town(&bytes).is_ok())
+                    .unwrap_or(false);
+            json!({
+                "mayhemId": mayhem_id,
+                "id": entry.id,
+                "reason": entry.reason.as_str(),
+                "createdAtMs": entry.created_at_ms,
+                "sizeBytes": entry.size_bytes,
+                "sha256": entry.sha256,
+                "source": entry.source,
+                "detail": entry.detail,
+                "valid": valid,
+            })
+        })
+        .collect::<Vec<Value>>();
+    let pending = crate::town_safety::list_pending(&state.config.data_directory)
+        .into_iter()
+        .map(|entry| {
+            // Změnilo se současné město od zařazení?
+            let current_hash = state
+                .db
+                .user_by_mayhem_id(&entry.mayhem_id)
+                .ok()
+                .flatten()
+                .and_then(|user| land_path(state, &user))
+                .and_then(|path| std::fs::read(path).ok())
+                .filter(|bytes| !bytes.is_empty())
+                .map(|bytes| crate::town_safety::sha256_hex(&bytes));
+            let current_changed = match (&entry.base_hash, &current_hash) {
+                (Some(base), Some(current)) => base != current,
+                (None, Some(_)) => true,
+                _ => false,
+            };
+            json!({
+                "id": entry.id,
+                "mayhemId": entry.mayhem_id,
+                "source": entry.source.as_str(),
+                "createdAtMs": entry.created_at_ms,
+                "expiresAtMs": entry.expires_at_ms,
+                "sizeBytes": entry.size_bytes,
+                "sha256": entry.sha256,
+                "baseHash": entry.base_hash,
+                "currentHash": current_hash,
+                "currentChanged": current_changed,
+            })
+        })
+        .collect::<Vec<Value>>();
+    json!({
+        "success": true,
+        "quarantine": quarantine,
+        "pending": pending,
+        "config": {
+            "quarantineEnabled": state.config.town_quarantine_enabled,
+            "publicUploadRequireApproval": state.config.public_town_upload_require_approval,
+            "gameConflictPendingEnabled": state.config.town_pending_game_conflict_enabled,
+            "pendingMaxPerPlayer": state.config.town_pending_max_per_player,
+            "pendingMaxTotal": state.config.town_pending_max_total,
+            "pendingMaxTotalMb": state.config.town_pending_max_total_mb,
+            "pendingTtlDays": state.config.town_pending_ttl_days,
+        },
+    })
+}
+
+/// GET /dashboard/api/savefiles/town-safety – přehled
+/// karantény a pending fronty (staff i town operator;
+/// akce níže jen plný admin).
+async fn savefiles_town_safety(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_town_access(&state, &headers) {
+        return response;
+    }
+    blocking(move || axum::Json(town_safety_state(&state)).into_response()).await
+}
+
+fn player_online(state: &AppState, mayhem_id: &str) -> bool {
+    state
+        .sessions
+        .active_sessions()
+        .iter()
+        .any(|s| s.mayhem_id == mayhem_id)
+}
+
+fn online_confirmation_error() -> Response {
+    (
+        StatusCode::CONFLICT,
+        axum::Json(json!({
+            "success": false,
+            "error": "Player is online; the game client may overwrite the town on the next save. Confirm to continue",
+            "needs_confirmation": true,
+            "online": true,
+        })),
+    )
+        .into_response()
+}
+
+/// POST /dashboard/api/savefiles/town-quarantine/restore –
+/// ruční obnovení karanténního města. Jen plný admin
+/// s auditem. Obnovit jde jen platné město (validace přes
+/// town_store); poškozené zůstává v karanténě. Současné
+/// město se před zápisem zálohuje (`.bak` + případná
+/// karanténa poškozeného) a položka se po úspěchu smaže.
+async fn savefiles_town_quarantine_restore(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let actor = match require_full_admin(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let body = json_body(&body);
+    let (Some(mayhem_id), Some(id)) = (str_field(&body, "mayhemId"), str_field(&body, "id")) else {
+        return currency_error(StatusCode::BAD_REQUEST, "No mayhemId/id given");
+    };
+    let confirm_online = body
+        .get("confirmOnline")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    blocking(move || {
+        let user = match state.db.user_by_mayhem_id(&mayhem_id) {
+            Ok(Some(user)) => user,
+            _ => return currency_error(StatusCode::NOT_FOUND, "No such player"),
+        };
+        let Some(path) = land_path(&state, &user) else {
+            return currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error");
+        };
+        let (entry, bytes) = match crate::town_safety::read_quarantine(&path, &id) {
+            Ok(Some(found)) => found,
+            Ok(None) => {
+                return currency_error(StatusCode::NOT_FOUND, "Quarantine entry not found");
+            }
+            Err(err) => {
+                tracing::error!(%err, mayhem_id, id, "čtení karantény selhalo");
+                return currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error");
+            }
+        };
+        if bytes.is_empty() || crate::town_store::validate_town(&bytes).is_err() {
+            return currency_error(
+                StatusCode::BAD_REQUEST,
+                "Quarantined town is not a valid LandMessage and cannot be restored",
+            );
+        }
+        let online = player_online(&state, &mayhem_id);
+        if online && !confirm_online {
+            return online_confirmation_error();
+        }
+        let bytes = Bytes::from(bytes);
+        match write_town_file(
+            &path,
+            &bytes,
+            Some((&state.town_cache, &mayhem_id)),
+            state.config.town_backup_keep,
+            state.config.town_backup_max_age_days,
+            crate::town_history::TownVersionSource::Restore,
+            state.config.town_history_limits(),
+            state.config.town_quarantine_enabled,
+        ) {
+            Ok(backup) => {
+                // Položka se maže až po úspěšném zápisu.
+                crate::town_safety::delete_quarantine(&path, &id).ok();
+                audit(
+                    &state,
+                    &actor,
+                    "town_quarantine_restore",
+                    &format!(
+                        "mayhemId={mayhem_id} id={id} reason={} sha256={} size={} backup={} online={online}",
+                        entry.reason.as_str(),
+                        entry.sha256,
+                        entry.size_bytes,
+                        backup
+                            .as_deref()
+                            .and_then(|p| p.file_name())
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    ),
+                );
+                let mut result = town_safety_state(&state);
+                result["restored"] = json!({"id": id, "mayhemId": mayhem_id});
+                axum::Json(result).into_response()
+            }
+            Err(response) => response,
+        }
+    })
+    .await
+}
+
+/// POST /dashboard/api/savefiles/town-quarantine/delete –
+/// smazání karanténní položky. Jen plný admin s auditem;
+/// automatický úklid karanténu nikdy nemaže.
+async fn savefiles_town_quarantine_delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let actor = match require_full_admin(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let body = json_body(&body);
+    let (Some(mayhem_id), Some(id)) = (str_field(&body, "mayhemId"), str_field(&body, "id")) else {
+        return currency_error(StatusCode::BAD_REQUEST, "No mayhemId/id given");
+    };
+    blocking(move || {
+        let user = match state.db.user_by_mayhem_id(&mayhem_id) {
+            Ok(Some(user)) => user,
+            _ => return currency_error(StatusCode::NOT_FOUND, "No such player"),
+        };
+        let Some(path) = land_path(&state, &user) else {
+            return currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error");
+        };
+        match crate::town_safety::delete_quarantine(&path, &id) {
+            Ok(Some(entry)) => {
+                audit(
+                    &state,
+                    &actor,
+                    "town_quarantine_delete",
+                    &format!(
+                        "mayhemId={mayhem_id} id={id} reason={} sha256={} size={}",
+                        entry.reason.as_str(),
+                        entry.sha256,
+                        entry.size_bytes
+                    ),
+                );
+                axum::Json(town_safety_state(&state)).into_response()
+            }
+            Ok(None) => currency_error(StatusCode::NOT_FOUND, "Quarantine entry not found"),
+            Err(err) => {
+                tracing::error!(%err, mayhem_id, id, "smazání karantény selhalo");
+                currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error")
+            }
+        }
+    })
+    .await
+}
+
+/// POST /dashboard/api/savefiles/town-pending/approve –
+/// schválení pending města. Jen plný admin s auditem;
+/// validace přes town_store a záloha současného města
+/// před zápisem (write_town_file), položka se po
+/// úspěchu smaže z fronty.
+async fn savefiles_town_pending_approve(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let actor = match require_full_admin(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let body = json_body(&body);
+    let Some(id) = str_field(&body, "id") else {
+        return currency_error(StatusCode::BAD_REQUEST, "No id given");
+    };
+    let confirm_online = body
+        .get("confirmOnline")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    blocking(move || {
+        let (entry, bytes) =
+            match crate::town_safety::read_pending(&state.config.data_directory, &id) {
+                Ok(Some(found)) => found,
+                Ok(None) => {
+                    return currency_error(StatusCode::NOT_FOUND, "Pending entry not found");
+                }
+                Err(err) => {
+                    tracing::error!(%err, id, "čtení pending položky selhalo");
+                    return currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error");
+                }
+            };
+        let mayhem_id = entry.mayhem_id.clone();
+        let user = match state.db.user_by_mayhem_id(&mayhem_id) {
+            Ok(Some(user)) => user,
+            _ => return currency_error(StatusCode::NOT_FOUND, "No such player"),
+        };
+        let Some(path) = land_path(&state, &user) else {
+            return currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error");
+        };
+        // Validace dřív, než vznikne záloha současného města.
+        if bytes.is_empty() || crate::town_store::validate_town(&bytes).is_err() {
+            return currency_error(StatusCode::BAD_REQUEST, "Pending town is invalid");
+        }
+        let online = player_online(&state, &mayhem_id);
+        if online && !confirm_online {
+            return online_confirmation_error();
+        }
+        let bytes = Bytes::from(bytes);
+        match write_town_file(
+            &path,
+            &bytes,
+            Some((&state.town_cache, &mayhem_id)),
+            state.config.town_backup_keep,
+            state.config.town_backup_max_age_days,
+            crate::town_history::TownVersionSource::Import,
+            state.config.town_history_limits(),
+            state.config.town_quarantine_enabled,
+        ) {
+            Ok(backup) => {
+                crate::town_safety::delete_pending(&state.config.data_directory, &id).ok();
+                audit(
+                    &state,
+                    &actor,
+                    "town_pending_approve",
+                    &format!(
+                        "mayhemId={mayhem_id} id={id} source={} sha256={} size={} backup={} online={online}",
+                        entry.source.as_str(),
+                        entry.sha256,
+                        entry.size_bytes,
+                        backup
+                            .as_deref()
+                            .and_then(|p| p.file_name())
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    ),
+                );
+                let mut result = town_safety_state(&state);
+                result["approved"] = json!({"id": id, "mayhemId": mayhem_id});
+                axum::Json(result).into_response()
+            }
+            Err(response) => response,
+        }
+    })
+    .await
+}
+
+/// POST /dashboard/api/savefiles/town-pending/reject –
+/// zamítnutí pending města. Jen plný admin s auditem;
+/// současné město se nemění.
+async fn savefiles_town_pending_reject(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let actor = match require_full_admin(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let body = json_body(&body);
+    let Some(id) = str_field(&body, "id") else {
+        return currency_error(StatusCode::BAD_REQUEST, "No id given");
+    };
+    blocking(
+        move || match crate::town_safety::delete_pending(&state.config.data_directory, &id) {
+            Ok(Some(entry)) => {
+                audit(
+                    &state,
+                    &actor,
+                    "town_pending_reject",
+                    &format!(
+                        "mayhemId={} id={id} source={} sha256={} size={}",
+                        entry.mayhem_id,
+                        entry.source.as_str(),
+                        entry.sha256,
+                        entry.size_bytes
+                    ),
+                );
+                axum::Json(town_safety_state(&state)).into_response()
+            }
+            Ok(None) => currency_error(StatusCode::NOT_FOUND, "Pending entry not found"),
+            Err(err) => {
+                tracing::error!(%err, id, "zamítnutí pending položky selhalo");
+                currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error")
+            }
+        },
+    )
+    .await
+}
+
+/// POST /dashboard/api/savefiles/town-history/protect –
+/// označení verze města (historie i `.bak`) jako
+/// chráněné proti úklidu. Označit smí admin i town
+/// operator, zrušit ochranu jen plný admin; obojí
+/// s auditem.
+async fn savefiles_town_history_protect(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let body = json_body(&body);
+    let protected = body
+        .get("protected")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let actor = if protected {
+        match require_town_write(&state, &headers) {
+            Ok(actor) => actor,
+            Err(response) => return response,
+        }
+    } else {
+        match require_full_admin(&state, &headers) {
+            Ok(actor) => actor,
+            Err(response) => return response,
+        }
+    };
+    let (Some(mayhem_id), Some(version_id)) =
+        (str_field(&body, "mayhemId"), str_field(&body, "versionId"))
+    else {
+        return currency_error(StatusCode::BAD_REQUEST, "No mayhemId/versionId given");
+    };
+    blocking(move || {
+        let user = match state.db.user_by_mayhem_id(&mayhem_id) {
+            Ok(Some(user)) => user,
+            _ => return currency_error(StatusCode::NOT_FOUND, "No such player"),
+        };
+        let Some(path) = land_path(&state, &user) else {
+            return currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error");
+        };
+        let Some(version) = crate::town_history::list_versions(&path)
+            .into_iter()
+            .find(|version| version.id == version_id)
+        else {
+            return currency_error(StatusCode::NOT_FOUND, "Town version not found");
+        };
+        match crate::town_safety::set_protected(&version.path, protected, &actor.actor) {
+            Ok(()) => {
+                audit(
+                    &state,
+                    &actor,
+                    if protected {
+                        "town_version_protect"
+                    } else {
+                        "town_version_unprotect"
+                    },
+                    &format!(
+                        "mayhemId={mayhem_id} version={version_id} source={}",
+                        version.source.as_str()
+                    ),
+                );
+                axum::Json(town_history_state(&state, &user)).into_response()
+            }
+            Err(err) => {
+                tracing::error!(%err, mayhem_id, version_id, "ochrana verze města selhala");
+                currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error")
+            }
         }
     })
     .await
@@ -4109,6 +4610,9 @@ async fn backups_list(State(state): State<AppState>, headers: HeaderMap) -> Resp
                 "reason": b.reason,
                 "files": b.files,
                 "timestamp": b.timestamp,
+                "protected": b.protected,
+                "protectedAtMs": b.protected_at_ms,
+                "protectedBy": b.protected_by,
             })).collect::<Vec<_>>(),
         }))
         .into_response()
@@ -4204,6 +4708,14 @@ async fn backups_delete(
             axum::Json(json!({"error": "Failed to delete backup"})),
         )
             .into_response(),
+        Err(crate::backup::BackupError::Protected(_)) => (
+            StatusCode::CONFLICT,
+            axum::Json(json!({
+                "error": "Backup is protected; unprotect it first",
+                "code": "backup_protected",
+            })),
+        )
+            .into_response(),
         Err(err) => {
             tracing::error!(%err, "smazání zálohy selhalo");
             (
@@ -4211,6 +4723,81 @@ async fn backups_delete(
                 axum::Json(json!({"error": err.to_string()})),
             )
                 .into_response()
+        }
+    })
+    .await
+}
+
+/// POST /dashboard/api/backups/protect – označení celé
+/// zálohy jako chráněné proti rotaci (dávka 6). Označit
+/// smí staff, zrušit ochranu jen plný admin; obojí
+/// s auditem. Chráněnou zálohu nesmaže ani ruční smazání.
+async fn backups_protect(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let body = json_body(&body);
+    let protected = body
+        .get("protected")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let actor = if protected {
+        if !is_admin(&state, &headers) {
+            return admin_unauthorized();
+        }
+        admin_actor(&state, &headers)
+    } else {
+        match require_full_admin(&state, &headers) {
+            Ok(actor) => actor,
+            Err(response) => return response,
+        }
+    };
+    let Some(name) = str_field(&body, "backupName") else {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": "Backup name required"})),
+        )
+            .into_response();
+    };
+    blocking(move || {
+        match state
+            .backups
+            .set_backup_protected(&name, protected, &actor.actor)
+        {
+            Ok(backup) => {
+                audit(
+                    &state,
+                    &actor,
+                    if protected {
+                        "backup_protect"
+                    } else {
+                        "backup_unprotect"
+                    },
+                    &format!("name={name}"),
+                );
+                axum::Json(json!({
+                    "success": true,
+                    "name": backup.name,
+                    "protected": backup.protected,
+                    "protectedAtMs": backup.protected_at_ms,
+                    "protectedBy": backup.protected_by,
+                }))
+                .into_response()
+            }
+            Err(crate::backup::BackupError::NotFound(_)) => (
+                StatusCode::NOT_FOUND,
+                axum::Json(json!({"error": "Backup not found"})),
+            )
+                .into_response(),
+            Err(err) => {
+                tracing::error!(%err, "ochrana zálohy selhala");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    axum::Json(json!({"error": err.to_string()})),
+                )
+                    .into_response()
+            }
         }
     })
     .await
@@ -5533,6 +6120,27 @@ pub fn router() -> Router<AppState> {
             "/savefiles/town-history/restore",
             post(savefiles_town_history_restore),
         )
+        .route("/savefiles/town-safety", get(savefiles_town_safety))
+        .route(
+            "/savefiles/town-quarantine/restore",
+            post(savefiles_town_quarantine_restore),
+        )
+        .route(
+            "/savefiles/town-quarantine/delete",
+            post(savefiles_town_quarantine_delete),
+        )
+        .route(
+            "/savefiles/town-pending/approve",
+            post(savefiles_town_pending_approve),
+        )
+        .route(
+            "/savefiles/town-pending/reject",
+            post(savefiles_town_pending_reject),
+        )
+        .route(
+            "/savefiles/town-history/protect",
+            post(savefiles_town_history_protect),
+        )
         .route("/town-viewer/sprite", get(town_viewer_sprite))
         .route("/logs", get(logs_get))
         .route("/logs/stream", get(logs_stream))
@@ -5558,6 +6166,7 @@ pub fn router() -> Router<AppState> {
         .route("/backups/create", post(backups_create))
         .route("/backups/delete", post(backups_delete))
         .route("/backups/restore", post(backups_restore))
+        .route("/backups/protect", post(backups_protect))
         .route("/import", post(import_run))
         .layer(axum::extract::DefaultBodyLimit::max(52_428_800))
 }

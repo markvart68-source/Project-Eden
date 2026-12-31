@@ -54,7 +54,7 @@ use serde_json::{Value, json};
 
 use super::common::{blocking, now_secs};
 use super::dashboard::{AdminIdentity, audit, cookie_value};
-use super::dashboard_api::{read_town_upload, write_town_file};
+use super::dashboard_api::{read_town_upload, validate_town_bytes, write_town_file};
 use crate::app::AppState;
 use crate::db::UserRecord;
 
@@ -217,6 +217,7 @@ fn status_json(state: &AppState) -> Value {
         "registrationEnabled": state.config.public_registration_enabled,
         "requireApproval": state.config.public_require_approval,
         "townUploadEnabled": state.config.public_town_upload_enabled,
+        "townUploadRequireApproval": state.config.public_town_upload_require_approval,
         "tosVersion": state.config.public_tos_required_version(),
         "tosRequired": state.config.public_tos_required_version().is_some(),
     })
@@ -756,6 +757,57 @@ async fn town_upload(
                 path
             }
         };
+        // Dávka 6: schvalování veřejného uploadu – město
+        // se hned nepřepíše, ale zařadí do pending fronty
+        // ke schválení adminem (validace proběhne hned,
+        // aby neplatný soubor frontu neplnil).
+        if state.config.public_town_upload_require_approval {
+            if validate_town_bytes(&bytes).is_err() {
+                return json_error(StatusCode::BAD_REQUEST, "Invalid town file");
+            }
+            let base_hash = std::fs::read(&path)
+                .ok()
+                .filter(|current| !current.is_empty())
+                .map(|current| crate::town_safety::sha256_hex(&current));
+            return match crate::town_safety::enqueue_pending(
+                &state.config.data_directory,
+                &mayhem_id,
+                &bytes,
+                crate::town_safety::PendingSource::PublicUpload,
+                base_hash,
+                state.config.town_pending_limits(),
+            ) {
+                Ok(entry) => {
+                    audit(
+                        &state,
+                        &AdminIdentity::system(),
+                        "public_town_upload_pending",
+                        &format!(
+                            "mayhemId={mayhem_id} pendingId={} bytes={}",
+                            entry.id,
+                            bytes.len()
+                        ),
+                    );
+                    axum::Json(json!({
+                        "success": true,
+                        "pending": true,
+                        "pendingId": entry.id,
+                        "message": "Town uploaded and waiting for approval",
+                    }))
+                    .into_response()
+                }
+                Err(crate::town_safety::PendingError::QueueFull(_)) => {
+                    json_error(StatusCode::CONFLICT, "Town upload queue is full")
+                }
+                Err(crate::town_safety::PendingError::Invalid(_)) => {
+                    json_error(StatusCode::BAD_REQUEST, "Invalid town file")
+                }
+                Err(err) => {
+                    tracing::error!(%err, mayhem_id, "zařazení města do pending fronty selhalo");
+                    json_error(StatusCode::INTERNAL_SERVER_ERROR, "Town upload failed")
+                }
+            };
+        }
         match write_town_file(
             &path,
             &bytes,
@@ -764,6 +816,7 @@ async fn town_upload(
             state.config.town_backup_max_age_days,
             crate::town_history::TownVersionSource::Import,
             state.config.town_history_limits(),
+            state.config.town_quarantine_enabled,
         ) {
             Ok(_backup) => {
                 audit(

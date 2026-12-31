@@ -16,6 +16,7 @@ dashboardu v sekci **Konfigurace** nebo proměnnými prostředí
 | `public_registration_enabled` | `true` | registrace hráčů na `/public` |
 | `public_require_approval` | `false` | nový účet čeká na schválení moderátorem |
 | `public_town_upload_enabled` | `true` | town uploader pro přihlášeného hráče |
+| `public_town_upload_require_approval` | `false` | upload čeká v pending frontě na schválení adminem (stropy/expirace `town_pending_*`) |
 | `rate_limit_public_per_minute` | `120` | max. čtení `/public` za minutu z jedné IP (0 = vypnuto) |
 | `rate_limit_public_registration_per_hour` | `5` | max. registrací za hodinu z jedné IP (0 = vypnuto) |
 | `rate_limit_public_upload_per_hour` | `10` | max. uploadů města za hodinu na hráče+IP (0 = vypnuto) |

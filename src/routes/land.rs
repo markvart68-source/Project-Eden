@@ -16,8 +16,8 @@ use prost::Message;
 
 use super::common::{
     LAND_UPDATE_RESPONSE, authenticate, bad_token, blocking, decode_request_body, internal_error,
-    missing_token, not_found_mayhem, now_ms, protobuf_bytes, protobuf_response, request_token,
-    xml_error, xml_response,
+    missing_token, not_found_mayhem, now_ms, now_secs, protobuf_bytes, protobuf_response,
+    request_token, xml_error, xml_response,
 };
 use super::event::clear_events_file;
 use crate::app::AppState;
@@ -472,6 +472,129 @@ async fn save_land(
             }
         };
         let decode_ms = decode_started.elapsed().as_millis();
+        // Dávka 6: konfliktní herní uložení do pending
+        // fronty (jen při zapnuté konfiguraci). Konflikt =
+        // klient poslal nesouhlasící WholeLandToken, nebo
+        // je u účtu aktivní session konflikt (jiné zařízení
+        // v okně 15 minut, viz dávka 5). Platné město se
+        // současné nepřepíše; zařadí se ke schválení adminem
+        // a kopie jde i do karantény (`conflict`). Klient
+        // dostane běžnou odpověď uložení. Neplatné tělo
+        // spadne do běžného odmítnutí níže.
+        let body_valid =
+            !body.is_empty() && crate::town_store::validate_town(&body).is_ok();
+        if state.config.town_pending_game_conflict_enabled && body_valid {
+            let conflict_reason = if whole_land_token.is_some() && !whole_land_ok {
+                Some("whole_land_token_mismatch")
+            } else if state
+                .db
+                .list_player_device_sessions(Some(&land_id), 20)
+                .map(|sessions| {
+                    sessions.iter().any(|session| {
+                        session.conflict
+                            && session.revoked_at.is_none()
+                            && session
+                                .conflict_at
+                                .is_some_and(|at| at >= now_secs() - 15 * 60)
+                    })
+                })
+                .unwrap_or(false)
+            {
+                Some("session_conflict")
+            } else {
+                None
+            };
+            if let Some(reason) = conflict_reason {
+                let base_hash = std::fs::read(&save_path)
+                    .ok()
+                    .filter(|current| !current.is_empty())
+                    .map(|current| crate::town_safety::sha256_hex(&current));
+                match crate::town_safety::enqueue_pending(
+                    &state.config.data_directory,
+                    &land_id,
+                    &body,
+                    crate::town_safety::PendingSource::GameConflict,
+                    base_hash,
+                    state.config.town_pending_limits(),
+                ) {
+                    Ok(entry) => {
+                        if state.config.town_quarantine_enabled
+                            && let Err(err) = crate::town_safety::quarantine_bytes(
+                                &save_path,
+                                &body,
+                                crate::town_safety::QuarantineReason::Conflict,
+                                "game_save",
+                                reason,
+                            )
+                        {
+                            // Pending položka město drží; karanténa
+                            // je druhá kopie, její selhání uložení
+                            // do fronty neruší.
+                            tracing::warn!(
+                                %err,
+                                mayhem_id = land_id,
+                                "karanténa konfliktního města selhala"
+                            );
+                        }
+                        if let Err(err) = state.db.insert_audit_log(
+                            "system",
+                            "system",
+                            "town_pending_game_conflict",
+                            &format!(
+                                "mayhemId={land_id} pendingId={} reason={reason} size={}",
+                                entry.id,
+                                body.len()
+                            ),
+                            now_secs(),
+                        ) {
+                            tracing::error!(%err, "zápis audit logu selhal");
+                        }
+                        tracing::warn!(
+                            mayhem_id = land_id,
+                            pending_id = %entry.id,
+                            reason,
+                            size = body.len(),
+                            "konfliktní herní uložení zařazeno do pending fronty, současné město nepřepsáno"
+                        );
+                        return xml_response(LAND_UPDATE_RESPONSE);
+                    }
+                    Err(err) => {
+                        // Fronta plná / zápis selhal: současné
+                        // město se nepřepíše a klient dostane
+                        // chybu, aby uložení zopakoval později.
+                        tracing::warn!(
+                            %err,
+                            mayhem_id = land_id,
+                            reason,
+                            "konfliktní uložení nešlo zařadit do pending fronty"
+                        );
+                        metrics::counter!("town_save_rejected_total").increment(1);
+                        return xml_error(
+                            StatusCode::CONFLICT,
+                            409,
+                            "CONFLICT",
+                            "TOWN_SAVE_CONFLICT",
+                        );
+                    }
+                }
+            }
+        }
+        // Karanténa (dávka 6): poškozené současné město se
+        // před přepsáním platným uložením zkopíruje do
+        // karantény; když karanténa selže, nepřepisuje se.
+        // Prázdné tělo existující město stejně nepřepíše
+        // (town_store), karanténa se pak neřeší.
+        if state.config.town_quarantine_enabled && body_valid
+            && let Err(err) =
+                crate::town_safety::quarantine_unparseable_current(&save_path, "game_save")
+        {
+            tracing::error!(
+                %err,
+                mayhem_id = land_id,
+                "karanténa poškozeného města před herním uložením selhala, město nepřepsáno"
+            );
+            return internal_error();
+        }
         let save_started = Instant::now();
         if let Err(err) = crate::town_store::save_town(&save_path, &body) {
             // Jen velikost a důvod, nikdy obsah města.

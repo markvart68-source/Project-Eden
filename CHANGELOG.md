@@ -43,6 +43,36 @@
 
 ### Added
 
+- Town quarantine, pending upload queue and protected
+  backups. A corrupt current town is copied to
+  `<town>.quarantine/` with reason (`unparseable` /
+  `conflict`), time, size and SHA-256 before any valid
+  town overwrites it (`town_quarantine_enabled`, on by
+  default; if quarantining fails the town is not
+  overwritten), and cleanup never deletes quarantine.
+  Public town uploads
+  (`public_town_upload_require_approval`) and
+  conflicting game saves
+  (`town_pending_game_conflict_enabled`; session
+  conflict or a mismatched WholeLandToken) can wait in
+  `data/.pending-towns/` instead of overwriting, with
+  per-player/total/byte caps and expiry
+  (`town_pending_*`). The Saved towns dashboard section
+  lists quarantine and the queue (including whether
+  the current town changed since enqueue); restore/
+  delete and approve/reject are full-admin only with
+  audit, approval validates via town_store and backs
+  up the current town before writing, and deleting a
+  town is refused while quarantine, pending or
+  protected entries exist. Whole backups and town
+  versions/`.bak` copies can be marked protected:
+  rotation and cleanup never delete them and they do
+  not count toward caps, a protected backup cannot be
+  deleted manually either, and only a full admin can
+  unprotect (audited). CLI: `town safety`,
+  `backup protect|unprotect`, protection shown in
+  `backup list`.
+
 - Trusted devices for admin 2FA (opt-in): after a
   successful TOTP step the account may explicitly mark
   the device ("Remember this device" on the login form)

@@ -209,6 +209,33 @@ pub const COMMANDS: &[CommandSpec] = &[
         "project-eden-server backup verify"
     ),
     cmd!(
+        "Zálohy",
+        "Backups",
+        ["backup", "protect"],
+        "backup protect <název> [--config <config.toml>]",
+        "Označí zálohu jako chráněnou proti rotaci a smazání.",
+        "Mark a backup as protected against rotation and deletion.",
+        "project-eden-server backup protect backup_2026-01-01_manual"
+    ),
+    cmd!(
+        "Zálohy",
+        "Backups",
+        ["backup", "unprotect"],
+        "backup unprotect <název> [--config <config.toml>]",
+        "Zruší ochranu zálohy; teprve pak ji jde smazat a rotace ji může odstranit.",
+        "Remove backup protection; only then can it be deleted or rotated away.",
+        "project-eden-server backup unprotect backup_2026-01-01_manual"
+    ),
+    cmd!(
+        "Města",
+        "Towns",
+        ["town", "safety"],
+        "town safety [--config <config.toml>]",
+        "Přehled karantény měst, pending fronty a chráněných záloh (jen čtení).",
+        "Overview of town quarantine, the pending queue and protected backups (read-only).",
+        "project-eden-server town safety"
+    ),
+    cmd!(
         "Hráči",
         "Players",
         ["user", "list"],

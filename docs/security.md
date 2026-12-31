@@ -219,6 +219,34 @@ Admin a hráčské účty, oprávnění, rate limiting, audit a HTTPS.
   město ze session – cizí
   MayhemId v těle se ignoruje a cizí ID verze se nenajde.
   Při online hráči obnova vyžaduje potvrzení navíc.
+- **Karanténa a pending fronta měst** (`town_safety`):
+  poškozené současné město se před přepsáním platným
+  městem kopíruje do `<město>.quarantine/` s důvodem
+  (`unparseable`/`conflict`), časem, velikostí a SHA-256
+  (`town_quarantine_enabled`, výchozí zapnuté; při selhání
+  karantény se nepřepisuje). Veřejný upload
+  (`public_town_upload_require_approval`) a konfliktní
+  herní uložení (`town_pending_game_conflict_enabled`;
+  session konflikt nebo nesouhlasící WholeLandToken)
+  můžou místo přepsání jít do `data/.pending-towns/`
+  se stropy počtu/bajtů a expirací
+  (`town_pending_*`). Přehled smí staff i town operator,
+  obnovení/smazání karantény a schválení/zamítnutí
+  pending položky jen plný admin s auditem; schválení
+  validuje přes town_store a před zápisem zálohuje
+  současné město. Obsah města se do API ani audit logu
+  neposílá, jen metadata a hashe. Smazání města se
+  odmítne, dokud existují karanténní/pending položky
+  nebo chráněné verze hráče.
+- **Chráněné zálohy a verze**: celá záloha
+  (`protected` v metadatech) i verze města/`.bak` kopie
+  (marker `<soubor>.protected`) jde označit jako
+  chráněná; rotace/úklid ji nikdy nemaže, nepočítá se
+  do stropů a chráněnou zálohu nesmaže ani ruční
+  smazání. Označit smí staff (záloha) resp. admin/town
+  operator (verze), zrušit ochranu jen plný admin,
+  obojí s auditem; CLI `backup protect|unprotect`
+  je lokálně důvěryhodné.
 - **Pre-sql záloha** před zápisem z SQL konzole (a před
   VACUUM) vzniká před maintenance write zámkem, takže
   plná záloha neblokuje herní požadavky; zámek drží jen

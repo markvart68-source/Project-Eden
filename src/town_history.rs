@@ -374,14 +374,25 @@ fn prune_versions_at(
     let versions = list_history_files(town_path);
     let max_age_ms = (max_age_days > 0).then(|| i64::from(max_age_days).saturating_mul(86_400_000));
     let mut report = PruneReport::default();
+    // Chráněné verze (dávka 6) úklid nikdy nemaže
+    // a nepočítají se do stropu počtu.
+    let mut unprotected_index = 0usize;
     for (index, version) in versions.iter().enumerate() {
         let newest = index == 0;
-        let over_count = keep > 0 && index >= keep as usize;
+        let protected = crate::town_safety::is_protected(&version.path);
+        let over_count = keep > 0 && unprotected_index >= keep as usize;
+        if !protected {
+            unprotected_index += 1;
+        }
         let too_old = max_age_ms
             .is_some_and(|max_age| now_ms_value.saturating_sub(version.created_at_ms) > max_age);
-        if !newest && (over_count || too_old) {
+        if !newest && !protected && (over_count || too_old) {
             match std::fs::remove_file(&version.path) {
-                Ok(()) => report.removed += 1,
+                Ok(()) => {
+                    std::fs::remove_file(crate::town_safety::protected_marker_path(&version.path))
+                        .ok();
+                    report.removed += 1;
+                }
                 Err(err) => {
                     tracing::warn!(%err, version = %version.id, "úklid verze města selhal");
                     report.kept += 1;
@@ -835,6 +846,36 @@ mod tests {
                 .is_none()
         );
         assert!(list_versions(&town).is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+    #[test]
+    fn prune_never_deletes_protected_version() {
+        let dir = fixture_dir();
+        let town = dir.join("111.land");
+        std::fs::write(&town, town_bytes(9)).unwrap();
+        let mut oldest = None;
+        for level in 1..=4u32 {
+            let version = record_version_at(
+                &town,
+                &town_bytes(level),
+                TownVersionSource::Game,
+                limits(0, 0, 0),
+                i64::from(level) * 1000,
+            )
+            .unwrap()
+            .expect("verze");
+            if level == 1 {
+                oldest = Some(version);
+            }
+        }
+        let oldest = oldest.unwrap();
+        crate::town_safety::set_protected(&oldest.path, true, "admin@example.com").unwrap();
+        // Strop 1 + stáří: zůstane nejnovější a chráněná.
+        let report = prune_versions_at(&town, 1, 1, 4000 + 365 * 86_400_000);
+        assert_eq!(report.removed, 2);
+        let remaining: Vec<String> = list_versions(&town).into_iter().map(|v| v.id).collect();
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.contains(&oldest.id));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

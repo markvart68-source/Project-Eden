@@ -507,6 +507,47 @@ pub struct Config {
     /// 0 = snímkuj každé herní uložení. Import a editory
     /// se snímkuje vždy.
     pub town_history_min_interval_secs: u64,
+    /// Karanténa měst (dávka 6, viz `town_safety`): true
+    /// (výchozí) = poškozené současné město se před
+    /// přepsáním platným městem zkopíruje do
+    /// `<město>.quarantine/` s důvodem, časem a SHA-256
+    /// a konfliktní herní uložení se tam uloží také;
+    /// karanténu maže/obnovuje jen plný admin z dashboardu
+    /// s auditem a úklid ji nikdy nemaže. false = vědomé
+    /// vypnutí ochrany (přepsání jako dosud).
+    pub town_quarantine_enabled: bool,
+    /// Veřejné nahrání města do pending fronty (dávka 6):
+    /// true = upload na `/public` město hned nepřepíše,
+    /// ale zařadí do `data/.pending-towns/` ke schválení
+    /// adminem v dashboardu (schválení validuje přes
+    /// town_store a před zápisem zálohuje současné město).
+    /// false (výchozí) = upload platí hned jako dosud.
+    /// Jen při zapnutém veřejném režimu a uploaderu.
+    pub public_town_upload_require_approval: bool,
+    /// Herní uložení při konfliktu do pending fronty
+    /// (dávka 6): true = když je u účtu aktivní session
+    /// konflikt (jiné zařízení v okně 15 minut) nebo
+    /// klient pošle nesouhlasící WholeLandToken, uložení
+    /// současné město nepřepíše, ale zařadí se do pending
+    /// fronty a kopie jde i do karantény (`conflict`);
+    /// klient dostane běžnou odpověď uložení. false
+    /// (výchozí) = ukládá se jako dosud. Zapínej vědomě:
+    /// schválení čeká na admina a hráč mezitím hraje
+    /// ze starého města.
+    pub town_pending_game_conflict_enabled: bool,
+    /// Strop pending položek na hráče (výchozích 3,
+    /// 0 = bez stropu).
+    pub town_pending_max_per_player: u32,
+    /// Strop pending položek celkem (výchozích 100,
+    /// 0 = bez stropu).
+    pub town_pending_max_total: u32,
+    /// Strop celkových bajtů pending fronty v MiB
+    /// (výchozích 100, 0 = bez stropu).
+    pub town_pending_max_total_mb: u64,
+    /// Expirace pending položky ve dnech (výchozích 7,
+    /// 0 = neexpiruje). Expirovaná položka se uklidí při
+    /// zařazení/výpisu; současné město se nikdy nemaže.
+    pub town_pending_ttl_days: u32,
     /// Veřejný režim: false (výchozí) = chování serveru se
     /// nemění a `/public` vrací 404. true = veřejný dashboard
     /// na `/public` (jen bezpečné údaje: název, online stav,
@@ -863,6 +904,16 @@ impl Default for Config {
             town_history_keep: 20,
             town_history_max_age_days: 30,
             town_history_min_interval_secs: 600,
+            // Dávka 6: karanténa výchozí zapnutá (ochrana
+            // poškozeného města), pending fronta jen na
+            // vědomé zapnutí provozovatele.
+            town_quarantine_enabled: true,
+            public_town_upload_require_approval: false,
+            town_pending_game_conflict_enabled: false,
+            town_pending_max_per_player: 3,
+            town_pending_max_total: 100,
+            town_pending_max_total_mb: 100,
+            town_pending_ttl_days: 7,
             public_mode_enabled: false,
             public_registration_enabled: true,
             public_require_approval: false,
@@ -964,6 +1015,17 @@ impl Config {
                 max_age_days: self.town_history_max_age_days,
                 min_interval_secs: self.town_history_min_interval_secs,
             })
+    }
+
+    /// Stropy pending fronty měst (dávka 6, viz
+    /// [`crate::town_safety::PendingLimits`]).
+    pub fn town_pending_limits(&self) -> crate::town_safety::PendingLimits {
+        crate::town_safety::PendingLimits {
+            max_per_player: self.town_pending_max_per_player,
+            max_total: self.town_pending_max_total,
+            max_total_bytes: self.town_pending_max_total_mb.saturating_mul(1024 * 1024),
+            ttl_days: self.town_pending_ttl_days,
+        }
     }
 
     /// Načte konfiguraci ze souboru (pokud existuje) a přepíše ji
@@ -1338,6 +1400,29 @@ impl Config {
         if let Ok(v) = std::env::var("GSR_TOWN_HISTORY_MIN_INTERVAL_SECS") {
             self.town_history_min_interval_secs =
                 parse_env("GSR_TOWN_HISTORY_MIN_INTERVAL_SECS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TOWN_QUARANTINE_ENABLED") {
+            self.town_quarantine_enabled = parse_env("GSR_TOWN_QUARANTINE_ENABLED", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_PUBLIC_TOWN_UPLOAD_REQUIRE_APPROVAL") {
+            self.public_town_upload_require_approval =
+                parse_env("GSR_PUBLIC_TOWN_UPLOAD_REQUIRE_APPROVAL", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TOWN_PENDING_GAME_CONFLICT_ENABLED") {
+            self.town_pending_game_conflict_enabled =
+                parse_env("GSR_TOWN_PENDING_GAME_CONFLICT_ENABLED", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TOWN_PENDING_MAX_PER_PLAYER") {
+            self.town_pending_max_per_player = parse_env("GSR_TOWN_PENDING_MAX_PER_PLAYER", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TOWN_PENDING_MAX_TOTAL") {
+            self.town_pending_max_total = parse_env("GSR_TOWN_PENDING_MAX_TOTAL", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TOWN_PENDING_MAX_TOTAL_MB") {
+            self.town_pending_max_total_mb = parse_env("GSR_TOWN_PENDING_MAX_TOTAL_MB", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TOWN_PENDING_TTL_DAYS") {
+            self.town_pending_ttl_days = parse_env("GSR_TOWN_PENDING_TTL_DAYS", &v)?;
         }
         if let Ok(v) = std::env::var("GSR_AUTO_RESTART_ENABLED") {
             self.auto_restart_enabled = parse_env("GSR_AUTO_RESTART_ENABLED", &v)?;

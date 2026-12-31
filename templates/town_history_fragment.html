@@ -26,7 +26,8 @@ const TH_TEXT = document.documentElement.lang === 'en' ? {
   onlineUser: 'You are in the game right now – the client may overwrite the restored town on the next save. Restore while out of the game.',
   confirm: 'Really restore this town version? The current town will be backed up first.',
   confirmOnline: 'The player is online and the game may overwrite the restored town. Restore anyway?',
-  done: 'Town version restored.'
+  done: 'Town version restored.', protectedLabel: 'protected', protect: 'Protect', unprotect: 'Unprotect',
+  confirmProtect: 'Protect this version against cleanup?', confirmUnprotect: 'Remove protection? Cleanup may then delete this version.'
 } : {
   sources: {game: 'Herní uložení', import: 'Import', currency_editor: 'Editor měn',
     town_editor: 'Editor inventáře a questů', restore: 'Obnova verze',
@@ -38,7 +39,8 @@ const TH_TEXT = document.documentElement.lang === 'en' ? {
   onlineUser: 'Jsi právě ve hře – klient může obnovené město při dalším uložení přepsat. Obnovuj mimo hru.',
   confirm: 'Opravdu obnovit tuto verzi města? Současné město se před obnovou zálohuje.',
   confirmOnline: 'Hráč je online a hra může obnovené město přepsat. Obnovit i tak?',
-  done: 'Verze města obnovena.'
+  done: 'Verze města obnovena.', protectedLabel: 'chráněná', protect: 'Chránit', unprotect: 'Zrušit ochranu',
+  confirmProtect: 'Chránit tuto verzi proti úklidu?', confirmUnprotect: 'Zrušit ochranu? Úklid pak může verzi smazat.'
 };
 let thMayhemId = null;
 let thOnline = false;
@@ -75,10 +77,19 @@ function thRender(d){
     ? versions.map(v => `<tr>
         <td>${esc(new Date(v.createdAtMs).toLocaleString())}</td>
         <td>${esc(v.sizeBytes)}</td>
-        <td>${esc(TH_TEXT.sources[v.source] || v.source)}${v.isCurrent ? ' (' + esc(TH_TEXT.current) + ')' : ''}</td>
-        <td><button class="btn btn-secondary btn-small" onclick="thRestore('${esc(v.id)}')">${esc(TH_TEXT.restore)}</button></td>
+        <td>${esc(TH_TEXT.sources[v.source] || v.source)}${v.isCurrent ? ' (' + esc(TH_TEXT.current) + ')' : ''}${v.protected ? ' [' + esc(TH_TEXT.protectedLabel) + ']' : ''}</td>
+        <td><button class="btn btn-secondary btn-small" onclick="thRestore('${esc(v.id)}')">${esc(TH_TEXT.restore)}</button>
+        ${window.TH_CONFIG.mode === 'admin' ? `<button class="btn btn-secondary btn-small" onclick="thProtect('${esc(v.id)}', ${v.protected ? 'false' : 'true'})">${esc(v.protected ? TH_TEXT.unprotect : TH_TEXT.protect)}</button>` : ''}</td>
       </tr>`).join('')
     : `<tr><td colspan="4">${esc(TH_TEXT.empty)}</td></tr>`;
+}
+async function thProtect(versionId, protected){
+  if (!confirm(protected ? TH_TEXT.confirmProtect : TH_TEXT.confirmUnprotect)) return;
+  const r = await api('/dashboard/api/savefiles/town-history/protect', {method: 'POST',
+    body: JSON.stringify({mayhemId: thMayhemId, versionId, protected})});
+  document.getElementById('th-msg').textContent =
+    r.ok ? TH_TEXT.done : ((r.data && r.data.error) || r.text);
+  if (r.ok && r.data) thRender(r.data);
 }
 async function thRestore(versionId){
   if (!confirm(TH_TEXT.confirm)) return;

@@ -971,6 +971,16 @@ pub fn run_import(
             } else {
                 match blob.read_capped(town_store::MAX_TOWN_BYTES) {
                     Ok(bytes) => {
+                        // Karanténa poškozeného současného města
+                        // (dávka 6); když selže, město se nepřepíše.
+                        if let Err(err) =
+                            crate::town_safety::quarantine_unparseable_current(&target, "import")
+                        {
+                            report.error(format!(
+                                "město účtu {mayhem}: karanténa poškozeného města selhala: {err}"
+                            ));
+                            continue;
+                        }
                         // Původní město navíc vedle sebe jako .bak.
                         let _ = crate::town_backup::backup_town_file(&target, 5, 30);
                         match town_store::save_town(&target, &bytes) {

@@ -614,8 +614,16 @@ fn run_command(parsed: &Parsed, out: &mut dyn Write, err: &mut dyn Write) -> i32
             for backup in list {
                 let _ = writeln!(
                     out,
-                    "{}  {}  {} B  {}",
-                    backup.name, backup.created, backup.size, backup.reason
+                    "{}  {}  {} B  {}{}",
+                    backup.name,
+                    backup.created,
+                    backup.size,
+                    backup.reason,
+                    if backup.protected {
+                        format!("  [chráněná: {}]", backup.protected_by)
+                    } else {
+                        String::new()
+                    }
                 );
             }
             0
@@ -641,6 +649,28 @@ fn run_command(parsed: &Parsed, out: &mut dyn Write, err: &mut dyn Write) -> i32
                 Err(e) => fail(err, &e.to_string()),
             }
         }
+        ("backup", "protect") | ("backup", "unprotect") => {
+            let protected = args.get(1).map(String::as_str) == Some("protect");
+            let Some(name) = positional(rest).first().copied() else {
+                return usage(err, &["backup"], english);
+            };
+            match backups(&config).set_backup_protected(name, protected, "cli") {
+                Ok(backup) => {
+                    let _ = writeln!(
+                        out,
+                        "Záloha {} {}.",
+                        backup.name,
+                        if protected {
+                            "je chráněná proti rotaci a smazání"
+                        } else {
+                            "už není chráněná"
+                        }
+                    );
+                    0
+                }
+                Err(e) => fail(err, &e.to_string()),
+            }
+        }
         ("backup", _) => usage(err, &["backup"], english),
         ("user", "list") => cmd_user_list(&config, rest, "", out, err),
         ("user", "search") => {
@@ -652,6 +682,7 @@ fn run_command(parsed: &Parsed, out: &mut dyn Write, err: &mut dyn Write) -> i32
         ("user", "ban") => cmd_user_ban(&config, rest, true, out, err, english),
         ("user", "unban") => cmd_user_ban(&config, rest, false, out, err, english),
         ("user", _) => usage(err, &["user"], english),
+        ("town", "safety") => cmd_town_safety(&config, out),
         ("town", "export") => cmd_town_export(&config, rest, out, err, english),
         ("town", "import") => cmd_town_import(&config, rest, out, err, english),
         ("town", _) => usage(err, &["town"], english),
@@ -1207,6 +1238,46 @@ fn town_path(config: &Config, mayhem_id: &str) -> Option<PathBuf> {
     crate::mayhem_id::player_file(&config.data_directory, mayhem_id, "land")
 }
 
+/// Přehled karantény a pending fronty měst (dávka 6),
+/// jen čtení. Akce (obnova/smazání/schválení) řeší
+/// dashboard jen pro plného admina s auditem.
+fn cmd_town_safety(config: &Config, out: &mut dyn Write) -> i32 {
+    let quarantine = crate::town_safety::list_all_quarantine(&config.data_directory);
+    let _ = writeln!(out, "Karanténa měst: {} položek", quarantine.len());
+    for (mayhem_id, entry) in &quarantine {
+        let _ = writeln!(
+            out,
+            "  {}  hráč {}  {}  {} B  sha256={}  zdroj={}",
+            entry.id,
+            mayhem_id,
+            entry.reason.as_str(),
+            entry.size_bytes,
+            entry.sha256,
+            entry.source
+        );
+    }
+    let pending = crate::town_safety::list_pending(&config.data_directory);
+    let _ = writeln!(out, "Pending fronta měst: {} položek", pending.len());
+    for entry in &pending {
+        let _ = writeln!(
+            out,
+            "  {}  hráč {}  {}  {} B  sha256={}",
+            entry.id,
+            entry.mayhem_id,
+            entry.source.as_str(),
+            entry.size_bytes,
+            entry.sha256
+        );
+    }
+    let protected_backups = backups(config)
+        .list_backups()
+        .iter()
+        .filter(|backup| backup.protected)
+        .count();
+    let _ = writeln!(out, "Chráněné zálohy: {protected_backups}");
+    0
+}
+
 fn cmd_town_export(
     config: &Config,
     rest: &[String],
@@ -1282,6 +1353,12 @@ fn cmd_town_import(
         Ok(name) => name,
         Err(code) => return code,
     };
+    // Karanténa poškozeného současného města (dávka 6).
+    if config.town_quarantine_enabled
+        && let Err(e) = crate::town_safety::quarantine_unparseable_current(&target, "cli_import")
+    {
+        return fail(err, &format!("karanténa poškozeného města selhala: {e}"));
+    }
     match crate::town_backup::backup_town_file(
         &target,
         config.town_backup_keep,

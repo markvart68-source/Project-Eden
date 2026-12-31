@@ -47,6 +47,15 @@ pub struct BackupMetadata {
     pub format: String,
     #[serde(default, deserialize_with = "deserialize_files")]
     pub files: Vec<String>,
+    /// Chráněná záloha (dávka 6): rotace ani smazání ji
+    /// neodstraní, dokud plný admin ochranu nezruší
+    /// (dashboard/CLI, s auditem v dashboardu).
+    #[serde(default)]
+    pub protected: bool,
+    #[serde(default)]
+    pub protected_at_ms: i64,
+    #[serde(default)]
+    pub protected_by: String,
 }
 
 /// Starší/ručně psaná metadata můžou mít `files` v jiném tvaru;
@@ -75,6 +84,8 @@ pub enum BackupError {
     InvalidName(String),
     #[error("záloha {0} nenalezena")]
     NotFound(String),
+    #[error("záloha {0} je chráněná; nejdřív zruš její ochranu")]
+    Protected(String),
     #[error("archiv obsahuje nepovolenou položku: {0}")]
     UnsafeEntry(String),
     #[error("archiv je příliš velký")]
@@ -194,6 +205,9 @@ impl BackupManager {
             compressed: true,
             format: "zip".to_owned(),
             files: vec!["data/".to_owned()],
+            protected: false,
+            protected_at_ms: 0,
+            protected_by: String::new(),
         };
         let metadata_path = self.backup_dir.join(format!("{name}.json"));
         std::fs::write(&metadata_path, serde_json::to_string_pretty(&metadata)?)?;
@@ -286,8 +300,52 @@ impl BackupManager {
         Ok((metadata, archive.len(), total))
     }
 
+    /// Označí zálohu jako chráněnou / zruší ochranu
+    /// (dávka 6). Metadata se přepíšou atomicky přes
+    /// town_store zápis; archiv se nemění. Volající
+    /// (dashboard) vyžaduje plného admina a audituje,
+    /// CLI je lokálně důvěryhodné.
+    pub fn set_backup_protected(
+        &self,
+        name: &str,
+        protected: bool,
+        actor: &str,
+    ) -> Result<BackupMetadata, BackupError> {
+        validate_backup_name(name)?;
+        let metadata_path = self.backup_dir.join(format!("{name}.json"));
+        let zip_path = self.backup_dir.join(format!("{name}.zip"));
+        if !zip_path.is_file() || !metadata_path.is_file() {
+            return Err(BackupError::NotFound(name.to_owned()));
+        }
+        let mut metadata: BackupMetadata =
+            serde_json::from_str(&std::fs::read_to_string(&metadata_path)?)?;
+        metadata.protected = protected;
+        metadata.protected_at_ms = if protected { now_ms() } else { 0 };
+        metadata.protected_by = if protected {
+            actor.chars().take(200).collect()
+        } else {
+            String::new()
+        };
+        crate::town_store::atomic_write(
+            &metadata_path,
+            serde_json::to_string_pretty(&metadata)?.as_bytes(),
+        )
+        .map_err(|err| BackupError::Io(std::io::Error::other(err.to_string())))?;
+        tracing::info!(backup = %name, protected, "ochrana zálohy změněna");
+        Ok(metadata)
+    }
+
     pub fn delete_backup(&self, name: &str) -> Result<bool, BackupError> {
         validate_backup_name(name)?;
+        // Chráněnou zálohu nesmaže ani ruční smazání;
+        // admin musí nejdřív výslovně zrušit ochranu.
+        if self
+            .list_backups()
+            .iter()
+            .any(|backup| backup.name == name && backup.protected)
+        {
+            return Err(BackupError::Protected(name.to_owned()));
+        }
         let mut deleted = false;
         for extension in ["zip", "json"] {
             let path = self.backup_dir.join(format!("{name}.{extension}"));
@@ -303,8 +361,18 @@ impl BackupManager {
     }
 
     fn rotate_backups(&self) -> Result<(), BackupError> {
+        // Chráněné zálohy rotace nikdy nemaže a nepočítají
+        // se do stropu `max_backups` (drží se navíc).
         let backups = self.list_backups();
-        for old in backups.iter().skip(self.max_backups) {
+        let mut kept_unprotected = 0usize;
+        for old in &backups {
+            if old.protected {
+                continue;
+            }
+            kept_unprotected += 1;
+            if kept_unprotected <= self.max_backups {
+                continue;
+            }
             // Název z metadat nesmí uniknout z backup adresáře.
             if validate_backup_name(&old.name).is_ok() {
                 self.delete_backup(&old.name)?;
@@ -622,6 +690,43 @@ mod tests {
     }
 
     #[test]
+    fn protected_backup_survives_rotation_and_delete() {
+        let (dir, manager) = fixture(2);
+        let first = manager.create_backup("one").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let protected = manager
+            .set_backup_protected(&first.name, true, "admin@example.com")
+            .unwrap();
+        assert!(protected.protected);
+        assert_eq!(protected.protected_by, "admin@example.com");
+        assert!(protected.protected_at_ms > 0);
+        for reason in ["two", "three", "four"] {
+            manager.create_backup(reason).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let backups = manager.list_backups();
+        // 2 nechráněné podle stropu + chráněná navíc.
+        assert_eq!(backups.len(), 3);
+        assert!(backups.iter().any(|b| b.name == first.name && b.protected));
+        // Ruční smazání chráněné zálohy se odmítne.
+        assert!(matches!(
+            manager.delete_backup(&first.name),
+            Err(BackupError::Protected(_))
+        ));
+        // Po zrušení ochrany smazat jde; neznámá záloha 404.
+        let unprotected = manager
+            .set_backup_protected(&first.name, false, "admin@example.com")
+            .unwrap();
+        assert!(!unprotected.protected);
+        assert!(manager.delete_backup(&first.name).unwrap());
+        assert!(matches!(
+            manager.set_backup_protected("backup_missing", true, "a"),
+            Err(BackupError::NotFound(_))
+        ));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn restore_rejects_traversal_and_unsafe_archive() {
         let (dir, manager) = fixture(10);
         assert!(matches!(
@@ -655,6 +760,9 @@ mod tests {
             compressed: true,
             format: "zip".to_owned(),
             files: vec!["data/".to_owned()],
+            protected: false,
+            protected_at_ms: 0,
+            protected_by: String::new(),
         };
         std::fs::write(
             backup_dir.join("backup_evil.json"),

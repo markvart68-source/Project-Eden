@@ -428,6 +428,35 @@ town_history_enabled = true
 town_history_keep = 20
 town_history_max_age_days = 30
 town_history_min_interval_secs = 600
+# Karanténa měst: poškozené současné město se před
+# přepsáním platným městem zkopíruje do <město>.quarantine/
+# s důvodem (unparseable/conflict), časem a SHA-256;
+# obnovení/smazání jen plný admin v dashboardu s auditem,
+# úklid karanténu nikdy nemaže. false = vědomé vypnutí.
+# EN: Town quarantine: a corrupt current town is copied to
+# EN: <town>.quarantine/ with reason, time and SHA-256
+# EN: before being overwritten; restore/delete is full
+# EN: admin only with audit, cleanup never deletes it.
+town_quarantine_enabled = true
+# Pending fronta měst: veřejný upload ke schválení adminem
+# a herní uložení při konfliktu (session konflikt /
+# nesouhlasící WholeLandToken) místo okamžitého přepsání.
+# Obojí výchozí vypnuté. Stropy: položek na hráče / celkem
+# / celkových MiB (0 = bez stropu), expirace ve dnech
+# (0 = neexpiruje). Schválení validuje přes town_store a
+# před zápisem zálohuje současné město.
+# EN: Pending town queue: public uploads awaiting admin
+# EN: approval and conflicting game saves instead of an
+# EN: immediate overwrite. Both off by default. Caps:
+# EN: per player / total / total MiB (0 = no cap), expiry
+# EN: in days (0 = never). Approval validates via
+# EN: town_store and backs up the current town first.
+public_town_upload_require_approval = false
+town_pending_game_conflict_enabled = false
+town_pending_max_per_player = 3
+town_pending_max_total = 100
+town_pending_max_total_mb = 100
+town_pending_ttl_days = 7
 # Adresář se sprite katalogem a obrázky pro town viewer
 # v dashboardech (sprite_catalog.json + buildings/…, lite/…
 # ve struktuře normal serveru, například kopie webpanel/data).
