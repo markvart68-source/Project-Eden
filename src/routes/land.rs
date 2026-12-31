@@ -15,8 +15,8 @@ use prost::Message;
 
 use super::common::{
     LAND_UPDATE_RESPONSE, authenticate, bad_token, blocking, decode_request_body, internal_error,
-    missing_token, not_found_mayhem, now_ms, protobuf_response, request_token, xml_error,
-    xml_response,
+    missing_token, not_found_mayhem, now_ms, protobuf_bytes, protobuf_response, request_token,
+    xml_error, xml_response,
 };
 use super::event::clear_events_file;
 use crate::app::AppState;
@@ -230,6 +230,42 @@ async fn get_land(
             Ok(bytes) if !bytes.is_empty() => bytes,
             _ => return land_not_found(),
         };
+        // Souhrn akcí přátel z DB/.events (allFriendActionsCount)
+        // se plní i vlastníkovi při načtení vlastního města,
+        // ne jen návštěvě přítele.
+        let summary = crate::friend_visits::get_friend_actions_summary(
+            &state.db,
+            &state.config.data_directory,
+            &owner_mayhem_id,
+        );
+        let friend_actions = data::land_message::FriendActionCount {
+            time: Some(summary.last_action_time),
+            count: Some(summary.total_actions as i32),
+            ..Default::default()
+        };
+        // Dávka 5: vlastní město bez dekódování a re-enkódování
+        // (protoland_raw_enabled, výchozí vypnuté). Uložené
+        // bajty se pošlou jak jsou, jen se na úrovni drátů
+        // nahradí id a allFriendActionsCount; neznámá pole
+        // novějšího klienta se zachovají. Poškozený drátový
+        // formát spadne na dekódovací cestu níže, která ho
+        // odmítne jako dosud. Návštěva přítele raw cestu
+        // nepoužívá (doplňuje se seznam návštěvníků).
+        if is_own_land && state.config.protoland_raw_enabled {
+            match crate::land_wire::patch_own_land(&bytes, &land_id, &friend_actions) {
+                Some(patched) => {
+                    crate::metrics::record_protoland_raw("hit");
+                    return protobuf_bytes(patched);
+                }
+                None => {
+                    crate::metrics::record_protoland_raw("fallback");
+                    tracing::warn!(
+                        land_id,
+                        "raw protoland: drátový formát města není v pořádku, dekóduji jako dosud"
+                    );
+                }
+            }
+        }
         let mut land = match data::LandMessage::decode(&bytes[..]) {
             Ok(land) => land,
             Err(err) => {
@@ -253,20 +289,8 @@ async fn get_land(
                 }
             }
             land.friend_list_data = visitor_friend_list(&state, &owner_mayhem_id);
-            // Souhrn akcí přátel z DB/.events (allFriendActionsCount).
-            let summary = crate::friend_visits::get_friend_actions_summary(
-                &state.db,
-                &state.config.data_directory,
-                &owner_mayhem_id,
-            );
-            if summary.total_actions > 0 {
-                land.all_friend_actions_count = Some(data::land_message::FriendActionCount {
-                    time: Some(summary.last_action_time),
-                    count: Some(summary.total_actions as i32),
-                    ..Default::default()
-                });
-            }
         }
+        land.all_friend_actions_count = Some(friend_actions);
         protobuf_response(&land)
     })
     .await
@@ -285,18 +309,11 @@ fn visitor_friend_list(
     state: &AppState,
     owner_mayhem_id: &str,
 ) -> Vec<data::land_message::FriendListData> {
-    let path =
-        crate::mayhem_id::player_file(&state.config.data_directory, owner_mayhem_id, "events");
-    let events = match path.as_deref().map(std::fs::read) {
-        Some(Ok(bytes)) => match data::EventsMessage::decode(&bytes[..]) {
-            Ok(events) => events,
-            Err(err) => {
-                tracing::warn!(%err, "events soubor nelze dekódovat");
-                data::EventsMessage::default()
-            }
-        },
-        _ => data::EventsMessage::default(),
-    };
+    let events = crate::friend_events::load_events(
+        &state.config.data_directory,
+        owner_mayhem_id,
+        super::common::now_secs(),
+    );
     let mut visitors: Vec<String> = Vec::new();
     // Návštěvníci z FriendVisits (modul 20) i z .events souboru.
     for visit in crate::friend_visits::get_friend_visitors(&state.db, owner_mayhem_id, 50) {
@@ -304,7 +321,7 @@ fn visitor_friend_list(
             visitors.push(visit.visitor_mayhem_id);
         }
     }
-    for event in events.event {
+    for event in events {
         if let Some(from) = event.from_player_id
             && !visitors.contains(&from)
         {
@@ -326,7 +343,11 @@ fn visitor_friend_list(
 /// POST/PUT protoland – uloží raw LandMessage. Na rozdíl od
 /// originálu se obsah validuje a zapisuje atomicky (viz
 /// town_store): poškozené/prázdné tělo existující město
-/// nepřepíše. WholeLandToken se jako v originálu neověřuje.
+/// nepřepíše. WholeLandToken (hlavička `land-update-token`)
+/// se výchozí jako v originálu neověřuje – chybějící/
+/// nesouhlasící se jen zaloguje; vynutit jde opt-in přes
+/// `enforce_whole_land_token_on_save` (dávka 4), až po
+/// ověření v logu, že ho klient posílá konzistentně.
 async fn save_land(
     State(state): State<AppState>,
     AxumPath(land_id): AxumPath<String>,
@@ -347,6 +368,40 @@ async fn save_land(
         };
         if user.user_access_token.as_deref() != Some(token.as_str()) {
             return bad_token();
+        }
+        // WholeLandToken z hlavičky land-update-token
+        // (stejná hlavička jako extraLandUpdate).
+        let whole_land_token = headers
+            .get("land-update-token")
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.is_empty());
+        let whole_land_ok = whole_land_token.is_some()
+            && user
+                .whole_land_token
+                .as_deref()
+                .is_some_and(|stored| !stored.is_empty() && Some(stored) == whole_land_token);
+        if !whole_land_ok {
+            if state.config.enforce_whole_land_token_on_save {
+                tracing::warn!(
+                    mayhem_id = land_id,
+                    present = whole_land_token.is_some(),
+                    "uložení města odmítnuto: WholeLandToken chybí/nesouhlasí (vynuceno konfigurací)"
+                );
+                return xml_error(
+                    StatusCode::BAD_REQUEST,
+                    400,
+                    "BAD_REQUEST",
+                    "Invalid WholeLandToken for specified MayhemId",
+                );
+            }
+            // Režim pozorování: z logu jde ověřit, jestli
+            // klient token posílá konzistentně, než se
+            // vynucení zapne. Hodnota tokenu se neloguje.
+            tracing::info!(
+                mayhem_id = land_id,
+                present = whole_land_token.is_some(),
+                "uložení města bez platného WholeLandToken (nevynuceno, pokračuji jako originál)"
+            );
         }
 
         let save_path: PathBuf = match user.land_save_path.filter(|p| !p.is_empty()) {

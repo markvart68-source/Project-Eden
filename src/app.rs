@@ -21,7 +21,6 @@ use axum::{Json, Router};
 use serde::Serialize;
 use tower_http::compression::CompressionLayer;
 use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
-use tower_http::cors::CorsLayer;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::trace::{MakeSpan, TraceLayer};
 
@@ -121,6 +120,10 @@ pub struct AppState {
     /// Agregace neznámých cest a počítadla telemetrie
     /// (viz [`crate::diagnostics`]); jen v paměti.
     pub diagnostics: Arc<crate::diagnostics::Diagnostics>,
+    /// Semafor souběžnosti herních požadavků
+    /// (`game_max_concurrent_requests`, dávka 4); `None`
+    /// při hodnotě 0 = bez limitu.
+    pub game_semaphore: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 impl AppState {
@@ -136,6 +139,11 @@ impl AppState {
         let town_cache_mb = config.town_cache_mb;
         let client_disconnects =
             Arc::new(crate::client_disconnect::ClientDisconnectTracker::from_config(&config));
+        let game_semaphore = (config.game_max_concurrent_requests > 0).then(|| {
+            Arc::new(tokio::sync::Semaphore::new(
+                config.game_max_concurrent_requests as usize,
+            ))
+        });
         let mods = Arc::new(crate::mods::ModsManager::new(
             config.mods_enabled,
             config.mods_directory.clone(),
@@ -182,6 +190,7 @@ impl AppState {
             client_disconnects,
             mods,
             diagnostics: Arc::new(crate::diagnostics::Diagnostics::default()),
+            game_semaphore,
         };
         // Diagnostický snímek pro crash dump: jen počty a
         // stavy, nikdy tokeny, hesla ani e-maily hráčů.
@@ -245,6 +254,7 @@ pub fn router(state: AppState) -> Router {
             state.clone(),
             dashboard_guard_middleware,
         ))
+        .layer(from_fn_with_state(state.clone(), game_guard_middleware))
         .layer(from_fn_with_state(state.clone(), rate_limit_middleware))
         .layer(from_fn_with_state(state.clone(), metrics_middleware))
         .layer(
@@ -259,8 +269,10 @@ pub fn router(state: AppState) -> Router {
                     .and(NotForAcceptRanges),
             ),
         )
-        // Originál posílá Access-Control-Allow-Origin: * pro herní klient.
-        .layer(CorsLayer::permissive())
+        // CORS jen na herní cesty (dávka 4): originál posílal
+        // Access-Control-Allow-Origin: * všude, dashboardy
+        // ale běží na stejném originu a CORS nepotřebují.
+        .layer(from_fn(game_cors_middleware))
         .layer(PropagateRequestIdLayer::x_request_id())
         .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
         .layer(TraceLayer::new_for_http().make_span_with(RedactedMakeSpan))
@@ -282,6 +294,118 @@ pub fn service(state: AppState) -> AppService {
     )
 }
 
+/// Cesty s CORS hlavičkami: herní API a avatary (obrázek
+/// může načítat cizí stránka/klient). Dashboardy, userdash,
+/// public, DLC, health ani metriky CORS nemají.
+fn is_cors_path(path: &str) -> bool {
+    crate::rate_limit::is_game_api_path(path)
+        || crate::rate_limit::is_code_send_path(path)
+        || path == "/avatar"
+        || path.starts_with("/avatar/")
+        || path.starts_with("/rest/agerequirements")
+}
+
+/// CORS jen pro herní cesty (dávka 4, dřív permissive
+/// všude): preflight `OPTIONS` na herní cestě odpoví 204,
+/// odpověď dostane `Access-Control-Allow-Origin: *` jako
+/// originál. Mimo herní cesty se žádné CORS hlavičky
+/// nepřidávají a preflight spadne do routeru (404/405).
+async fn game_cors_middleware(request: Request, next: Next) -> Response {
+    if !is_cors_path(request.uri().path()) {
+        return next.run(request).await;
+    }
+    let is_preflight = request.method() == axum::http::Method::OPTIONS
+        && request.headers().contains_key(header::ORIGIN)
+        && request
+            .headers()
+            .contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
+    let mut response = if is_preflight {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        next.run(request).await
+    };
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+        (
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            "GET, POST, PUT, DELETE, OPTIONS",
+        ),
+        (
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            "authorization, content-type, nucleus_token, mh_auth_params, \
+             land-update-token, x-auth-token, if-none-match",
+        ),
+        (
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            "etag, retry-after, x-request-id",
+        ),
+        (header::ACCESS_CONTROL_MAX_AGE, "86400"),
+    ] {
+        headers.insert(name, axum::http::HeaderValue::from_static(value));
+    }
+    response
+}
+
+/// Timeout a limit souběžnosti herních požadavků (dávka 4,
+/// config `game_request_timeout_secs` /
+/// `game_max_concurrent_requests`, 0 = vypnuto). Platí jen
+/// na herní API a odesílání ověřovacích kódů; DLC
+/// stahování (dlouhé) ani dashboardy se neomezují.
+/// Překročená souběžnost = 503, timeout = 504, obojí
+/// s `Retry-After`. Při timeoutu se handler future zahodí;
+/// případná spawn_blocking práce doběhne na pozadí.
+async fn game_guard_middleware(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let path = request.uri().path().to_owned();
+    if !crate::rate_limit::is_game_api_path(&path) && !crate::rate_limit::is_code_send_path(&path) {
+        return next.run(request).await;
+    }
+    let _permit = match &state.game_semaphore {
+        Some(semaphore) => match Arc::clone(semaphore).try_acquire_owned() {
+            Ok(permit) => Some(permit),
+            Err(_) => {
+                tracing::warn!(path, "limit souběžnosti herních požadavků, vracím 503");
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [(header::RETRY_AFTER, "1")],
+                    "Too many concurrent game requests",
+                )
+                    .into_response();
+            }
+        },
+        None => None,
+    };
+    let timeout_secs = state.config.game_request_timeout_secs;
+    if timeout_secs == 0 {
+        return next.run(request).await;
+    }
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(timeout_secs),
+        next.run(request),
+    )
+    .await
+    {
+        Ok(response) => response,
+        Err(_) => {
+            tracing::warn!(
+                path,
+                timeout_secs,
+                "herní požadavek překročil timeout, vracím 504"
+            );
+            (
+                StatusCode::GATEWAY_TIMEOUT,
+                [(header::RETRY_AFTER, "1")],
+                "Game request timed out",
+            )
+                .into_response()
+        }
+    }
+}
+
 /// Limity těžkých dashboard endpointů (viz
 /// [`crate::dashboard_guard`]): rate limit na aktéra
 /// (otisk session cookie / admin klíče, jinak IP) a semafor
@@ -298,7 +422,7 @@ async fn dashboard_guard_middleware(
     else {
         return next.run(request).await;
     };
-    let actor = dashboard_actor_key(&request);
+    let actor = dashboard_actor_key(&state, &request);
     match state.dashboard_guard.check(category, &actor) {
         Ok(_permit) => next.run(request).await,
         Err(rejection) => {
@@ -332,7 +456,7 @@ async fn dashboard_guard_middleware(
 
 /// Klíč aktéra pro limity dashboardu: otisk session cookie
 /// nebo admin klíče (hodnoty se nikam neukládají), jinak IP.
-fn dashboard_actor_key(request: &Request) -> String {
+fn dashboard_actor_key(state: &AppState, request: &Request) -> String {
     use sha2::{Digest, Sha256};
     let headers = request.headers();
     let secret = crate::routes::dashboard::cookie_value(headers, "adminSession")
@@ -352,7 +476,11 @@ fn dashboard_actor_key(request: &Request) -> String {
         .copied();
     format!(
         "ip:{}",
-        crate::rate_limit::client_ip(headers, connect_info.as_ref())
+        crate::rate_limit::client_ip(
+            headers,
+            connect_info.as_ref(),
+            &state.config.trusted_proxies
+        )
     )
 }
 
@@ -375,7 +503,11 @@ async fn rate_limit_middleware(
             .extensions()
             .get::<ConnectInfo<SocketAddr>>()
             .copied();
-        let ip = crate::rate_limit::client_ip(request.headers(), connect_info.as_ref());
+        let ip = crate::rate_limit::client_ip(
+            request.headers(),
+            connect_info.as_ref(),
+            &state.config.trusted_proxies,
+        );
         let retry_after = if is_code {
             let key = format!("code-ip:{ip}");
             state
@@ -496,6 +628,7 @@ async fn metrics_middleware(
         let ip_hash = crate::client_disconnect::hash_key(&crate::rate_limit::client_ip(
             headers,
             connect_info.as_ref(),
+            &state.config.trusted_proxies,
         ));
         (
             session_key,

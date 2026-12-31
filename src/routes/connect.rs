@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use axum::Router;
 use axum::extract::{ConnectInfo, Extension, Query, State};
@@ -90,7 +90,11 @@ fn sig_string(sig: &Value, key: &str) -> Option<String> {
 }
 
 /// Inicializace souborů nového hráče jako initializePlayerData:
-/// land zkopírovaný z prvního nalezeného template, donuty
+/// land podle `new_player_town_template` (dávka 5: výchozí
+/// vlastní minimální šablona serveru, ne kopie města jiného
+/// hráče jako originál; `copy` původní chování vrací pro
+/// provozovatele s vědomě připraveným vzorovým městem,
+/// `empty` nechá město vytvořit klient), donuty
 /// inicializované přes currency_store (donuts.txt + .currency).
 /// Vrací (landSavePath, currencySavePath) jako posix cesty.
 pub(crate) fn initialize_player_data(
@@ -103,43 +107,60 @@ pub(crate) fn initialize_player_data(
     let currency_path = player_dir.join(format!("{mayhem_id}.currency"));
     let result = (|| -> std::io::Result<()> {
         std::fs::create_dir_all(&player_dir)?;
-        // Template: první adresář s <dir>.land (originál bral pořadí
-        // readdir, tady deterministicky seřazené).
-        let mut template: Option<PathBuf> = None;
-        let mut dirs: Vec<PathBuf> = std::fs::read_dir(data_dir)
-            .map(|entries| {
-                entries
-                    .filter_map(|entry| entry.ok().map(|e| e.path()))
-                    .filter(|path| path.is_dir())
-                    .collect()
-            })
-            .unwrap_or_default();
-        dirs.sort();
-        for dir in dirs {
-            if dir == player_dir {
-                continue;
+        let land_bytes = match state.config.new_player_town_template {
+            crate::config::NewPlayerTownTemplate::Minimal => {
+                tracing::info!(mayhem_id, "land inicializován z minimální šablony serveru");
+                crate::land_wire::minimal_town_bytes(mayhem_id, None)
             }
-            if let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
-                let candidate = dir.join(format!("{name}.land"));
-                if candidate.is_file() {
-                    template = Some(candidate);
-                    break;
+            crate::config::NewPlayerTownTemplate::Empty => {
+                tracing::info!(
+                    mayhem_id,
+                    "land inicializován prázdný (město vytvoří klient)"
+                );
+                Vec::new()
+            }
+            crate::config::NewPlayerTownTemplate::Copy => {
+                // Původní chování originálu: první adresář
+                // s <dir>.land (originál bral pořadí readdir,
+                // tady deterministicky seřazené). Jen na
+                // výslovnou volbu provozovatele – jinak by
+                // nový hráč zdědil cizí město.
+                let mut template: Option<PathBuf> = None;
+                let mut dirs: Vec<PathBuf> = std::fs::read_dir(data_dir)
+                    .map(|entries| {
+                        entries
+                            .filter_map(|entry| entry.ok().map(|e| e.path()))
+                            .filter(|path| path.is_dir())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                dirs.sort();
+                for dir in dirs {
+                    if dir == player_dir {
+                        continue;
+                    }
+                    if let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
+                        let candidate = dir.join(format!("{name}.land"));
+                        if candidate.is_file() {
+                            template = Some(candidate);
+                            break;
+                        }
+                    }
+                }
+                match template {
+                    Some(template_path) => {
+                        tracing::info!(mayhem_id, template = %template_path.display(), "land inicializován z template (copy)");
+                        std::fs::read(&template_path)?
+                    }
+                    None => {
+                        tracing::warn!(mayhem_id, "žádný template land, vytvářím minimální");
+                        crate::land_wire::minimal_town_bytes(mayhem_id, None)
+                    }
                 }
             }
-        }
-        match template {
-            Some(template_path) => {
-                let template_bytes = std::fs::read(&template_path)?;
-                crate::town_store::atomic_write(&land_path, &template_bytes)
-                    .map_err(|err| std::io::Error::other(err.to_string()))?;
-                tracing::info!(mayhem_id, template = %template_path.display(), "land inicializován z template");
-            }
-            None => {
-                tracing::warn!(mayhem_id, "žádný template land, vytvářím prázdný");
-                crate::town_store::atomic_write(&land_path, &[])
-                    .map_err(|err| std::io::Error::other(err.to_string()))?;
-            }
-        }
+        };
+        crate::town_store::atomic_write(&land_path, &land_bytes)
+            .map_err(|err| std::io::Error::other(err.to_string()))?;
         // Donuty: donuts.txt + .currency se starting_donuts.
         crate::currency_store::load(mayhem_id, &currency_path, state.config.starting_donuts)?;
         Ok(())
@@ -238,8 +259,12 @@ fn track_session(state: &AppState, headers: &HeaderMap, user: &UserRecord) {
 /// IP klienta pro přehled přihlášení: `x-forwarded-for` za
 /// proxy, jinak adresa spojení (stejně jako rate limiting).
 /// Neznámá IP (testy bez spojení) = prázdný řetězec.
-fn client_ip(headers: &HeaderMap, connect_info: Option<&ConnectInfo<SocketAddr>>) -> String {
-    let ip = crate::rate_limit::client_ip(headers, connect_info);
+fn client_ip(
+    state: &AppState,
+    headers: &HeaderMap,
+    connect_info: Option<&ConnectInfo<SocketAddr>>,
+) -> String {
+    let ip = crate::rate_limit::client_ip(headers, connect_info, &state.config.trusted_proxies);
     if ip == "direct" { String::new() } else { ip }
 }
 
@@ -512,6 +537,269 @@ fn register_email_account(
     .map(|user| (user, "created"))
 }
 
+fn account_file_path(
+    state: &AppState,
+    user: &UserRecord,
+    stored: Option<&String>,
+    extension: &str,
+) -> Option<PathBuf> {
+    stored
+        .filter(|path| !path.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            user.mayhem_id.as_deref().and_then(|mayhem_id| {
+                crate::mayhem_id::player_file(&state.config.data_directory, mayhem_id, extension)
+            })
+        })
+}
+
+fn town_level(bytes: &[u8]) -> Option<u32> {
+    let land = crate::town_store::validate_town(bytes).ok()?;
+    land.user_data
+        .as_ref()
+        .and_then(|user| user.level)
+        .or_else(|| {
+            land.friend_data
+                .as_ref()
+                .and_then(|friend| friend.level)
+                .and_then(|level| u32::try_from(level).ok())
+        })
+}
+
+fn town_is_minimal(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return true;
+    }
+    let Ok(land) = crate::town_store::validate_town(bytes) else {
+        return false;
+    };
+    town_level(bytes).unwrap_or_default() <= 1
+        && land.building_data.is_empty()
+        && land.character_data.is_empty()
+        && land.job_data.is_empty()
+        && land.quest_data.is_empty()
+        && land.inventory_item_data.is_empty()
+}
+
+fn copy_account_file(source: &Path, target: &Path) -> std::io::Result<bool> {
+    if !source.is_file() || source == target {
+        return Ok(false);
+    }
+    let bytes = std::fs::read(source)?;
+    crate::town_store::atomic_write(target, &bytes)
+        .map_err(|err| std::io::Error::other(err.to_string()))?;
+    Ok(true)
+}
+
+/// Sloučí město anonymního účtu zařízení do registrovaného
+/// účtu po ověření kódu v `mobile_ea_account`.
+///
+/// Reálný klient 4.69.5 při `prog_reg=true` neposílá `sig`
+/// ani `advertisingId`, takže registrace existujícího
+/// e-mailu skončí 409 a anonymní město se v tu chvíli
+/// převést nemůže. Zařízení se prozradí až v zakódovaném
+/// `sig` při přihlášení (`email`, `cred`, `advertisingId`)
+/// a následný grant je `add_authenticator`. Teprve tady,
+/// po ověření kódu, je bezpečné město převést.
+///
+/// Přepíše se jen chybějící/prázdné/minimální registrované
+/// město, případně čerstvé město do úrovně 2 vzniklé až po
+/// posledním uložení pokročilejšího anonymního města (stav
+/// po prvním přihlášení bez sloučení). Před přepisem se
+/// registrované město zálohuje. Dvě pokročilá města se
+/// nikdy tiše nepřepíšou: vazba zařízení zůstane
+/// anonymnímu účtu a konflikt se zaloguje/audituje.
+fn merge_anonymous_town(
+    state: &AppState,
+    registered: &UserRecord,
+    advertising_id: &str,
+) -> &'static str {
+    let anonymous = match state.db.anonymous_user_by_advertising_id(advertising_id) {
+        Ok(Some(user)) => user,
+        Ok(None) => return "no_anonymous",
+        Err(err) => {
+            tracing::error!(%err, "dotaz na anonymní účet zařízení selhal");
+            return "failed";
+        }
+    };
+    let (Some(registered_id), Some(anonymous_id)) =
+        (registered.mayhem_id.clone(), anonymous.mayhem_id.clone())
+    else {
+        return "failed";
+    };
+    if registered_id == anonymous_id {
+        return "same_account";
+    }
+    let Some(source_land) =
+        account_file_path(state, &anonymous, anonymous.land_save_path.as_ref(), "land")
+    else {
+        return "failed";
+    };
+    let Some(target_land) = account_file_path(
+        state,
+        registered,
+        registered.land_save_path.as_ref(),
+        "land",
+    ) else {
+        return "failed";
+    };
+    let source_bytes = match std::fs::read(&source_land) {
+        Ok(bytes) if !bytes.is_empty() => bytes,
+        Ok(_) => return "no_anonymous_town",
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return "no_anonymous_town";
+        }
+        Err(err) => {
+            tracing::error!(%err, anonymous_id, "čtení anonymního města selhalo");
+            return "failed";
+        }
+    };
+    if crate::town_store::validate_town(&source_bytes).is_err() {
+        tracing::warn!(anonymous_id, "anonymní město nelze dekódovat, neslučuji");
+        return "failed";
+    }
+    let target_bytes = std::fs::read(&target_land).unwrap_or_default();
+    let source_level = town_level(&source_bytes).unwrap_or_default();
+    let target_level = town_level(&target_bytes).unwrap_or_default();
+    let target_is_fresh_early_town = target_level <= 2
+        && source_level > target_level
+        && std::fs::metadata(&target_land)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .zip(
+                std::fs::metadata(&source_land)
+                    .and_then(|meta| meta.modified())
+                    .ok(),
+            )
+            .is_some_and(|(target_modified, source_modified)| target_modified >= source_modified);
+    if !town_is_minimal(&target_bytes) && !target_is_fresh_early_town {
+        tracing::warn!(
+            registered_id,
+            anonymous_id,
+            registered_level = target_level,
+            anonymous_level = source_level,
+            "sloučení měst přeskočeno: registrovaný účet už má vlastní pokročilé město"
+        );
+        crate::verification::audit(
+            state,
+            "account_merge",
+            "game",
+            Some(&registered_id),
+            "conflict_both_towns",
+        );
+        return "conflict_both_towns";
+    }
+
+    if !target_bytes.is_empty() {
+        if let Err(err) = crate::town_backup::backup_town_file(
+            &target_land,
+            state.config.town_backup_keep,
+            state.config.town_backup_max_age_days,
+        ) {
+            tracing::error!(%err, registered_id, "záloha města před sloučením selhala");
+            return "failed";
+        }
+        crate::town_history::record_version_best_effort(
+            &target_land,
+            &target_bytes,
+            crate::town_history::TownVersionSource::AccountMerge,
+            state.config.town_history_limits(),
+        );
+    }
+    if let Err(err) = crate::town_store::save_town(&target_land, &source_bytes) {
+        tracing::error!(%err, registered_id, anonymous_id, "uložení sloučeného města selhalo");
+        return "failed";
+    }
+    if registered.land_save_path.as_deref() != Some(target_land.to_string_lossy().as_ref())
+        && let Err(err) = state
+            .db
+            .update_land_save_path(&registered_id, &target_land.to_string_lossy())
+    {
+        tracing::warn!(%err, registered_id, "uložení LandSavePath po sloučení selhalo");
+    }
+
+    // Měna, donuty a avatar patří k městu hráče. Chyba
+    // vedlejšího souboru už převedené město nevrací zpět,
+    // jen se zaloguje.
+    if let (Some(source_currency), Some(target_currency)) = (
+        account_file_path(
+            state,
+            &anonymous,
+            anonymous.currency_save_path.as_ref(),
+            "currency",
+        ),
+        account_file_path(
+            state,
+            registered,
+            registered.currency_save_path.as_ref(),
+            "currency",
+        ),
+    ) {
+        match copy_account_file(&source_currency, &target_currency) {
+            Ok(true)
+                if registered.currency_save_path.as_deref()
+                    != Some(target_currency.to_string_lossy().as_ref()) =>
+            {
+                if let Err(err) = state
+                    .db
+                    .update_currency_save_path(&registered_id, &target_currency.to_string_lossy())
+                {
+                    tracing::warn!(%err, registered_id, "uložení CurrencySavePath po sloučení selhalo");
+                }
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::warn!(%err, registered_id, anonymous_id, "kopie měny při sloučení selhala");
+            }
+        }
+        if let (Some(source_dir), Some(target_dir)) =
+            (source_currency.parent(), target_currency.parent())
+            && let Err(err) = copy_account_file(
+                &source_dir.join("donuts.txt"),
+                &target_dir.join("donuts.txt"),
+            )
+        {
+            tracing::warn!(%err, registered_id, anonymous_id, "kopie donutů při sloučení selhala");
+        }
+    }
+    if let (Some(source_dir), Some(target_dir)) = (
+        crate::mayhem_id::player_dir(&state.config.data_directory, &anonymous_id),
+        crate::mayhem_id::player_dir(&state.config.data_directory, &registered_id),
+    ) {
+        for extension in ["png", "jpg", "jpeg", "webp"] {
+            let source = source_dir.join(format!("avatar.{extension}"));
+            let target = target_dir.join(format!("avatar.{extension}"));
+            if source.is_file() && !target.exists() {
+                if let Err(err) = copy_account_file(&source, &target) {
+                    tracing::warn!(%err, registered_id, anonymous_id, "kopie avataru při sloučení selhala");
+                }
+                break;
+            }
+        }
+    }
+
+    state.town_cache.invalidate(&registered_id);
+    state.town_cache.invalidate(&anonymous_id);
+    if let Err(err) = state.db.clear_advertising_id(&anonymous_id) {
+        tracing::error!(%err, anonymous_id, "odpojení zařízení od anonymního účtu selhalo");
+    }
+    tracing::info!(
+        registered_id,
+        anonymous_id,
+        anonymous_level = source_level,
+        registered_level_before = target_level,
+        "anonymní město sloučeno do registrovaného účtu"
+    );
+    crate::verification::audit(
+        state,
+        "account_merge",
+        "game",
+        Some(&registered_id),
+        "merged_anonymous_town",
+    );
+    "merged_anonymous_town"
+}
+
 /// GET /connect/auth – OAuth-like vydání code/lnglv_token.
 async fn auth(
     State(state): State<AppState>,
@@ -519,7 +807,7 @@ async fn auth(
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    let ip = client_ip(&headers, connect_info.as_ref().map(|ext| &ext.0));
+    let ip = client_ip(&state, &headers, connect_info.as_ref().map(|ext| &ext.0));
     let Some(response_type) = query.get("response_type").cloned() else {
         return message(StatusCode::BAD_REQUEST, "Missing field: response_type");
     };
@@ -663,12 +951,13 @@ async fn auth(
                     return internal_error();
                 }
             };
+            let mut code_verified = false;
             if crate::verification::configured(&state) {
                 let Some(cred) = cred.as_deref().filter(|v| !v.trim().is_empty()) else {
                     return message(StatusCode::BAD_REQUEST, "Invalid code");
                 };
                 match crate::verification::verify_code(&state, &email, cred).await {
-                    crate::db::VerificationCodeResult::Valid => {}
+                    crate::db::VerificationCodeResult::Valid => code_verified = true,
                     crate::db::VerificationCodeResult::Expired => {
                         return message(StatusCode::BAD_REQUEST, "Code expired");
                     }
@@ -678,13 +967,43 @@ async fn auth(
                     _ => return message(StatusCode::BAD_REQUEST, "Invalid code"),
                 }
             }
-            if let Some(advertising_id) = &advertising_id
-                && user.advertising_id.as_deref() != Some(advertising_id.as_str())
-                && let Err(err) = state
-                    .db
-                    .update_advertising_id_by_email(&email, advertising_id)
-            {
-                tracing::warn!(%err, "aktualizace AdvertisingId selhala");
+            if let Some(advertising_id) = &advertising_id {
+                // Zařízení z `sig` může patřit anonymnímu
+                // účtu s městem. Po ověření kódu se město
+                // sloučí; bez ověření se vazba zařízení
+                // registrovanému účtu nepředá, aby pouhé
+                // tvrzení e-mailu nemohlo převzít cizí město.
+                let outcome = if code_verified {
+                    merge_anonymous_town(&state, &user, advertising_id)
+                } else {
+                    match state.db.anonymous_user_by_advertising_id(advertising_id) {
+                        Ok(Some(anonymous)) if anonymous.mayhem_id != user.mayhem_id => {
+                            crate::verification::audit(
+                                &state,
+                                "account_merge",
+                                "game",
+                                user.mayhem_id.as_deref(),
+                                "skipped_unverified",
+                            );
+                            "skipped_unverified"
+                        }
+                        Ok(_) => "no_anonymous",
+                        Err(err) => {
+                            tracing::error!(%err, "dotaz na anonymní účet zařízení selhal");
+                            "failed"
+                        }
+                    }
+                };
+                if !matches!(
+                    outcome,
+                    "conflict_both_towns" | "skipped_unverified" | "failed"
+                ) && user.advertising_id.as_deref() != Some(advertising_id.as_str())
+                    && let Err(err) = state
+                        .db
+                        .update_advertising_id_by_email(&email, advertising_id)
+                {
+                    tracing::warn!(%err, "aktualizace AdvertisingId selhala");
+                }
             }
             if let Some(denied) = login_gate(&state, &headers, &ip, &user, "connect_auth") {
                 return denied;
@@ -763,7 +1082,7 @@ async fn token(
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    let ip = client_ip(&headers, connect_info.as_ref().map(|ext| &ext.0));
+    let ip = client_ip(&state, &headers, connect_info.as_ref().map(|ext| &ext.0));
     blocking(move || match query.get("grant_type").map(String::as_str) {
         Some("authorization_code" | "add_authenticator") => {
             let code = query.get("code").cloned().unwrap_or_default();
@@ -802,7 +1121,7 @@ async fn tokeninfo(
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    let ip = client_ip(&headers, connect_info.as_ref().map(|ext| &ext.0));
+    let ip = client_ip(&state, &headers, connect_info.as_ref().map(|ext| &ext.0));
     blocking(move || {
         let access_token = headers
             .get("access_token")

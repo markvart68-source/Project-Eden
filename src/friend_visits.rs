@@ -8,10 +8,7 @@
 
 use std::path::Path;
 
-use prost::Message;
-
 use crate::db::{Database, FriendAction, FriendVisit};
-use crate::proto::data;
 use crate::routes::common::now_secs;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -106,34 +103,22 @@ pub fn get_friend_actions_summary(
         };
     let mut last_action_time = last_action_time.unwrap_or_else(now_secs);
 
-    let events_path = crate::mayhem_id::player_file(data_directory, owner_mayhem_id, "events");
-    if let Some(events_path) = &events_path
-        && let Ok(bytes) = std::fs::read(events_path)
-    {
-        match data::EventsMessage::decode(bytes.as_slice()) {
-            Ok(events) if !events.event.is_empty() => {
-                let file_count = events.event.len() as i64;
-                if file_count > total_actions {
-                    total_actions = file_count;
-                }
-                // Originál četl neexistující `timestamp`; EventMessage
-                // má createdAt/updatedAt, používáme ty.
-                if let Some(last) = events.event.last() {
-                    let event_time = last.updated_at.or(last.created_at).unwrap_or(0);
-                    // createdAt může být v milisekundách; normalizujeme na sekundy.
-                    let event_time = if event_time > 10_000_000_000 {
-                        event_time / 1000
-                    } else {
-                        event_time
-                    };
-                    if event_time > last_action_time {
-                        last_action_time = event_time;
-                    }
-                }
-            }
-            Ok(_) => {}
-            Err(err) => {
-                tracing::warn!(%err, path = %events_path.display(), "events soubor nelze dekódovat");
+    let events = crate::friend_events::load_events(data_directory, owner_mayhem_id, now_secs());
+    if !events.is_empty() {
+        let file_count = events.len() as i64;
+        if file_count > total_actions {
+            total_actions = file_count;
+        }
+        if let Some(last) = events.last() {
+            let event_time = last.updated_at.or(last.created_at).unwrap_or(0);
+            // createdAt může být v milisekundách; normalizujeme na sekundy.
+            let event_time = if event_time > 10_000_000_000 {
+                event_time / 1000
+            } else {
+                event_time
+            };
+            if event_time > last_action_time {
+                last_action_time = event_time;
             }
         }
     }
@@ -159,6 +144,25 @@ pub fn clear_old_friend_actions(db: &Database, days_old: i64) -> usize {
         tracing::error!(%err, days_old, "čištění starých akcí selhalo");
         0
     })
+}
+
+/// Jak dlouho se drží návštěvy/akce přátel v DB (dny).
+pub const FRIEND_VISIT_RETENTION_DAYS: i64 = 90;
+
+/// Pravidelný úklid starých návštěv a akcí přátel
+/// (volá plánovač jednou denně, viz event_schedule).
+pub fn cleanup_old_friend_visits(db: &Database) -> (usize, usize) {
+    let visits = clear_old_friend_visits(db, FRIEND_VISIT_RETENTION_DAYS);
+    let actions = clear_old_friend_actions(db, FRIEND_VISIT_RETENTION_DAYS);
+    if visits > 0 || actions > 0 {
+        tracing::info!(
+            visits,
+            actions,
+            retention_days = FRIEND_VISIT_RETENTION_DAYS,
+            "uklizeny staré návštěvy/akce přátel"
+        );
+    }
+    (visits, actions)
 }
 
 #[cfg(test)]

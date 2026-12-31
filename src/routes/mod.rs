@@ -84,6 +84,16 @@ pub fn router(config: &crate::config::Config) -> Router<AppState> {
         // Stub propojení účtu jako originál: klient volá
         // POST /mh/link/{mayhemId}/users, odpověď je XML
         // <URI>OK</URI> a žádný stav se nemění.
+        // Alias z analýzy klienta, výchozí vypnutý (tvar
+        // odpovědi neověřený, viz identity).
+        .route(
+            "/rest/agerequirements/ip",
+            get(identity::age_requirements_ip_alias),
+        )
+        .route(
+            "/rest/agerequirements/ip/",
+            get(identity::age_requirements_ip_alias),
+        )
         .route("/mh/link/{mayhem_id}/users", post(link_users_stub))
         .route("/mh/link/{mayhem_id}/users/", post(link_users_stub))
         .nest("/mh/games", games_router())
@@ -156,6 +166,10 @@ mod tests;
 mod tests_admin;
 #[cfg(test)]
 mod tests_auth;
+#[cfg(test)]
+mod tests_batch4;
+#[cfg(test)]
+mod tests_batch5;
 #[cfg(test)]
 mod tests_dashboard;
 #[cfg(test)]

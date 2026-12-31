@@ -2,9 +2,19 @@
 //! a modů (jen hlášení, nikdy automatické opravy).
 //!
 //! - Dynamické hledání balíčku SystemMenus z DLC indexů
-//!   provozovatele místo natvrdo staré cesty; při
-//!   nejednoznačnosti se vestavěný title screen mod
-//!   nezapne a důvod se ohlásí (viz [`crate::title_screen_mod`]).
+//!   provozovatele místo natvrdo staré cesty: úplné DLC
+//!   obsahuje mnoho historických revizí, takže rozhodne
+//!   nejnovější index a v něm nejvyšší revize, ale jen
+//!   mezi balíčky, které v DLC fyzicky existují (záznam
+//!   v indexu bez souboru na disku nesmí vyhrát, jinak
+//!   title screen mod nemá s čím sloučit a servíruje jen
+//!   fallback bez ostatních menu). Chybějící cesta
+//!   z nejnovějšího indexu se vrací zvlášť, aby se na ní
+//!   servíroval tentýž sloučený balíček, který klient
+//!   podle indexu stahuje. Jen shoda verze indexu
+//!   i revize na víc existujících cestách je
+//!   nejednoznačnost, při které se vestavěný title screen
+//!   mod nezapne a důvod se ohlásí (viz [`crate::title_screen_mod`]).
 //! - Validátor DLC balíčků jako rozšíření `dlc check`:
 //!   BGrm index (položka `0`), vnořený ZIP (položka `1`),
 //!   shoda názvů index ↔ disk, duplicity, velikosti,
@@ -315,14 +325,29 @@ pub fn current_dlc_revision(dlc_dir: &Path) -> Option<u64> {
 /// Výsledek hledání balíčku SystemMenus v DLC provozovatele.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SystemMenusDiscovery {
-    /// Jednoznačná relativní cesta v DLC složce.
-    Found { relative_path: String },
-    /// Víc různých kandidátů: mod se nesmí zapnout,
-    /// provozovatel musí DLC sjednotit.
+    /// Vybraná relativní cesta v DLC složce: balíček
+    /// v DLC fyzicky existuje, takže se s ním dá
+    /// sloučit override (z nejnovějšího indexu, v něm
+    /// nejvyšší revize, mezi existujícími balíčky).
+    /// `missing_index_paths` = cesty z indexu se stejnou
+    /// nebo vyšší prioritou, jejichž soubor v DLC chybí
+    /// (nejnovější index odkazuje na chybějící balíček):
+    /// klient podle indexu stahuje právě je, takže se na
+    /// nich má servírovat tentýž sloučený balíček
+    /// a override indexy se generují i pro ně.
+    Found {
+        relative_path: String,
+        missing_index_paths: Vec<String>,
+    },
+    /// Víc existujících cest se stejnou nejvyšší verzí
+    /// indexu i revizí: nejde poznat, kterou klient
+    /// stáhne, mod se nesmí zapnout.
     Ambiguous { candidates: Vec<String> },
-    /// Žádný kandidát. `unresolved` = názvy z indexu,
-    /// u kterých nejde určit složku (balíček v DLC chybí
-    /// a index neuvádí `LocalDir`).
+    /// Žádný existující kandidát. `unresolved` = názvy
+    /// z indexu, jejichž balíček v DLC chybí (nebo
+    /// u nich nejde určit složku, protože index neuvádí
+    /// `LocalDir`). Prázdné jen když DLC nemá index ani
+    /// balíček.
     NotFound { unresolved: Vec<String> },
 }
 
@@ -384,72 +409,167 @@ fn is_system_menus_name(basename: &str) -> bool {
     lower.starts_with("systemmenus") && lower.ends_with(".zip")
 }
 
+/// Verze indexu jako porovnatelný klíč (`4.69.5` ->
+/// `[4, 69, 5]`); chybějící části jsou nuly.
+fn index_version_key(version: Option<&str>) -> Option<[u64; 3]> {
+    let version = version?;
+    let mut key = [0u64; 3];
+    for (slot, part) in key.iter_mut().zip(version.split('.')) {
+        *slot = part.parse().ok()?;
+    }
+    Some(key)
+}
+
 /// Najde balíček SystemMenus dynamicky z DLC indexů
 /// provozovatele (a pro určení složky i ze souborů na
-/// disku), místo natvrdo staré cesty. Stejný balíček
-/// uvedený ve víc indexech je jeden kandidát; různé
-/// revize/složky jsou nejednoznačnost.
+/// disku), místo natvrdo staré cesty.
+///
+/// Úplné DLC obsahuje mnoho historických revizí
+/// SystemMenus (každá verze klienta měla vlastní index),
+/// takže víc kandidátů je normální stav, ne chyba.
+/// Rozhodne kandidát z **nejnovějšího indexu** (verze
+/// klienta v názvu indexu; index bez verze, např. hlavní,
+/// je starší než jakýkoli verzovaný), při shodě verze
+/// indexu **nejvyšší revize** balíčku (`-rNNNNN`) — ale
+/// jen mezi balíčky, které v DLC **fyzicky existují**.
+/// Záznam v nejnovějším indexu, jehož soubor na disku
+/// chybí, nesmí vyhrát: title screen mod by neměl
+/// původní balíček ke sloučení a servíroval by jen
+/// fallback bez ostatních menu, který klient stáhne,
+/// ale title screen se nezobrazí (živě alpha.26).
+/// Místo toho vyhraje nejnovější existující revize
+/// a chybějící cesta z indexu se vrátí v
+/// `missing_index_paths`, aby se sloučený balíček
+/// servíroval i na ní a override indexy se generovaly
+/// pro obě revize. Stejný název balíčku existující
+/// v jiné složce, než index uvádí, se použije ke
+/// sloučení přednostně. Když žádný balíček z indexu
+/// neexistuje, rozhodne nejvyšší revize na disku;
+/// bez indexu i balíčku je výsledek `NotFound` bez
+/// `unresolved`. Nejednoznačnost zůstává jen při shodě
+/// verze indexu i revize na víc existujících cestách,
+/// kdy nejde poznat, kterou klient stáhne.
 pub fn discover_system_menus(dlc_dir: &Path) -> SystemMenusDiscovery {
     let indexes = read_dlc_indexes(dlc_dir);
     let on_disk: Vec<String> = scan_dlc_files(dlc_dir)
         .into_iter()
         .filter(|path| path.rsplit('/').next().is_some_and(is_system_menus_name))
         .collect();
+    let on_disk_set: HashSet<&str> = on_disk.iter().map(String::as_str).collect();
 
-    let mut candidates: BTreeSet<String> = BTreeSet::new();
+    // Kandidát z indexu -> nejlepší (verze indexu,
+    // revize), ve které je uvedený. Stejný balíček ve
+    // víc indexech je jeden kandidát s nejnovější verzí
+    // indexu. Kandidát může na disku chybět; o výběru
+    // rozhoduje až existence souboru.
+    let mut candidates: BTreeMap<String, (Option<[u64; 3]>, Option<u64>)> = BTreeMap::new();
     let mut unresolved: BTreeSet<String> = BTreeSet::new();
-    let mut index_basenames: BTreeSet<String> = BTreeSet::new();
-    for package in indexes.iter().flat_map(|index| &index.packages) {
-        if !is_system_menus_name(&package.basename) {
-            continue;
+    let note_candidate = |candidates: &mut BTreeMap<String, (Option<[u64; 3]>, Option<u64>)>,
+                          path: String,
+                          version: Option<[u64; 3]>| {
+        let revision = package_revision(path.rsplit('/').next().unwrap_or(&path));
+        let entry = candidates.entry(path).or_insert((version, revision));
+        if version > entry.0 {
+            entry.0 = version;
         }
-        index_basenames.insert(package.basename.clone());
-        // Složka z indexu: `LocalDir` jiný než `dlc`/`Main`
-        // je přímo relativní složka balíčku; `dlc` znamená
-        // kořen DLC složky (generovaný manifest).
-        let from_index = package.local_dir.as_deref().and_then(|dir| {
-            if dir.eq_ignore_ascii_case("dlc") {
-                Some(package.basename.clone())
-            } else if dir.eq_ignore_ascii_case("main") {
-                None
-            } else {
-                safe_index_dir(dir).map(|dir| format!("{dir}/{}", package.basename))
+    };
+    for index in &indexes {
+        let version = index_version_key(index.version.as_deref());
+        for package in &index.packages {
+            if !is_system_menus_name(&package.basename) {
+                continue;
             }
-        });
-        match from_index {
-            Some(candidate) => {
-                candidates.insert(candidate);
-            }
-            None => {
-                // Složku určí soubor na disku se stejným názvem.
-                let matches: Vec<&String> = on_disk
-                    .iter()
-                    .filter(|path| path.rsplit('/').next() == Some(package.basename.as_str()))
-                    .collect();
-                if matches.is_empty() {
-                    unresolved.insert(package.basename.clone());
+            // Složka z indexu: `LocalDir` jiný než `dlc`/`Main`
+            // je přímo relativní složka balíčku; `dlc` znamená
+            // kořen DLC složky (generovaný manifest).
+            let from_index = package.local_dir.as_deref().and_then(|dir| {
+                if dir.eq_ignore_ascii_case("dlc") {
+                    Some(package.basename.clone())
+                } else if dir.eq_ignore_ascii_case("main") {
+                    None
                 } else {
-                    for path in matches {
-                        candidates.insert(path.clone());
+                    safe_index_dir(dir).map(|dir| format!("{dir}/{}", package.basename))
+                }
+            });
+            // Soubory na disku se stejným názvem: ke
+            // sloučení se hodí existující balíček, i když
+            // leží v jiné složce, než index uvádí.
+            let disk_matches: Vec<&String> = on_disk
+                .iter()
+                .filter(|path| path.rsplit('/').next() == Some(package.basename.as_str()))
+                .collect();
+            match from_index {
+                Some(candidate) => {
+                    let exists = on_disk_set.contains(candidate.as_str());
+                    note_candidate(&mut candidates, candidate, version);
+                    if !exists {
+                        for path in disk_matches {
+                            note_candidate(&mut candidates, path.clone(), version);
+                        }
+                    }
+                }
+                None => {
+                    // Složku určí soubor na disku se stejným názvem.
+                    if disk_matches.is_empty() {
+                        unresolved.insert(package.basename.clone());
+                    } else {
+                        for path in disk_matches {
+                            note_candidate(&mut candidates, path.clone(), version);
+                        }
                     }
                 }
             }
         }
     }
-    if index_basenames.is_empty() {
-        // Bez indexu rozhodnou soubory na disku (pořád
-        // dynamicky z DLC provozovatele, ne natvrdo).
-        candidates.extend(on_disk);
+    // Výběr jen z existujících balíčků z indexu; když
+    // žádný neexistuje, nejvyšší revize na disku (pořád
+    // dynamicky z DLC provozovatele, ne natvrdo).
+    let mut pool: BTreeMap<String, (Option<[u64; 3]>, Option<u64>)> = candidates
+        .iter()
+        .filter(|(path, _)| on_disk_set.contains(path.as_str()))
+        .map(|(path, key)| (path.clone(), *key))
+        .collect();
+    if pool.is_empty() {
+        for path in &on_disk {
+            note_candidate(&mut pool, path.clone(), None);
+        }
     }
-    match candidates.len() {
-        1 => SystemMenusDiscovery::Found {
-            relative_path: candidates.into_iter().next().expect("jeden kandidát"),
-        },
-        0 => SystemMenusDiscovery::NotFound {
+    let Some(best) = pool.values().copied().max() else {
+        // Žádný existující balíček: názvy z indexu,
+        // jejichž soubor v DLC chybí.
+        for path in candidates.keys() {
+            unresolved.insert(path.rsplit('/').next().unwrap_or(path).to_owned());
+        }
+        return SystemMenusDiscovery::NotFound {
             unresolved: unresolved.into_iter().collect(),
-        },
+        };
+    };
+    let winners: Vec<String> = pool
+        .into_iter()
+        .filter(|(_, key)| *key == best)
+        .map(|(path, _)| path)
+        .collect();
+    match winners.len() {
+        1 => {
+            let relative_path = winners.into_iter().next().expect("jeden vítěz");
+            // Chybějící cesty z indexu se stejnou nebo
+            // vyšší prioritou než vybraný existující
+            // balíček: klient podle nejnovějšího indexu
+            // stahuje je, ne vybranou starší revizi.
+            let missing_index_paths: Vec<String> = candidates
+                .into_iter()
+                .filter(|(path, key)| {
+                    *key >= best && path != &relative_path && !on_disk_set.contains(path.as_str())
+                })
+                .map(|(path, _)| path)
+                .collect();
+            SystemMenusDiscovery::Found {
+                relative_path,
+                missing_index_paths,
+            }
+        }
         _ => SystemMenusDiscovery::Ambiguous {
-            candidates: candidates.into_iter().collect(),
+            candidates: winners,
         },
     }
 }
@@ -1275,17 +1395,21 @@ fn kilobytes(bytes: u64) -> u64 {
 
 /// Přepíše v bloku `<Package>…</Package>`, který uvádí
 /// daný balíček, velikosti na hodnoty override balíčku
-/// v kilobajtech a zvýší `Version` o 1, aby si klient
-/// s cache balíček stáhl znovu. `IndexFileCRC`
-/// a `IndexFileSig` zůstávají původní: klient je
-/// ověřuje proti původnímu záznamu a jejich přepsání
-/// override odmítne. `None`, když index balíček
-/// neuvádí.
+/// v kilobajtech, `IndexFileCRC` na CRC32 skutečného
+/// override balíčku a zvýší `Version` o 1, aby si
+/// klient s cache balíček stáhl znovu. Klient stažený
+/// balíček ověřuje proti `IndexFileCRC` záznamu:
+/// ponechané původní CRC po změně balíčku znamená
+/// odmítnutí a smyčku opakovaného stahování (živě
+/// alpha.27, SystemMenus stažený 31× dokola).
+/// `IndexFileSig` zůstává původní. `None`, když index
+/// balíček neuvádí.
 pub fn patch_index_xml(
     xml: &str,
     package_name: &str,
     size: u64,
     uncompressed: u64,
+    crc32: u32,
 ) -> Option<String> {
     let mut out = String::with_capacity(xml.len());
     let mut rest = xml;
@@ -1305,6 +1429,7 @@ pub fn patch_index_xml(
             for (tag, value) in [
                 ("FileSize", Some(kilobytes(size))),
                 ("UncompressedFileSize", Some(kilobytes(uncompressed))),
+                ("IndexFileCRC", Some(u64::from(crc32))),
                 ("Version", version),
             ] {
                 let Some(value) = value else { continue };
@@ -1328,9 +1453,11 @@ pub fn patch_index_xml(
     patched.then_some(out)
 }
 
-/// Velikost vnořeného ZIPu (položka `1`) balíčku, jinak
-/// součet rozbalených velikostí položek; pro
-/// `UncompressedFileSize` v override indexu.
+/// Součet rozbalených velikostí vnějších položek
+/// balíčku (BGrm index `0` + vnořený ZIP `1`); pro
+/// `UncompressedFileSize` v override indexu. Původní
+/// index uvádí součet obou položek, ne jen vnořeného
+/// ZIPu.
 pub fn package_uncompressed_size(package: &[u8]) -> u64 {
     let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(package.to_vec())) else {
         return package.len() as u64;
@@ -1338,9 +1465,6 @@ pub fn package_uncompressed_size(package: &[u8]) -> u64 {
     let mut total = 0u64;
     for index in 0..archive.len() {
         if let Ok(entry) = archive.by_index(index) {
-            if entry.name().is_ok_and(|name| name == "1") {
-                return entry.size();
-            }
             total = total.saturating_add(entry.size());
         }
     }
@@ -1368,10 +1492,31 @@ pub struct IndexOverride {
     pub preview: String,
 }
 
+/// Přepíše záznamy víc balíčků v jednom indexu
+/// (viz [`patch_index_xml`]); `None`, když index
+/// neuvádí žádný z nich.
+fn patch_index_xml_for_packages(
+    xml: &str,
+    package_basenames: &[String],
+    size: u64,
+    uncompressed: u64,
+    crc32: u32,
+) -> Option<String> {
+    let mut patched: Option<String> = None;
+    for basename in package_basenames {
+        let current = patched.as_deref().unwrap_or(xml);
+        if let Some(next) = patch_index_xml(current, basename, size, uncompressed, crc32) {
+            patched = Some(next);
+        }
+    }
+    patched
+}
+
 /// Sestaví override DLC indexů, které uvádějí daný
 /// balíček, s novou velikostí override balíčku
-/// v kilobajtech a zvýšenou `Version`; `IndexFileCRC`
-/// a `IndexFileSig` zůstávají původní.
+/// v kilobajtech, jeho skutečným CRC32
+/// v `IndexFileCRC` a zvýšenou `Version`;
+/// `IndexFileSig` zůstává původní.
 /// Hlavní index, který balíček neuvádí, se nepřepisuje
 /// (klient by se zasekl, viz alpha.21). Jen čte DLC;
 /// zápis/servírování řeší volající a jen na výslovnou
@@ -1381,8 +1526,23 @@ pub fn build_index_overrides(
     package_basename: &str,
     package: &[u8],
 ) -> Vec<IndexOverride> {
+    build_index_overrides_for_packages(dlc_dir, &[package_basename.to_owned()], package)
+}
+
+/// Jako [`build_index_overrides`], ale pro víc názvů
+/// balíčku najednou (tentýž sloučený balíček servírovaný
+/// pod existující revizí i pod chybějící revizí
+/// z nejnovějšího indexu): index, který uvádí víc
+/// z nich, se přepíše jednou se všemi záznamy, ne
+/// dvakrát přes sebe.
+pub fn build_index_overrides_for_packages(
+    dlc_dir: &Path,
+    package_basenames: &[String],
+    package: &[u8],
+) -> Vec<IndexOverride> {
     let size = package.len() as u64;
     let uncompressed = package_uncompressed_size(package);
+    let crc32 = crate::dlc_check::crc32_bytes(package);
     let mut overrides = Vec::new();
     for sub in ["", "dlc"] {
         let dir = if sub.is_empty() {
@@ -1411,7 +1571,7 @@ pub fn build_index_overrides(
             let lower = name.to_ascii_lowercase();
             let patched: Option<Vec<u8>> = if lower.ends_with(".xml") {
                 String::from_utf8(bytes).ok().and_then(|xml| {
-                    patch_index_xml(&xml, package_basename, size, uncompressed)
+                    patch_index_xml_for_packages(&xml, package_basenames, size, uncompressed, crc32)
                         .map(String::into_bytes)
                 })
             } else {
@@ -1437,7 +1597,13 @@ pub fn build_index_overrides(
                         continue;
                     }
                     let patched_entry = String::from_utf8(content.clone()).ok().and_then(|xml| {
-                        patch_index_xml(&xml, package_basename, size, uncompressed)
+                        patch_index_xml_for_packages(
+                            &xml,
+                            package_basenames,
+                            size,
+                            uncompressed,
+                            crc32,
+                        )
                     });
                     match patched_entry {
                         Some(xml) => {
@@ -1461,7 +1627,9 @@ pub fn build_index_overrides(
                 };
                 overrides.push(IndexOverride {
                     preview: format!(
-                        "{relative_path}: {package_basename} velikost {} KB, Version +1, CRC a podpis původní (override indexu)", kilobytes(size)
+                        "{relative_path}: {} velikost {} KB, CRC32 balíčku, Version +1, podpis původní (override indexu)",
+                        package_basenames.join(", "),
+                        kilobytes(size)
                     ),
                     relative_path,
                     bytes,
@@ -1655,7 +1823,7 @@ mod tests {
     }
 
     #[test]
-    fn discover_system_menus_dynamic_and_ambiguous() {
+    fn discover_system_menus_dynamic_and_many_revisions() {
         let dir = temp_dir("discover");
         // Novější DLC: jiná složka i revize než stará natvrdo cesta.
         let package = zip_of(&[("0", b"BGrm x"), ("1", &zip_of(&[("a.mnt", b"a")]))]);
@@ -1676,23 +1844,27 @@ mod tests {
         assert_eq!(
             discover_system_menus(&dir),
             SystemMenusDiscovery::Found {
-                relative_path: "4_99_Event_ABC/SystemMenus-r500000-XYZ.zip".to_owned()
+                relative_path: "4_99_Event_ABC/SystemMenus-r500000-XYZ.zip".to_owned(),
+                missing_index_paths: vec![],
             }
         );
         assert_eq!(current_dlc_revision(&dir), Some(500000));
 
-        // Druhá revize v jiném indexu = nejednoznačnost.
+        // Starší revize v hlavním indexu (bez verze) výběr
+        // neblokuje: úplné DLC má mnoho historických revizí
+        // a rozhodne nejnovější index.
         write(&dir.join("old/SystemMenus-r400000-OLD.zip"), &package);
         write(
             &dir.join("DLCIndex-Main.xml"),
             b"<DlcIndex><Package><FileName val=\"Main:SystemMenus-r400000-OLD.zip\" /></Package></DlcIndex>",
         );
-        match discover_system_menus(&dir) {
-            SystemMenusDiscovery::Ambiguous { candidates } => {
-                assert_eq!(candidates.len(), 2, "{candidates:?}");
+        assert_eq!(
+            discover_system_menus(&dir),
+            SystemMenusDiscovery::Found {
+                relative_path: "4_99_Event_ABC/SystemMenus-r500000-XYZ.zip".to_owned(),
+                missing_index_paths: vec![],
             }
-            other => panic!("čekala se nejednoznačnost, je {other:?}"),
-        }
+        );
         std::fs::remove_dir_all(&dir).ok();
 
         // Bez indexu i balíčku: NotFound bez unresolved.
@@ -1713,6 +1885,240 @@ mod tests {
             }
         );
         std::fs::remove_dir_all(&empty).ok();
+    }
+
+    #[test]
+    fn discover_system_menus_picks_newest_index_then_highest_revision() {
+        let package = zip_of(&[("0", b"BGrm x"), ("1", &zip_of(&[("a.mnt", b"a")]))]);
+
+        // Úplné DLC jako na VPS: mnoho historických revizí,
+        // každá ve vlastním verzovaném indexu. Vybere se
+        // revize z nejnovějšího indexu, mod se neblokuje.
+        let dir = temp_dir("discover-many");
+        for (version, revision) in [
+            ("4-10-0", 309073),
+            ("4-30-0", 380000),
+            ("4-62-0", 489034),
+            ("4-69-5", 489034),
+        ] {
+            let folder = format!("v{version}");
+            let name = format!("SystemMenus-r{revision}-ABC.zip");
+            write(&dir.join(&folder).join(&name), &package);
+            let index = zip_of(&[(
+                "index.xml",
+                format!(
+                    "<DlcIndex><Package><LocalDir name=\"{folder}\" />\
+                     <FileName val=\"Main:{name}\" /></Package></DlcIndex>"
+                )
+                .as_bytes(),
+            )]);
+            write(&dir.join(format!("dlc/DLCIndex-v{version}-x.zip")), &index);
+        }
+        assert_eq!(
+            discover_system_menus(&dir),
+            SystemMenusDiscovery::Found {
+                relative_path: "v4-69-5/SystemMenus-r489034-ABC.zip".to_owned(),
+                missing_index_paths: vec![],
+            }
+        );
+        std::fs::remove_dir_all(&dir).ok();
+
+        // Nejnovější index rozhoduje i proti vyšší revizi
+        // ve starším indexu (klient stahuje podle svého
+        // indexu); v rámci stejné verze indexu rozhodne
+        // nejvyšší revize.
+        let dir = temp_dir("discover-newest-index");
+        for (folder, name) in [
+            ("new", "SystemMenus-r400000-NEW.zip"),
+            ("new2", "SystemMenus-r450000-NEW.zip"),
+            ("old", "SystemMenus-r500000-OLD.zip"),
+        ] {
+            write(&dir.join(folder).join(name), &package);
+        }
+        write(
+            &dir.join("dlc/DLCIndex-v4-69-5-x.zip"),
+            &zip_of(&[(
+                "index.xml",
+                b"<DlcIndex>\
+                  <Package><LocalDir name=\"new\" /><FileName val=\"Main:SystemMenus-r400000-NEW.zip\" /></Package>\
+                  <Package><LocalDir name=\"new2\" /><FileName val=\"Main:SystemMenus-r450000-NEW.zip\" /></Package>\
+                  </DlcIndex>" as &[u8],
+            )]),
+        );
+        write(
+            &dir.join("dlc/DLCIndex-v4-62-0-x.zip"),
+            &zip_of(&[(
+                "index.xml",
+                b"<DlcIndex><Package><LocalDir name=\"old\" />\
+                  <FileName val=\"Main:SystemMenus-r500000-OLD.zip\" /></Package></DlcIndex>"
+                    as &[u8],
+            )]),
+        );
+        assert_eq!(
+            discover_system_menus(&dir),
+            SystemMenusDiscovery::Found {
+                relative_path: "new2/SystemMenus-r450000-NEW.zip".to_owned(),
+                missing_index_paths: vec![],
+            }
+        );
+        std::fs::remove_dir_all(&dir).ok();
+
+        // Shoda verze indexu i revize na víc cestách je
+        // jediná skutečná nejednoznačnost.
+        let dir = temp_dir("discover-tie");
+        for (folder, name) in [
+            ("a", "SystemMenus-r500000-XYZ.zip"),
+            ("b", "SystemMenus-r500000-ABC.zip"),
+        ] {
+            write(&dir.join(folder).join(name), &package);
+        }
+        write(
+            &dir.join("DLCIndex-Main.xml"),
+            b"<DlcIndex>\
+              <Package><FileName val=\"Main:SystemMenus-r500000-XYZ.zip\" /></Package>\
+              <Package><FileName val=\"Main:SystemMenus-r500000-ABC.zip\" /></Package>\
+              </DlcIndex>",
+        );
+        match discover_system_menus(&dir) {
+            SystemMenusDiscovery::Ambiguous { candidates } => {
+                assert_eq!(candidates.len(), 2, "{candidates:?}");
+            }
+            other => panic!("čekala se nejednoznačnost, je {other:?}"),
+        }
+        std::fs::remove_dir_all(&dir).ok();
+
+        // Bez indexu rozhodne nejvyšší revize na disku.
+        let dir = temp_dir("discover-disk-only");
+        for (folder, name) in [
+            ("a", "SystemMenus-r300000-OLD.zip"),
+            ("b", "SystemMenus-r489034-NEW.zip"),
+            ("c", "SystemMenus-r400000-MID.zip"),
+        ] {
+            write(&dir.join(folder).join(name), &package);
+        }
+        assert_eq!(
+            discover_system_menus(&dir),
+            SystemMenusDiscovery::Found {
+                relative_path: "b/SystemMenus-r489034-NEW.zip".to_owned(),
+                missing_index_paths: vec![],
+            }
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn discover_system_menus_prefers_existing_over_missing_index_entry() {
+        let package = zip_of(&[("0", b"BGrm x"), ("1", &zip_of(&[("a.mnt", b"a")]))]);
+
+        // Živě alpha.26: nejnovější index odkazuje na
+        // balíček, který v DLC na disku chybí, starší
+        // revize existuje. Vyhraje existující revize
+        // (ke sloučení) a chybějící cesta z indexu se
+        // vrátí zvlášť, aby se na ní servíroval tentýž
+        // sloučený balíček.
+        let dir = temp_dir("discover-missing-newest");
+        write(&dir.join("old/SystemMenus-r400000-OLD.zip"), &package);
+        write(
+            &dir.join("dlc/DLCIndex-v4-69-5-x.zip"),
+            &zip_of(&[(
+                "index.xml",
+                b"<DlcIndex><Package><LocalDir name=\"new\" />\
+                  <FileName val=\"Main:SystemMenus-r489034-NEW.zip\" /></Package></DlcIndex>"
+                    as &[u8],
+            )]),
+        );
+        write(
+            &dir.join("dlc/DLCIndex-v4-62-0-x.zip"),
+            &zip_of(&[(
+                "index.xml",
+                b"<DlcIndex><Package><LocalDir name=\"old\" />\
+                  <FileName val=\"Main:SystemMenus-r400000-OLD.zip\" /></Package></DlcIndex>"
+                    as &[u8],
+            )]),
+        );
+        assert_eq!(
+            discover_system_menus(&dir),
+            SystemMenusDiscovery::Found {
+                relative_path: "old/SystemMenus-r400000-OLD.zip".to_owned(),
+                missing_index_paths: vec!["new/SystemMenus-r489034-NEW.zip".to_owned()],
+            }
+        );
+        std::fs::remove_dir_all(&dir).ok();
+
+        // Stejný název balíčku existuje v jiné složce,
+        // než index uvádí: ke sloučení se použije on,
+        // ne starší revize.
+        let dir = temp_dir("discover-missing-same-name");
+        write(&dir.join("old/SystemMenus-r400000-OLD.zip"), &package);
+        write(&dir.join("actual/SystemMenus-r489034-NEW.zip"), &package);
+        write(
+            &dir.join("dlc/DLCIndex-v4-69-5-x.zip"),
+            &zip_of(&[(
+                "index.xml",
+                b"<DlcIndex><Package><LocalDir name=\"new\" />\
+                  <FileName val=\"Main:SystemMenus-r489034-NEW.zip\" /></Package></DlcIndex>"
+                    as &[u8],
+            )]),
+        );
+        write(
+            &dir.join("dlc/DLCIndex-v4-62-0-x.zip"),
+            &zip_of(&[(
+                "index.xml",
+                b"<DlcIndex><Package><LocalDir name=\"old\" />\
+                  <FileName val=\"Main:SystemMenus-r400000-OLD.zip\" /></Package></DlcIndex>"
+                    as &[u8],
+            )]),
+        );
+        assert_eq!(
+            discover_system_menus(&dir),
+            SystemMenusDiscovery::Found {
+                relative_path: "actual/SystemMenus-r489034-NEW.zip".to_owned(),
+                missing_index_paths: vec!["new/SystemMenus-r489034-NEW.zip".to_owned()],
+            }
+        );
+        std::fs::remove_dir_all(&dir).ok();
+
+        // Žádný existující balíček: NotFound s názvem
+        // chybějícího balíčku z indexu (mod se nezapne
+        // s fallbackem bez ostatních menu).
+        let dir = temp_dir("discover-none-existing");
+        write(
+            &dir.join("dlc/DLCIndex-v4-69-5-x.zip"),
+            &zip_of(&[(
+                "index.xml",
+                b"<DlcIndex><Package><LocalDir name=\"new\" />\
+                  <FileName val=\"Main:SystemMenus-r489034-NEW.zip\" /></Package></DlcIndex>"
+                    as &[u8],
+            )]),
+        );
+        assert_eq!(
+            discover_system_menus(&dir),
+            SystemMenusDiscovery::NotFound {
+                unresolved: vec!["SystemMenus-r489034-NEW.zip".to_owned()]
+            }
+        );
+        std::fs::remove_dir_all(&dir).ok();
+
+        // Shoda revize: existující cesta vyhraje nad
+        // chybějící, nejednoznačnost to není; chybějící
+        // cesta se servíruje jako alias.
+        let dir = temp_dir("discover-tie-missing");
+        write(&dir.join("b/SystemMenus-r500000-ABC.zip"), &package);
+        write(
+            &dir.join("DLCIndex-Main.xml"),
+            b"<DlcIndex>\
+              <Package><LocalDir name=\"a\" /><FileName val=\"Main:SystemMenus-r500000-XYZ.zip\" /></Package>\
+              <Package><LocalDir name=\"b\" /><FileName val=\"Main:SystemMenus-r500000-ABC.zip\" /></Package>\
+              </DlcIndex>",
+        );
+        assert_eq!(
+            discover_system_menus(&dir),
+            SystemMenusDiscovery::Found {
+                relative_path: "b/SystemMenus-r500000-ABC.zip".to_owned(),
+                missing_index_paths: vec!["a/SystemMenus-r500000-XYZ.zip".to_owned()],
+            }
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -1880,7 +2286,9 @@ mod tests {
             text
         };
         // Velikosti v KB (zaokrouhlené nahoru), CRC
-        // i podpis původní, Version zvýšená o 1.
+        // skutečného balíčku, podpis původní, Version
+        // zvýšená o 1. Ponechané původní CRC by klient
+        // odmítl a balíček stahoval dokola (alpha.27).
         assert!(
             entries.contains(&format!(
                 "FileSize val=\"{}\"",
@@ -1888,7 +2296,20 @@ mod tests {
             )),
             "{entries}"
         );
-        assert!(entries.contains("IndexFileCRC val=\"3\""), "{entries}");
+        assert!(
+            entries.contains(&format!(
+                "IndexFileCRC val=\"{}\"",
+                crate::dlc_check::crc32_bytes(&package)
+            )),
+            "{entries}"
+        );
+        assert!(
+            entries.contains(&format!(
+                "UncompressedFileSize val=\"{}\"",
+                package_uncompressed_size(&package).div_ceil(1024)
+            )),
+            "{entries}"
+        );
         assert!(
             entries.contains("IndexFileSig val=\"original-sig\""),
             "{entries}"

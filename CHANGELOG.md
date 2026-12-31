@@ -2,7 +2,263 @@
 
 ## Unreleased
 
+## v0.1.0-alpha.30 — 2026-12-31
+
+### Fixed
+
+- Player avatars now follow the two-step Origin protocol
+  the game client actually uses. `GET
+  /avatar/user/<id>/avatars?size=1` (and the legacy doubled
+  path) no longer returns the image itself, which the
+  client tried to parse as XML and silently dropped, but
+  an XML avatar list (`text/xml`, no-store cache headers)
+  with a `<link>` to `/avatar/user/<id>/avatar.jpg`; the
+  client then downloads the image as a second request.
+  Multiple ids separated by semicolons return one `<user>`
+  record each for the friend list, an empty id before
+  login gets a record pointing at the default image, and
+  `size` is ignored in the XML step. `avatar.jpg` serves
+  the square 256x256 PNG (default initial image for
+  accounts without an avatar, never 404). Live
+  verification in the client is still pending.
+
+## v0.1.0-alpha.29 — 2026-12-31
+
+### Fixed
+
+- Player avatars now show in the game client. An uploaded
+  progressive JPEG (960x939 on the live server) was served
+  to the client in its original form because only PNG was
+  cropped/resized; the client requested it and got HTTP
+  200, but never displayed it. Uploaded PNG/JPEG/WebP are
+  now decoded on the server with pure-Rust decoders
+  (zune-jpeg without SIMD features and with unsafe paths
+  disabled, image-webp), centre-cropped and served as
+  square PNG at the requested size; on decode failure the
+  default initial PNG is served instead of the original
+  file. The avatar service base URL rewritten for the
+  client (directions `avatars.url`, ClientConfig
+  `OriginAvatarsUrl`) is now the server root without a
+  path, like the original Origin address, so the client
+  builds `/avatar/user/<id>/avatars?size=…` instead of the
+  doubled `/avatar/avatar/user/…`; the legacy doubled path
+  and an empty id before login are still served. Small
+  `size=1`–`5` values are treated as Origin enum sizes
+  (32–512 px in order), not pixels. Live verification in
+  the client is still pending.
+
+- Logging in with an existing email account now takes
+  over the anonymous town from the same device. The real
+  client sends no `sig`/`advertisingId` with `prog_reg`,
+  so registration of an existing email correctly returns
+  409, the verification code arrives, but the following
+  `mobile_ea_account` login only rewrote the device
+  binding and the player landed in the registered
+  account's empty/new town while the anonymous town was
+  orphaned. After the code is verified, the device
+  (`advertisingId` from the encoded `sig`) anonymous town
+  is merged into the registered account, including
+  currency, donuts and avatar, when the registered town
+  is missing/empty/minimal or a fresh level-2-or-lower
+  town created after the more advanced anonymous town
+  was last saved; the previous registered town is backed
+  up first. Two advanced towns are never silently
+  overwritten: the device binding stays with the
+  anonymous account and the conflict is logged/audited.
+  After a merge the device binding moves to the
+  registered account, so anonymous login returns it
+  instead of the orphaned town.
+
+## v0.1.0-alpha.28 — 2026-12-31
+
+### Fixed
+
+- Title screen mod no longer sends the client into a
+  SystemMenus re-download loop. The generated DLC index
+  overrides kept the original `IndexFileCRC` while
+  serving a merged package with different bytes, so the
+  client rejected the download and fetched it again and
+  again (live alpha.27: 31 downloads, the client never
+  reached the town). Index overrides now carry the
+  merged package's real CRC32 in `IndexFileCRC` and an
+  `UncompressedFileSize` covering both outer package
+  entries (BGrm index and nested ZIP), on both the
+  existing-revision path and the missing path from the
+  newest index; `IndexFileSig` stays original. A loop
+  breaker also stops serving the override package and
+  index overrides while a re-download loop is detected,
+  so the client falls back to the original DLC and
+  reaches the town instead of looping. Live
+  verification of the title screen in the client is
+  still pending.
+- APK patcher no longer corrupts the client heap: the
+  native DLC URL in `libscorpio.so` is now written at
+  exactly the original literal length, padded with `./`
+  path segments, and the length instructions stay
+  original. The string constructor copies the literal
+  with a fixed-size SIMD block, so shrinking the
+  allocation to the new URL length overflowed the heap
+  and crashed the client with memory corruption; the
+  public rules also changed the arm64-neon end-pointer
+  register from `x9` to `x0`. The DLC handler accepts
+  `./` segments in request paths for clients that do
+  not normalize them away.
+
+## v0.1.0-alpha.27 — 2026-12-31
+
+### Fixed
+
+- Title screen mod merge no longer uses a SystemMenus
+  package that only exists as an entry in the newest DLC
+  index: on the live server that package file was
+  missing from the DLC on disk, so the mod served a
+  title-screen-only fallback package. The client
+  downloaded it, but the new title screen never showed
+  and the login menu could be missing. The dynamic
+  lookup now picks the newest SystemMenus revision that
+  physically exists in the DLC for the merge (a package
+  with the same name in a different folder than the
+  index says is used first), serves the same merged
+  package at the missing path from the newest index
+  that the client actually downloads, and generates
+  index overrides for both revisions. When no
+  SystemMenus package exists in the DLC at all, the mod
+  no longer enables itself with the fallback and
+  reports the reason in the log and dashboard; the
+  title-screen-only fallback remains only for a DLC
+  with neither an index nor a package (fresh install).
+  A tie between an existing and a missing path with
+  the same revision is no longer ambiguity — the
+  existing package wins and the missing path is served
+  as an alias. Live verification of the title screen
+  in the client is still pending.
+
+## v0.1.0-alpha.26 — 2026-12-30
+
+### Fixed
+
+- Title screen mod no longer refuses to enable itself on
+  a complete DLC: such a DLC holds many historical
+  SystemMenus revisions (17 on the live server), and the
+  dynamic lookup treated several candidates as ambiguity,
+  so the mod stayed off and the client never downloaded
+  the override package. The lookup now picks the
+  SystemMenus package from the newest DLC index (client
+  version in the index name; an unversioned main index
+  counts as older) and, within the same index version,
+  the highest package revision; without an index the
+  highest revision on disk wins. Only a true tie — same
+  index version and same revision on several paths —
+  still blocks the mod with the reason in the log and
+  dashboard. Together with the alpha.25 DLC index
+  override fix (sizes in KB, original CRC/signature,
+  `Version` +1) the client should now download the
+  merged SystemMenus override and show the Project Eden
+  title screen; live verification in the client is still
+  pending.
+
+## v0.1.0-alpha.25 — 2026-12-30
+
 ### Added
+
+- Client-analysis batch 5 (performance, only where
+  operation shows the need, behind switches; disk stays
+  the source of truth): optional SQLite read pool over
+  WAL (`db_read_pool_size`, default 0 = off, max 16;
+  pure reads use extra read-only connections, writes,
+  transactions and the SQL console stay on the main
+  connection; decide from the new `db_lock_wait_ms`
+  histogram and `db_read_queries_total` in `/metrics`).
+  Own-town GET protoland without decode/re-encode
+  (`protoland_raw_enabled`, default off): stored bytes
+  are sent as-is with only `id` and
+  `allFriendActionsCount` patched at the protobuf wire
+  level, preserving unknown newer-client fields;
+  malformed wire falls back to the decoding path and
+  friend visits still decode
+  (`protoland_raw_total` hit/fallback). Decoded
+  friendData is cached with the town cache entry
+  (invalidated together with the town), so the friend
+  list no longer decodes whole towns per request
+  (`friend_data_cache_hits_total`/`_misses_total`).
+  New players get the server's own minimal town
+  template (level 1) instead of a copy of someone
+  else's town (`new_player_town_template`: `minimal`
+  default, `copy` restores the original behaviour for
+  a deliberately prepared template town, `empty` lets
+  the client create the town; public registration
+  never copies). Telemetry aggregates for the
+  dashboard: counts plus total/max body sizes by
+  endpoint and coarse kind (`telemetry_body_bytes`),
+  and event/metric names only behind
+  `telemetry_event_names_enabled` (default off, strict
+  name pattern and a cap on distinct names, never
+  values or IDs). eaProxy, synergy and refresh-token
+  flows are deliberately not ported by guesswork.
+
+- Client-analysis batch 4 (registration, avatars and
+  security behind switches; all defaults keep current
+  behaviour): `GET /rest/agerequirements/ip` alias behind
+  `age_requirements_ip_alias_enabled` (default off – the
+  response shape is unverified against the original server
+  and the client; when enabled it returns the same
+  `geoAgeRequirements` response and logs every call).
+  Avatars are served as square PNGs in 32/64/128/256/512 px
+  (`?size=` or a `128x128` path segment; uploaded PNGs are
+  center-cropped and resampled, JPEG/WebP and unsupported
+  PNG encodings are served as-is), the default avatar is a
+  PNG with the initial instead of SVG, and responses carry
+  an `ETag` with `Cache-Control: public, max-age=300`
+  (`If-None-Match` → 304). Friend/invitation reads check
+  the owner's token per `friend_read_auth_mode` (config and
+  dashboard, default `log` = log but allow, `enforce` =
+  401, `off`; friend-event reads keep always enforcing).
+  Player token rotation/revocation: userdash
+  `api/rotateToken` and `api/logoutAll` (alias
+  `api/revokeToken`), admin `users/rotate-token` – access
+  token and access code rotate together, the game session
+  ends, and the player gets fresh credentials at next
+  login. Configurable userdash cookie lifetime
+  (`userdash_session_ttl_secs`, default 48 h, 0 = browser
+  session). Optional WholeLandToken enforcement on town
+  save (`enforce_whole_land_token_on_save`, default off;
+  mismatches are logged for verification first). CORS is
+  narrowed to game paths and avatars, `x-forwarded-for` is
+  only trusted from `trusted_proxies` (IP/CIDR) or a
+  loopback/private peer, and game requests have a timeout
+  (`game_request_timeout_secs`, default 120, 504) and a
+  concurrency limit (`game_max_concurrent_requests`,
+  default 256, 503); DLC and dashboards are not limited.
+
+- Client-analysis batch 3 (friends and events): friend
+  invitations in every path (game API, identity, legacy,
+  dashboard) now resolve MayhemId/UserId/personaId to
+  MayhemId in one place, reject a nonexistent target and
+  inviting yourself, and are created transactionally (a
+  mutual invitation is accepted both ways at once). The
+  `Friends` table is migrated on startup (deduplication,
+  self/empty rows removed, asymmetric accepted/pending
+  relationships repaired, a
+  `users.db.pre-friends-migration-*.bak` backup written
+  before any row is touched) and gains a unique index on
+  the player pair. Friend events (`.events`) are written
+  atomically under a per-player lock with caps (200 events
+  and 1 MiB per player, 64 KiB per event) and a 30-day
+  TTL; a corrupt file is quarantined as
+  `.events.corrupt-<time>` instead of being silently
+  dropped. Reading events requires the owner's token and
+  posting requires the sender's token matching
+  `fromPlayerId`. friendData is deterministic (oldest
+  relationships first, cap 50 kept), includes friends
+  without a land/friendData with minimal data, and the
+  friend-action count is now filled for the town owner
+  too; friend visits/actions in the DB are cleaned up
+  after 90 days. The historical event catalog now combines
+  gameconfig, dates, specialevents, menuconfig and
+  notifications per preset, labels its start/end/acts as
+  an estimate, and pre-checks whether the operator's DLC
+  contains traces of the event
+  (`found`/`not-found`/`unknown`).
 
 - Client-analysis batch 2 (DLC and mods): the built-in
   title screen mod now finds the SystemMenus package

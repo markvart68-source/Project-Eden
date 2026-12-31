@@ -27,6 +27,22 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
   zařízení (token/advertisingId) převede na registrovaný se
   zachováním města a pošle ověřovací kód. Opakovaná registrace
   bez vazby na existující účet vrací 409 a tokeny nevydá.
+  Reálný klient 4.69.5 při `prog_reg` neposílá `sig` ani
+  `advertisingId`; zařízení prozradí až zakódované `sig`
+  (`email`, `cred`, `advertisingId`) při
+  `mobile_ea_account` přihlášení. Když už registrovaný účet
+  existuje zvlášť, po ověření kódu se anonymní město
+  zařízení sloučí do registrovaného účtu (včetně měny,
+  donutů a avataru), pokud registrované město chybí, je
+  prázdné/minimální, nebo jde o čerstvé město do úrovně 2
+  vzniklé po posledním uložení pokročilejšího anonymního
+  města; původní registrované město se před přepisem
+  zálohuje do historie. Dvě pokročilá města se tiše
+  nepřepíšou: vazba zařízení zůstane anonymnímu účtu a
+  konflikt se zaloguje/audituje pro ruční řešení. Po
+  sloučení se `advertisingId` od anonymního účtu odpojí,
+  takže anonymní přihlášení zařízení vrátí registrovaný
+  účet; anonymní účet i soubory zůstávají jako záloha.
   Ověřovací kód z `progreg/code` se odesílá přes TSTO API
   (`use_tsto_api`, reqwest, `POST https://tsto.app/api/auth/sendCode`
   dle dokumentace https://tsto.app/docs; z odpovědi se ukládá
@@ -83,3 +99,21 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
   MayhemId do cest k souborům (hlavně eventy přátel) prochází
   jednou validací (`src/mayhem_id.rs`), takže vstup z URL
   ani z těla eventu nemůže uniknout z datového adresáře.
+- Dávka 3 z analýzy klienta (přátelé a eventy): pozvánky
+  ve všech cestách (herní API, identity, legacy, dashboard)
+  jednotně resolvují MayhemId/UserId/personaId na MayhemId,
+  odmítají neexistující cíl i pozvánku sám sobě a vznikají
+  transakčně; vzájemná pozvánka se rovnou přijme. Tabulka
+  `Friends` má po migraci (deduplikace, oprava asymetrických
+  vztahů, před úpravou záloha `users.db.pre-friends-migration-*.bak`)
+  unique index na dvojici hráčů. Eventy přátel (`.events`)
+  se zapisují atomicky pod zámkem hráče, se stropem
+  200 eventů / 1 MiB na hráče, 64 KiB na event a TTL
+  30 dní; poškozený soubor jde do karantény
+  `.events.corrupt-<čas>`. GET eventů vyžaduje token
+  vlastníka a POST token odesílatele shodného
+  s `fromPlayerId`. friendData je deterministická
+  (nejstarší vztahy první, strop 50), vrací i přátele bez
+  landu/friendData s minimálními daty a počet akcí přátel
+  (`allFriendActionsCount`) se plní i vlastníkovi; návštěvy
+  a akce v DB se po 90 dnech uklízejí.

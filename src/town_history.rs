@@ -51,6 +51,8 @@ pub enum TownVersionSource {
     Restore,
     /// Současné město uložené těsně před obnovou.
     PreRestore,
+    /// Město před sloučením anonymního účtu do registrovaného.
+    AccountMerge,
     /// Stará `.bak-<čas>` kopie (jen čtení/obnova).
     Backup,
 }
@@ -64,6 +66,7 @@ impl TownVersionSource {
             Self::TownEditor => "town_editor",
             Self::Restore => "restore",
             Self::PreRestore => "pre_restore",
+            Self::AccountMerge => "account_merge",
             Self::Backup => "backup",
         }
     }
@@ -76,6 +79,7 @@ impl TownVersionSource {
             "town_editor" => Some(Self::TownEditor),
             "restore" => Some(Self::Restore),
             "pre_restore" => Some(Self::PreRestore),
+            "account_merge" => Some(Self::AccountMerge),
             "backup" => Some(Self::Backup),
             _ => None,
         }

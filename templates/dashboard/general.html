@@ -105,7 +105,13 @@ async function loadStats(){
   }
   for (const row of telemetryRows) {
     const li = document.createElement('li');
-    li.textContent = row.endpoint + ' / ' + row.kind + ' × ' + row.count;
+    li.textContent = row.endpoint + ' / ' + row.kind + ' × ' + row.count
+      + ' (' + (row.total_bytes || 0) + ' B, max ' + (row.max_bytes || 0) + ' B)';
+    telemetry.appendChild(li);
+  }
+  for (const row of (r.data.telemetryEvents || [])) {
+    const li = document.createElement('li');
+    li.textContent = row.endpoint + ' · ' + row.name + ' × ' + row.count;
     telemetry.appendChild(li);
   }
   const dlc = document.getElementById('dlc-downloads');

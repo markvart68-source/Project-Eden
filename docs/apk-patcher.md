@@ -91,14 +91,19 @@ patch, opravené dex hlavičky a odstraněné podpisové soubory.
   součet v hlavičce.
 - Nativní knihovny `libscorpio.so` a `libscorpio-neon.so` se patchují
   podle přesných SHA-256 otisků čtyř známých verzí (arm64-v8a a
-  armeabi-v7a, běžná i neon): přepíše se DLC URL na známém offsetu a
-  instrukce nastavující délku řetězce. Nová DLC URL smí mít nejvýš
-  89 bajtů. Původní nativní DLC adresa může být přes HTTP i HTTPS;
-  obě varianty patcher pozná a přepíše. Před patchem ověří, že na
+  armeabi-v7a, běžná i neon): DLC URL na známém offsetu se přepíše
+  na přesně stejnou délku (89 bajtů), kratší adresa se doplní `./`
+  segmenty. Instrukce nastavující délku řetězce se **nemění**:
+  konstruktor řetězce v klientovi kopíruje literál pevným SIMD
+  blokem o původní délce, takže menší alokace podle nové délky by
+  přetečela heap a klient by padal na poškození paměti. Dot-segmenty
+  v cestě HTTP klient i Project Eden server normalizují. Nová DLC
+  URL smí mít nejvýš 89 bajtů. Před patchem patcher ověří, že na
   offsetech opravdu jsou původní délkové instrukce; jinak patch
   odmítne, aby nepoškodil cizí kód (u `armeabi-v7a/libscorpio.so`
   jsou správné offsety o `0x10000` níž, než uvádějí veřejná
-  pravidla).
+  pravidla, a u arm64-neon veřejná pravidla chybně mění cílový
+  registr třetí instrukce z `x9` na `x0`).
 - Neznámý otisk knihovny patcher odmítne, nikdy nepatchuje naslepo.
   S `--allow-unknown-native` pokračuje, ale DLC adresa v nativním kódu
   zůstane původní a klient DLC z tvého serveru stahovat nebude.

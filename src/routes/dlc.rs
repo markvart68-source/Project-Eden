@@ -105,12 +105,17 @@ fn dlc_dir(state: &AppState) -> PathBuf {
     state.config.dlc_directory.clone()
 }
 
-/// Bezpečná relativní cesta uvnitř DLC adresáře.
+/// Bezpečná relativní cesta uvnitř DLC adresáře. Segmenty `.`
+/// se přeskočí: patchnutý klient má nativní DLC URL doplněnou
+/// `./` segmenty na původní délku literálu, takže požadavky
+/// můžou chodit jako `/dlc/././soubor.zip`, pokud je HTTP
+/// klient sám nenormalizuje. `.` z adresáře neuteče.
 fn safe_relative(path: &str) -> Option<PathBuf> {
     let mut relative = PathBuf::new();
     for component in Path::new(path).components() {
         match component {
             Component::Normal(part) => relative.push(part),
+            Component::CurDir => {}
             _ => return None,
         }
     }
@@ -646,7 +651,28 @@ async fn serve_dlc(
     // Override z modu má no-cache: po zapnutí/vypnutí modu
     // klient ani proxy nesmí držet starou verzi balíčku,
     // revalidace přes ETag vrátí levné 304.
-    if let Some(override_path) = state.mods.override_path(&relative)
+    // Pojistka proti smyčce: override balíček, který
+    // klient opakovaně stahuje a odmítá (živě alpha.27
+    // SystemMenus 31× dokola, klient se nedostal do
+    // města), se přestane servírovat a klient dostane
+    // původní DLC jako bez modu. Override indexů se
+    // při aktivní smyčce také neservírují, jinak by
+    // klient podle přepsaného indexu dál žádal
+    // odmítaný balíček. Po vypršení okna detekce se
+    // override zase servírují.
+    let loop_breaker = if dlc_kind(file_name(&relative)) == "index" {
+        state.diagnostics.any_dlc_loop_active()
+    } else {
+        state.diagnostics.dlc_loop_active(file_name(&relative))
+    };
+    if loop_breaker && state.mods.override_path(&relative).is_some() {
+        tracing::warn!(
+            path = %relative.display(),
+            "aktivní smyčka opakovaného stahování DLC: override modu se dočasně neservíruje, klient dostane původní DLC"
+        );
+    }
+    if !loop_breaker
+        && let Some(override_path) = state.mods.override_path(&relative)
         && let Some(response) = serve_local_file(
             &override_path,
             &headers,
@@ -973,6 +999,12 @@ mod tests {
             safe_relative("a/b/file.zip"),
             Some(PathBuf::from("a/b/file.zip"))
         );
+        // Patchnutý klient: nativní DLC URL doplněná `./` segmenty.
+        assert_eq!(
+            safe_relative("././a/b/file.zip"),
+            Some(PathBuf::from("a/b/file.zip"))
+        );
+        assert_eq!(safe_relative("./"), None);
         assert_eq!(safe_relative("../secret"), None);
         assert_eq!(safe_relative("/etc/passwd"), None);
         assert_eq!(safe_relative(""), None);

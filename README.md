@@ -11,35 +11,79 @@ Technická a vývojová dokumentace je v [`docs/`](docs/README.md).
 GitHub Wiki je rozcestník pro provozovatele, hráče i vývojáře a odkazuje
 do `docs/`, kde je zdroj pravdy verzovaný spolu s kódem.
 
-## Alpha release v0.1.0-alpha.24
+## Alpha release v0.1.0-alpha.30
 
-Aktuální alpha verze (30. 12. 2026) je zkompilovaná a zabalená pro Windows
+Aktuální alpha verze (31. 12. 2026) je zkompilovaná a zabalená pro Windows
 i Ubuntu, bez nutnosti instalovat Rust:
 
-- `Project-Eden-v0.1.0-alpha.24-windows-x64.zip` – rozbal a dvojklik
+- `Project-Eden-v0.1.0-alpha.30-windows-x64.zip` – rozbal a dvojklik
   na `Project-Eden.exe`, dashboard se otevře v prohlížeči.
-- `Project-Eden-v0.1.0-alpha.24-ubuntu-x64.tar.gz` – rozbal a spusť
+- `Project-Eden-v0.1.0-alpha.30-ubuntu-x64.tar.gz` – rozbal a spusť
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – kontrolní součty balíčků.
 - `sbom-server.cdx.json` a `sbom-launcher.cdx.json` – SBOM;
   balíčky i SBOM mají GitHub atestaci původu.
 
 Balíčky jsou v sekci Releases:
-[v0.1.0-alpha.24](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.24).
+[v0.1.0-alpha.30](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.30).
 Změny a známá omezení popisuje [CHANGELOG.md](CHANGELOG.md).
 
-Novinky alpha.24: mody a vestavěný title screen.
-Volitelné mody (`mods_enabled`, výchozí vypnuté) přepisují
-vybrané DLC komponenty z `mods/` složky bez změny
-původního DLC, s prioritou, konflikty a přepínáním
-v admin dashboardu bez restartu. Stačí zapnout mods a
-vestavěný title screen mod PROJECT EDEN TSO SERVER se
-sám nainstaluje a zapne (samostatné vypnutí v dashboardu
-se pamatuje); login a vytvoření účtu zůstanou funkční.
-Opravené je i `progreg/code`, které reálnému klientovi
-vracelo 400 při registraci s anonymním tokenem.
-Samostatná CLI binárka patcheru v balíčcích není, staví se
-přes cargo (viz `docs/apk-patcher.md`).
+Novinky alpha.30: avatary následují dvoufázový
+Origin protokol, který herní klient skutečně používá.
+Klient na `/avatar/user/<id>/avatars` nečeká obrázek,
+ale XML seznam avatarů, a teprve z něj si podle
+odkazu stáhne `avatar.jpg` jako druhý požadavek;
+server předtím vracel rovnou PNG, které klient
+zkusil parsovat jako XML a tiše zahodil. Teď vrací
+XML s odkazem, více ID oddělených středníkem pro
+seznam přátel a obrázek jako čtvercové PNG 256×256.
+Alpha.29 předtím přinesla převzetí anonymního města
+při přihlášení existujícím e-mailovým účtem
+a převod nahraných avatarů na čtvercové PNG. Klient při registraci
+neposílá informace o zařízení, prozradí je až
+zakódované `sig` při přihlášení; server podle něj
+teď po ověření kódu sloučí anonymní město včetně
+měny, donutů a avataru do registrovaného účtu,
+původní město před přepisem zálohuje a dvě
+pokročilá města tiše nepřepíše. Nahrané PNG/JPEG/WebP
+avatary se dekódují na serveru, oříznou na čtverec
+a servírují jako PNG v požadované velikosti, základní
+URL už nemá dvojité `/avatar` a `size=1` se mapuje
+jako výčtová velikost. Alpha.28 předtím opravila
+smyčku stahování SystemMenus
+title screen modu a heap chybu APK patcheru. Override
+indexy nesly původní `IndexFileCRC` ke sloučenému
+balíčku s jinými bajty, takže klient balíček odmítal
+a stahoval dokola (živě alpha.27 31×, klient se
+nedostal do města); teď nesou skutečné CRC32 balíčku
+a pojistka při detekované smyčce přestane override
+servírovat, aby klient dostal původní DLC a dostal se
+do města. Patcher už nezkracuje alokaci nativní DLC
+URL v `libscorpio.so`, která přetékala heap a shazovala
+klienta na poškození paměti; URL se zapisuje na
+původní délku literálu doplněnou `./` segmenty
+a server takové cesty přijímá. Alpha.27 předtím
+opravila sloučení title screen modu,
+když nejnovější DLC index odkazuje na SystemMenus
+balíček, který v DLC na disku chybí. Mod předtím
+servíroval fallback jen s title screen komponentami,
+klient ho stáhl, ale title screen se nezobrazil a login
+menu mohlo chybět. Teď se ke sloučení použije nejnovější
+revize, která v DLC fyzicky existuje, tentýž sloučený
+balíček se servíruje i na chybějící cestě z indexu
+a override indexy vzniknou pro obě revize; když
+v DLC neexistuje žádný SystemMenus balíček, mod se
+nezapne a důvod ohlásí. Alpha.26 předtím opravila výběr
+SystemMenus na úplném DLC s mnoha historickými
+revizemi a alpha.25 přinesla pět dávek z analýzy
+reálného klienta: chybějící endpoint a aliasy cest,
+agregaci neznámých cest a telemetrie, validátor DLC
+a linter menu definic, manifest modů v2, robustní
+přátele a eventy, avatary jako PNG, rotaci tokenu hráče
+a výkonové přepínače (čtecí pool SQLite, raw GET
+protoland), výchozí vypnuté. Samostatná CLI binárka
+patcheru v balíčcích není, staví se přes cargo (viz
+`docs/apk-patcher.md`).
 
 > Reálný klient 4.69.5 byl ověřený živě: asi 12 minut hraní,
 > město opakovaně načtené i uložené. Zobrazení title screen
@@ -178,6 +222,16 @@ Hlavní nastavení je v `config.toml`, ukázka s komentáři v
 | `town_history_enabled`, `town_history_keep`, `town_history_max_age_days`, `town_history_min_interval_secs` | historie verzí měst a obnova dřívější verze |
 | `public_mode_enabled` | volitelný veřejný režim `/public` (výchozí vypnutý) |
 | `client_disconnect_tracking_enabled`, `client_disconnect_max_requests`, `client_disconnect_max_records`, `client_disconnect_max_age_days`, `client_disconnect_idle_secs` | sledování odpojení/pádů klienta v dashboardu (jen v paměti, bez tokenů a e-mailů) |
+| `age_requirements_ip_alias_enabled` | neověřený alias `/rest/agerequirements/ip` (výchozí vypnutý) |
+| `friend_read_auth_mode` | autentizace čtení přátel/pozvánek: `log` (výchozí) / `enforce` / `off` |
+| `userdash_session_ttl_secs` | platnost cookie user dashboardu (výchozí 48 h, 0 = do zavření prohlížeče) |
+| `enforce_whole_land_token_on_save` | vynucení WholeLandToken při ukládání města (výchozí vypnuté) |
+| `trusted_proxies` | důvěryhodné proxy pro `x-forwarded-for` (IP/CIDR; prázdné = jen lokální/privátní) |
+| `game_request_timeout_secs`, `game_max_concurrent_requests` | timeout a limit souběžnosti herních požadavků (0 = vypnuto) |
+| `db_read_pool_size` | čtecí pool SQLite přes WAL pro čtecí dotazy (výchozí 0 = vypnutý, zapni podle metrik `db_lock_wait_ms`) |
+| `protoland_raw_enabled` | vlastní město bez dekódování/re-enkódování, zachová neznámá pole (výchozí vypnuté) |
+| `new_player_town_template` | šablona města nového hráče: `minimal` (výchozí, vlastní minimální) / `copy` (kopie prvního města) / `empty` |
+| `telemetry_event_names_enabled` | agregace názvů telemetrických událostí v dashboardu/metrikách (výchozí vypnuté, jen počty a velikosti) |
 
 Mnoho voleb jde upravit i v admin dashboardu v sekci **Konfigurace**.
 Některé změny platí až po restartu. `admin_key` drž v tajnosti; slouží

@@ -108,7 +108,8 @@ async function loadPresets(){
   sel.innerHTML = presets.map((p, i) =>
     '<option value="' + i + '">' + esc(p.name) + ' (' +
     esc(new Date(p.start * 1000).toISOString().slice(0, 10)) + ' – ' +
-    esc(new Date(p.end * 1000).toISOString().slice(0, 10)) + ')</option>').join('');
+    esc(new Date(p.end * 1000).toISOString().slice(0, 10)) + ')' +
+    (p.dlcContent ? ' [' + esc(p.dlcContent) + ']' : '') + '</option>').join('');
 }
 function toLocalInput(date){
   const pad = n => String(n).padStart(2, '0');
@@ -126,8 +127,11 @@ function applyPreset(){
   document.getElementById('sched-start').value = toLocalInput(start);
   document.getElementById('sched-end').value = toLocalInput(end);
   const acts = (preset.acts || []).map(a => a.name).join(', ');
+  const sources = (preset.sources || []).join(', ');
   document.getElementById('preset-msg').textContent =
-    preset.name + (acts ? ' (' + acts + ')' : '');
+    preset.name + (acts ? ' (' + acts + ')' : '') +
+    (sources ? ' [' + sources + ']' : '') +
+    (preset.dlcContent ? ' DLC: ' + preset.dlcContent : '');
 }
 async function createSchedule(){
   const start = document.getElementById('sched-start').value;

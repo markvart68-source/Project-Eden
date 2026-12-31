@@ -1505,6 +1505,29 @@ async fn event_schedules_auto_on_off_and_manual_restore() {
         presets.iter().any(|p| p["key"] == "abartfuture"
             && p["acts"].as_array().is_some_and(|acts| acts.len() == 4))
     );
+    // Dávka 3: sémantika je odhad, zdroje z více souborů
+    // a předkontrola obsahu v DLC (fixture DLC je prázdné
+    // nebo bez balíčků, takže unknown/not-found).
+    assert_eq!(response.json()["semantics"], "estimate");
+    let abart = presets
+        .iter()
+        .find(|p| p["key"] == "abartfuture")
+        .unwrap()
+        .clone();
+    let sources: Vec<&str> = abart["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(sources.contains(&"gameconfig"), "{sources:?}");
+    assert!(sources.contains(&"dates"), "{sources:?}");
+    assert!(sources.contains(&"specialevents"), "{sources:?}");
+    assert!(abart["specialEventCount"].as_i64().unwrap() > 0);
+    assert!(matches!(
+        abart["dlcContent"].as_str(),
+        Some("found" | "not-found" | "unknown")
+    ));
 
     // Ruční event jako dosud.
     let manual = 1_700_000_000i64;
@@ -2158,7 +2181,8 @@ async fn player_avatars_upload_serve_and_game_urls() {
     let auth = [("cookie", cookie.as_str())];
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfake-png-body";
 
-    // Bez vlastního avataru endpoint vrací výchozí SVG s iniciálou.
+    // Bez vlastního avataru endpoint vrací výchozí PNG
+    // s iniciálou (dávka 4, dřív SVG).
     let response = call(&fx.app, "GET", "/avatar/111", &[], Body::empty()).await;
     assert_eq!(response.status, StatusCode::OK);
     assert_eq!(
@@ -2166,9 +2190,9 @@ async fn player_avatars_upload_serve_and_game_urls() {
             .headers
             .get(header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok()),
-        Some("image/svg+xml")
+        Some("image/png")
     );
-    assert!(response.text().contains(">H<"), "{}", response.text());
+    assert!(response.body.starts_with(b"\x89PNG\r\n\x1a\n"));
 
     // Neobrázek (i s příponou .png) neprojde – rozhodují magic bytes.
     let (content_type, body) = multipart_avatar(b"not an image");
@@ -2228,7 +2252,12 @@ async fn player_avatars_upload_serve_and_game_urls() {
             Some("image/png"),
             "{uri}"
         );
-        assert_eq!(response.body, PNG, "{uri}");
+        // Fake PNG nejde dekódovat: servíruje se výchozí
+        // čtvercové PNG, nikdy původní soubor.
+        assert!(response.body.starts_with(b"\x89PNG\r\n\x1a\n"), "{uri}");
+        assert_ne!(response.body, PNG, "{uri}");
+        assert_eq!(&response.body[16..20], &256u32.to_be_bytes(), "{uri}");
+        assert_eq!(&response.body[20..24], &256u32.to_be_bytes(), "{uri}");
     }
 
     // Catch-all ve formátu herního klienta: ID se vytáhne z cesty.
@@ -2252,7 +2281,8 @@ async fn player_avatars_upload_serve_and_game_urls() {
     )
     .await;
     assert_eq!(response.status, StatusCode::OK);
-    assert_eq!(response.body, PNG);
+    assert!(response.body.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(&response.body[16..20], &64u32.to_be_bytes());
     // Neznámé ID v catch-allu dostane výchozí obrázek, ne 404.
     let response = call(
         &fx.app,
@@ -2263,7 +2293,7 @@ async fn player_avatars_upload_serve_and_game_urls() {
     )
     .await;
     assert_eq!(response.status, StatusCode::OK);
-    assert!(response.text().contains("<svg"), "{}", response.text());
+    assert!(response.body.starts_with(b"\x89PNG\r\n\x1a\n"));
 
     // getAccountInfo hlásí avatar, žebříček posílá avatarUrl přes jméno.
     let response = call(
@@ -2313,7 +2343,9 @@ async fn player_avatars_upload_serve_and_game_urls() {
         .iter()
         .find(|item| item["key"] == "avatars.url")
         .unwrap();
-    assert_eq!(avatars["value"], "http://127.0.0.1:4242/avatar");
+    // Základna je kořen serveru bez /avatar, klient si
+    // cestu /avatar/user/… přidává sám.
+    assert_eq!(avatars["value"], "http://127.0.0.1:4242");
     let mayhem = server_data
         .iter()
         .find(|item| item["key"] == "mayhem.url")
@@ -2340,10 +2372,10 @@ async fn player_avatars_upload_serve_and_game_urls() {
         .unwrap();
     assert_eq!(
         origin_avatars.value.as_deref(),
-        Some("http://127.0.0.1:4242/avatar")
+        Some("http://127.0.0.1:4242")
     );
 
-    // Smazání avataru: soubor pryč, endpoint zase výchozí SVG.
+    // Smazání avataru: soubor pryč, endpoint zase výchozí PNG.
     let response = call_json(
         &fx.app,
         "POST",
@@ -2355,7 +2387,7 @@ async fn player_avatars_upload_serve_and_game_urls() {
     assert_eq!(response.status, StatusCode::OK, "{}", response.text());
     assert!(!fx.dir.join("data/111/avatar.png").exists());
     let response = call(&fx.app, "GET", "/avatar/111", &[], Body::empty()).await;
-    assert!(response.text().contains(">H<"), "{}", response.text());
+    assert!(response.body.starts_with(b"\x89PNG\r\n\x1a\n"));
 }
 
 #[tokio::test]

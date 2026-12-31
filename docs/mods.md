@@ -120,15 +120,27 @@ Override balíček se při instalaci/obnově **sloučí
 s původním balíčkem SystemMenus z DLC složky**: ostatní
 menu (login, vytvoření účtu) zůstanou, nahradí se jen
 title screen komponenty a položka `0` (BGrm index) se
-převezme. Když původní balíček v DLC chybí, použije se
-fallback jen s title screen komponentami a zaloguje se
-varování. Zároveň se vygenerují override DLC indexů,
+převezme. Ke sloučení se použije balíček, který v DLC
+fyzicky existuje: když nejnovější index odkazuje na
+chybějící balíček, sloučí se nejnovější existující
+revize a tentýž sloučený balíček se servíruje i na
+chybějící cestě z indexu, kterou klient stahuje, včetně
+override indexů pro obě revize. Když v DLC neexistuje
+žádný SystemMenus balíček, mod se nezapne a důvod je
+v logu i dashboardu; fallback jen s title screen
+komponentami zůstává pro DLC bez indexu i balíčku. Zároveň se vygenerují override DLC indexů,
 které balíček uvádějí (kořen DLC a `dlc/dlc/`), s novou
 velikostí v kilobajtech (index velikosti v bajtech
-neuvádí) a zvýšenou `Version` záznamu, aby si klient
-s cache balíček stáhl znovu; `IndexFileCRC`
-a `IndexFileSig` zůstávají původní, jejich přepsání
-klient odmítne a balíček nestáhne; hlavní MasterDLCIndex se nikdy
+neuvádí), skutečným CRC32 sloučeného balíčku
+v `IndexFileCRC` a zvýšenou `Version` záznamu, aby si
+klient s cache balíček stáhl znovu a přijal ho.
+Ponechané původní CRC klient odmítl a balíček stahoval
+dokola (živě alpha.27, 31 stažení, klient se nedostal
+do města); `IndexFileSig` zůstává původní. Pojistka:
+když server detekuje smyčku opakovaného stahování
+override balíčku, přestane dočasně servírovat override
+balíček i override indexů a klient dostane původní
+DLC jako bez modu, aby se dostal do města. Hlavní MasterDLCIndex se nikdy
 nepřepisuje pod cizím názvem. Override odpovědi mají
 `Cache-Control: no-cache`, takže po zapnutí/vypnutí
 modu klient revaliduje přes ETag. Detail:
@@ -155,7 +167,7 @@ neuvádí, rozsah se jen varovně neověří.
 `generate_index_overrides = true` je výslovná volba
 provozovatele: pro každý override balíček se vygenerují
 override DLC indexů, které balíček uvádějí (nová
-velikost v KB a `Version` +1, CRC a podpis původní,
+velikost v KB, CRC32 balíčku a `Version` +1, podpis původní,
 do `mods/.generated/`), a dashboard ukáže
 náhled změn proti původnímu DLC. Bez volby se nic
 negeneruje; náhled bez generování dá příkaz
@@ -186,12 +198,20 @@ rozhodne podle počtu barev a úrovní alfy; `--format
 
 Cesta SystemMenus balíčku vestavěného title screen modu
 se hledá **dynamicky z DLC indexů provozovatele**
-(složka i revize), ne natvrdo. Když indexy uvádějí víc
-různých SystemMenus balíčků, mod se **nezapne** a důvod
-je v logu i dashboardu (blokovaný mod), dokud DLC není
-sjednocené na jednu revizi. Stará cesta je jen fallback
-pro DLC bez indexu i balíčku; zastaralé override
-balíčky/indexy se při obnově uklidí.
+(složka i revize), ne natvrdo. Úplné DLC obsahuje mnoho
+historických revizí SystemMenus, takže rozhodne
+**nejnovější index** (verze klienta v názvu indexu)
+a v něm **nejvyšší revize** balíčku, ale jen mezi
+balíčky, které v DLC fyzicky existují; záznam v indexu
+bez souboru na disku nesmí vyhrát. Bez existujícího
+balíčku z indexu rozhodne nejvyšší revize na disku.
+Mod se **nezapne** při skutečné nejednoznačnosti
+(shoda verze indexu i revize na víc existujících
+cestách) nebo když v DLC neexistuje žádný balíček ke
+sloučení, důvod je pak v logu i dashboardu (blokovaný
+mod). Stará cesta je jen fallback pro DLC bez indexu
+i balíčku; zastaralé override balíčky/indexy se při
+obnově uklidí.
 
 ## Omezení
 
@@ -199,8 +219,8 @@ balíčky/indexy se při obnově uklidí.
   města, měna ani účty se modem měnit nedají.
 - Klient si balíčky ověřuje proti DLC indexu (velikost/CRC).
   U vestavěného title screen modu server override indexů
-  s novou velikostí v KB a zvýšenou `Version`
-  (CRC a podpis původní) generuje sám; u vlastních modů
+  s novou velikostí v KB, CRC32 balíčku a zvýšenou
+  `Version` (podpis původní) generuje sám; u vlastních modů
   override balíček s jinou velikostí než v indexu může
   klient odmítnout nebo stahovat dokola, pak je potřeba
   přepsat i odpovídající index modem.
@@ -230,14 +250,35 @@ separately in the dashboard and that choice is remembered
 (opt-out marker), so re-enabling mods does not turn it
 back on. Its SystemMenus override package is merged with
 the original package from the DLC folder (login and
-account creation menus are kept, entry `0` preserved),
-with a title-screen-only fallback and a warning when the
-original package is missing, and DLC index overrides with
-the new package size/CRC32 are generated so the client
-accepts the override. The SystemMenus path is found
-dynamically from the operator's DLC indexes; with
-several different SystemMenus packages the mod does not
-enable itself and reports the ambiguity. Manifest v2
+account creation menus are kept, entry `0` preserved).
+The merge uses a package that physically exists in the
+DLC: when the newest index points at a missing package,
+the newest existing revision is merged and the same
+merged package is also served at the missing index path
+the client downloads, with index overrides for both
+revisions; when no SystemMenus package exists in the
+DLC at all, the mod does not enable itself and reports
+why. DLC index overrides with the new package size in
+KB, the merged package's real CRC32 in `IndexFileCRC`
+and `Version` +1 (signature kept original) are
+generated so the client accepts the override; keeping
+the original CRC made the client reject the package
+and download it in a loop (live alpha.27). A loop
+breaker temporarily stops serving the override package
+and index overrides when a re-download loop is
+detected, so the client falls back to the original DLC
+and reaches the town. The
+SystemMenus path is found dynamically from the
+operator's DLC indexes: a complete DLC holds many
+historical SystemMenus revisions, so the newest index
+(client version in the index name) and, within it, the
+highest package revision win, but only among packages
+that exist in the DLC; an index entry without a file on
+disk must not win. Without an existing indexed package
+the highest revision on disk wins. Only a true tie
+(same index version and revision on several existing
+paths), or no package to merge with, keeps the mod from
+enabling itself, with the reason reported. Manifest v2
 adds target packages, a DLC revision range, dependencies
 and opt-in index-override generation with a change
 preview (`mods preview` previews without generating).

@@ -11,35 +11,82 @@ Technical and developer documentation lives in [`docs/`](docs/README.md).
 The GitHub Wiki is a landing page for operators, players and developers
 and links into `docs/`, the versioned source of truth.
 
-## Alpha release v0.1.0-alpha.24
+## Alpha release v0.1.0-alpha.30
 
-The current alpha (30 Dec 2026) is compiled and packaged for Windows and
+The current alpha (31 Dec 2026) is compiled and packaged for Windows and
 Ubuntu, with no need to install Rust:
 
-- `Project-Eden-v0.1.0-alpha.24-windows-x64.zip` – unzip and double-click
+- `Project-Eden-v0.1.0-alpha.30-windows-x64.zip` – unzip and double-click
   `Project-Eden.exe`; the dashboard opens in your browser.
-- `Project-Eden-v0.1.0-alpha.24-ubuntu-x64.tar.gz` – unzip and run
+- `Project-Eden-v0.1.0-alpha.30-ubuntu-x64.tar.gz` – unzip and run
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – package checksums.
 - `sbom-server.cdx.json` and `sbom-launcher.cdx.json` – SBOM files;
   packages and SBOMs carry GitHub build-provenance attestation.
 
 Packages are in Releases:
-[v0.1.0-alpha.24](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.24).
+[v0.1.0-alpha.30](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.30).
 Changes and known limitations are in [CHANGELOG.md](CHANGELOG.md).
 
-New in alpha.24: mods and a built-in title screen.
-Optional mods (`mods_enabled`, off by default) override
-selected DLC components from a `mods/` folder without
-changing the original DLC, with priorities, conflicts and
-live toggling in the admin dashboard. Just enabling mods
-installs and enables the built-in PROJECT EDEN TSO SERVER
-title screen mod (disabling it separately in the dashboard
-is remembered); login and account creation keep working.
-`progreg/code` no longer returns 400 to the real client
-registering with an anonymous token. The standalone
-patcher CLI binary is not in the packages; build it with
-cargo (see `docs/apk-patcher.md`).
+New in alpha.30: avatars follow the two-step Origin
+protocol the game client actually uses. The client
+does not expect an image at `/avatar/user/<id>/avatars`
+but an XML avatar list, and only then downloads
+`avatar.jpg` from the link as a second request; the
+server previously returned the PNG itself, which the
+client tried to parse as XML and silently dropped.
+It now returns XML with the link, multiple
+semicolon-separated ids for the friend list, and the
+image as a square 256x256 PNG. Alpha.29 before it
+brought anonymous-town takeover when logging in with
+an existing email account and conversion of uploaded
+avatars to square PNG. The client sends
+no device info with registration and only reveals it
+in the encoded `sig` at login; after the code is
+verified the server now merges the anonymous town,
+including currency, donuts and avatar, into the
+registered account, backs up the previous town first
+and never silently overwrites two advanced towns.
+Uploaded PNG/JPEG/WebP avatars are decoded on the
+server, centre-cropped and served as square PNG at
+the requested size, the base URL no longer doubles
+`/avatar`, and `size=1` maps as an enum size.
+Alpha.28 before it fixed the SystemMenus re-download loop in
+the title screen mod and the APK patcher heap bug.
+Index overrides kept the original `IndexFileCRC` for a
+merged package with different bytes, so the client
+rejected it and downloaded it over and over (live
+alpha.27: 31 downloads, the client never reached the
+town); they now carry the package's real CRC32, and a
+loop breaker stops serving the override while a loop
+is detected so the client falls back to the original
+DLC and reaches the town. The patcher no longer
+shrinks the native DLC URL allocation in
+`libscorpio.so`, which overflowed the heap and crashed
+the client with memory corruption; the URL is written
+at the original literal length padded with `./`
+segments, and the server accepts such paths. Alpha.27
+before it fixed title screen mod merging when the
+newest DLC index points at a SystemMenus package that
+is missing from the DLC on disk. The mod previously
+served a title-screen-only fallback package; the client
+downloaded it, but the title screen never showed and
+the login menu could be missing. Now the newest
+revision that physically exists in the DLC is merged,
+the same merged package is also served at the missing
+index path, and index overrides are generated for both
+revisions; when no SystemMenus package exists in the
+DLC at all, the mod does not enable itself and reports
+why. Alpha.26 before it fixed SystemMenus selection on
+a complete DLC with many historical revisions, and
+alpha.25 brought five batches from analysing the real
+client: the missing endpoint and path aliases,
+unknown-route and telemetry aggregation, a DLC package
+validator and menu linter, mod manifest v2, robust
+friends and events, PNG avatars, player token rotation
+and performance switches (SQLite read pool, raw GET
+protoland), off by default. The standalone patcher CLI binary is not in the packages;
+build it with cargo (see `docs/apk-patcher.md`).
 
 > The real 4.69.5 client was verified live: about 12 minutes
 > of gameplay, town repeatedly loaded and saved. The title
@@ -179,6 +226,16 @@ Main settings live in `config.toml`; see the commented
 | `town_backup_keep`, `town_backup_max_age_days` | cap on `.bak` town copies per player |
 | `town_history_enabled`, `town_history_keep`, `town_history_max_age_days`, `town_history_min_interval_secs` | town version history and restoring an earlier version |
 | `client_disconnect_tracking_enabled`, `client_disconnect_max_requests`, `client_disconnect_max_records`, `client_disconnect_max_age_days`, `client_disconnect_idle_secs` | client disconnect/crash tracking in the dashboard (in memory only, no tokens or e-mails) |
+| `age_requirements_ip_alias_enabled` | unverified `/rest/agerequirements/ip` alias (off by default) |
+| `friend_read_auth_mode` | friend/invitation read auth: `log` (default) / `enforce` / `off` |
+| `userdash_session_ttl_secs` | user dashboard cookie lifetime (default 48 h, 0 = browser session) |
+| `enforce_whole_land_token_on_save` | enforce the WholeLandToken on town save (off by default) |
+| `trusted_proxies` | trusted proxies for `x-forwarded-for` (IP/CIDR; empty = local/private only) |
+| `game_request_timeout_secs`, `game_max_concurrent_requests` | game request timeout and concurrency limit (0 = off) |
+| `db_read_pool_size` | SQLite read pool over WAL for read queries (default 0 = off, enable based on `db_lock_wait_ms` metrics) |
+| `protoland_raw_enabled` | own town without decode/re-encode, preserves unknown fields (off by default) |
+| `new_player_town_template` | new-player town template: `minimal` (default, own minimal town) / `copy` (copy of the first town) / `empty` |
+| `telemetry_event_names_enabled` | aggregate telemetry event names in dashboard/metrics (off by default, counts and sizes only) |
 
 Many options can also be edited in the admin dashboard under
 **Configuration**. Some changes apply after restart. Keep `admin_key`

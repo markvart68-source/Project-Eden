@@ -219,6 +219,7 @@ async fn general_statistics(State(state): State<AppState>, headers: HeaderMap) -
         "configWarnings": crate::diagnostics::config_warnings(&state.config),
         "unknownRoutes": state.diagnostics.unknown_snapshot(),
         "telemetry": state.diagnostics.telemetry_snapshot(),
+        "telemetryEvents": state.diagnostics.telemetry_events_snapshot(),
         "dlcDownloads": state.diagnostics.dlc_snapshot(),
     }))
     .into_response()
@@ -282,27 +283,43 @@ fn event_status_json(state: &AppState) -> Response {
 }
 
 /// GET /dashboard/api/event/presets – katalog historických
-/// eventů z DLC dat (předvolby plánování: název, herní čas
-/// začátku/konce a akty). Jen čtení, chování eventu ve hře
-/// se nemění.
+/// eventů z více zdrojů DLC dat (gameconfig, dates,
+/// specialevents, menuconfig, notifications). Začátek/konec
+/// jsou odhad (`semantics: "estimate"`); `dlcContent` je
+/// předkontrola, jestli provozovatelovo DLC obsahuje stopy
+/// eventu (found/not-found/unknown), ne záruka běhu ve hře.
 async fn event_presets(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if !is_admin(&state, &headers) {
         return admin_unauthorized();
     }
-    axum::Json(json!({
-        "presets": crate::game_data::EVENT_PRESETS.iter().map(|preset| json!({
-            "key": preset.key,
-            "name": preset.name,
-            "internalName": preset.internal_name,
-            "start": preset.start,
-            "end": preset.end,
-            "acts": preset.acts.iter().map(|(name, start)| json!({
-                "name": name,
-                "start": start,
+    blocking(move || {
+        let statuses = crate::event_catalog::preset_dlc_statuses(
+            &state.config.dlc_directory,
+            crate::game_data::EVENT_PRESETS,
+        );
+        axum::Json(json!({
+            "semantics": "estimate",
+            "presets": crate::game_data::EVENT_PRESETS.iter().zip(statuses).map(|(preset, status)| json!({
+                "key": preset.key,
+                "name": preset.name,
+                "internalName": preset.internal_name,
+                "start": preset.start,
+                "end": preset.end,
+                "acts": preset.acts.iter().map(|(name, start)| json!({
+                    "name": name,
+                    "start": start,
+                })).collect::<Vec<_>>(),
+                "sources": preset.sources,
+                "dateCount": preset.date_count,
+                "specialEventCount": preset.special_event_count,
+                "hasMenuConfig": preset.has_menu_config,
+                "notificationCount": preset.notification_count,
+                "dlcContent": status.as_str(),
             })).collect::<Vec<_>>(),
-        })).collect::<Vec<_>>(),
-    }))
-    .into_response()
+        }))
+        .into_response()
+    })
+    .await
 }
 
 async fn event_get(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -810,6 +827,54 @@ async fn users_ban(State(state): State<AppState>, headers: HeaderMap, body: Byte
                 (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response()
             }
         }
+    })
+    .await
+}
+
+/// POST /dashboard/api/users/rotate-token {mayhemId} –
+/// rotace/odvolání tokenu hráče adminem (dávka 4): starý
+/// access token i code přestanou platit, herní session
+/// skončí; nový token se nikomu neukazuje (hráč ho dostane
+/// při dalším přihlášení). Admin i moderátor jako ban.
+async fn users_rotate_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let actor = admin_actor(&state, &headers);
+    let body = json_body(&body);
+    let Some(mayhem_id) = str_field(&body, "mayhemId").filter(|id| safe_mayhem_id(id)) else {
+        return (StatusCode::BAD_REQUEST, "Invalid mayhemId").into_response();
+    };
+    blocking(move || {
+        let user = match state.db.user_by_mayhem_id(&mayhem_id) {
+            Ok(Some(user)) => user,
+            Ok(None) => {
+                return (StatusCode::NOT_FOUND, "No user found with that mayhemId").into_response();
+            }
+            Err(err) => {
+                tracing::error!(%err, "dashboard users/rotate-token selhal");
+                return (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response();
+            }
+        };
+        if super::common::rotate_player_credentials(&state, &user).is_none() {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response();
+        }
+        audit(
+            &state,
+            &actor,
+            "user_token_rotate",
+            &format!("mayhemId={mayhem_id}"),
+        );
+        axum::Json(json!({
+            "success": true,
+            "mayhemId": mayhem_id,
+            "message": "Player token revoked; the player must log in again.",
+        }))
+        .into_response()
     })
     .await
 }
@@ -3420,20 +3485,28 @@ async fn friends_send_request(
             return axum::Json(json!({"success": false, "message": "Missing targetMayhemId"}))
                 .into_response();
         };
-        if let Ok(Some(status)) = state.db.friend_status(&my_mayhem, &target) {
-            return axum::Json(json!({
+        match state
+            .db
+            .create_pending_invitation(&my_mayhem, &target, now_secs())
+        {
+            Ok(crate::db::InviteOutcome::Created) => axum::Json(json!({
+                "success": true,
+                "message": "Friend request sent",
+            }))
+            .into_response(),
+            Ok(crate::db::InviteOutcome::AlreadyExists(status)) => axum::Json(json!({
                 "success": false,
                 "message": format!("Already {status}"),
             }))
-            .into_response();
-        }
-        match state
-            .db
-            .insert_friend(&my_mayhem, &target, "pending", now_secs())
-        {
-            Ok(()) => axum::Json(json!({
-                "success": true,
-                "message": "Friend request sent",
+            .into_response(),
+            Ok(crate::db::InviteOutcome::SelfInvite) => axum::Json(json!({
+                "success": false,
+                "message": "Cannot invite yourself",
+            }))
+            .into_response(),
+            Ok(_) => axum::Json(json!({
+                "success": false,
+                "message": "User not found",
             }))
             .into_response(),
             Err(err) => {
@@ -3468,10 +3541,19 @@ async fn friends_accept_request(
             return axum::Json(json!({"success": false, "message": "Missing fromMayhemId"}))
                 .into_response();
         };
-        let _ = state.db.accept_invitation(&from, &my_mayhem);
-        let _ = state
-            .db
-            .insert_friend_ignore(&my_mayhem, &from, "accepted", now_secs());
+        let accepted = matches!(
+            state
+                .db
+                .accept_invitation_resolved(&from, &my_mayhem, now_secs()),
+            Ok(crate::db::AcceptOutcome::Accepted)
+        );
+        if !accepted {
+            return axum::Json(json!({
+                "success": false,
+                "message": "Friend request not found",
+            }))
+            .into_response();
+        }
         axum::Json(json!({
             "success": true,
             "message": "Friend request accepted",
@@ -3500,7 +3582,9 @@ async fn friends_reject_request(
             return axum::Json(json!({"success": false, "message": "Missing fromMayhemId"}))
                 .into_response();
         };
-        let _ = state.db.delete_friend(&from, &my_mayhem, "pending");
+        let _ = state
+            .db
+            .delete_friend_resolved(&from, &my_mayhem, Some("pending"));
         axum::Json(json!({
             "success": true,
             "message": "Friend request rejected",
@@ -3593,7 +3677,7 @@ async fn friends_remove(
             return axum::Json(json!({"success": false, "message": "Missing friendMayhemId"}))
                 .into_response();
         };
-        let _ = state.db.delete_friend_both_ways(&my_mayhem, &friend);
+        let _ = state.db.delete_friend_resolved(&my_mayhem, &friend, None);
         axum::Json(json!({
             "success": true,
             "message": "Friend removed",
@@ -5018,6 +5102,7 @@ pub fn router() -> Router<AppState> {
         .route("/users/update", post(users_update))
         .route("/users/delete", post(users_delete))
         .route("/users/ban", post(users_ban))
+        .route("/users/rotate-token", post(users_rotate_token))
         .route("/users/whitelist", post(users_whitelist))
         .route(
             "/users/moderation",

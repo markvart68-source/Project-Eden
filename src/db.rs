@@ -6,9 +6,21 @@
 //! jedna vestavěná databáze, synchronní API obalené `Mutex`em a volané
 //! přes `spawn_blocking` je pro tento server jednodušší a bez nutnosti
 //! mít při kompilaci dostupnou databázi pro kontrolu dotazů.
+//!
+//! Dávka 5 přidává volitelný čtecí pool (`db_read_pool_size`,
+//! výchozí 0 = vypnutý): čistě čtecí dotazy (viz `read_lock`)
+//! pak běží přes dodatečná read-only spojení a nečekají na
+//! mutex hlavního spojení během zápisu. WAL režim (už
+//! z originálu) znamená, že čtenáři zapisujícího neblokují
+//! a naopak. Zápisy, transakce a SQL konzole jdou dál jen
+//! přes hlavní spojení, disk zůstává zdrojem pravdy a pool
+//! nic necachuje – každý dotaz čte aktuální stav z WAL.
+//! Jestli pool zapnout, ukážou metriky `db_lock_wait_ms`
+//! a `db_read_queries_total` v `/metrics`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -79,17 +91,52 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+/// Strop čtecího poolu; víc spojení pro jeden herní server
+/// nedává smysl a každé drží vlastní page cache.
+pub const MAX_DB_READ_POOL_SIZE: u32 = 16;
+
 pub struct Database {
     conn: Mutex<Connection>,
+    /// Read-only spojení čtecího poolu (dávka 5); prázdné =
+    /// pool vypnutý a čtení jde přes hlavní spojení.
+    read_pool: Vec<Mutex<Connection>>,
+    /// Round-robin výběr spojení z poolu.
+    read_counter: AtomicUsize,
     /// Cesta k souboru databáze (None = v paměti); pro reopen
     /// po obnově zálohy, kdy se soubor na disku vymění.
     path: Option<PathBuf>,
+}
+
+/// Guard čtecího dotazu: buď hlavní spojení (pool vypnutý),
+/// nebo jedno spojení z poolu. Deref na `Connection`, takže
+/// čtecí metody vypadají stejně jako dřív.
+pub enum DbReadGuard<'a> {
+    Main(std::sync::MutexGuard<'a, Connection>),
+    Pooled(std::sync::MutexGuard<'a, Connection>),
+}
+
+impl std::ops::Deref for DbReadGuard<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        match self {
+            DbReadGuard::Main(guard) | DbReadGuard::Pooled(guard) => guard,
+        }
+    }
 }
 
 impl Database {
     /// Otevře (a případně vytvoří) databázi, nastaví pragmy jako originál
     /// a zajistí schéma. Volat mimo async kontext nebo přes `spawn_blocking`.
     pub fn open(path: &Path) -> Result<Self, DbError> {
+        Self::open_with_read_pool(path, 0)
+    }
+
+    /// Jako [`Self::open`], navíc s čtecím poolem o
+    /// `read_pool_size` read-only spojeních (0 = vypnutý,
+    /// strop [`MAX_DB_READ_POOL_SIZE`]). Když se pool
+    /// nepodaří otevřít, server běží dál bez něj (jen
+    /// varování v logu) – výkonová volba nesmí shodit start.
+    pub fn open_with_read_pool(path: &Path, read_pool_size: u32) -> Result<Self, DbError> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).map_err(|source| DbError::CreateDir {
                 path: parent.to_owned(),
@@ -97,7 +144,64 @@ impl Database {
             })?;
         }
         let conn = Connection::open(path)?;
-        Self::init(conn, Some(path.to_owned()))
+        let mut db = Self::init(conn, Some(path.to_owned()))?;
+        db.read_pool = Self::open_read_pool(path, read_pool_size);
+        // Recorder musí běžet dřív, jinak se gauge ztratí
+        // (databáze se otevírá před startem HTTP vrstvy).
+        crate::metrics::handle();
+        metrics::gauge!("db_read_pool_size").set(db.read_pool.len() as f64);
+        Ok(db)
+    }
+
+    /// Otevře read-only spojení poolu. Hlavní spojení už
+    /// běží a databáze je ve WAL, takže read-only otevření
+    /// vidí aktuální data včetně WAL. `query_only` je
+    /// pojistka navíc: přes pool se nikdy nezapíše, i kdyby
+    /// čtecí metoda omylem obsahovala zápis.
+    fn open_read_pool(path: &Path, size: u32) -> Vec<Mutex<Connection>> {
+        let size = size.min(MAX_DB_READ_POOL_SIZE);
+        let mut pool = Vec::new();
+        for _ in 0..size {
+            let opened = Connection::open_with_flags(
+                path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .and_then(|conn| {
+                conn.busy_timeout(std::time::Duration::from_millis(5_000))?;
+                conn.execute_batch(
+                    "PRAGMA query_only = ON;
+                     PRAGMA cache_size = -16000;
+                     PRAGMA temp_store = MEMORY;
+                     PRAGMA mmap_size = 30000000;",
+                )?;
+                Ok(conn)
+            });
+            match opened {
+                Ok(conn) => pool.push(Mutex::new(conn)),
+                Err(err) => {
+                    tracing::warn!(
+                        %err,
+                        opened = pool.len(),
+                        requested = size,
+                        "čtecí pool SQLite se nepodařilo celý otevřít, pokračuji s otevřenou částí"
+                    );
+                    break;
+                }
+            }
+        }
+        if !pool.is_empty() {
+            tracing::info!(
+                size = pool.len(),
+                "čtecí pool SQLite zapnutý (WAL, read-only)"
+            );
+        }
+        pool
+    }
+
+    /// Počet spojení čtecího poolu (0 = vypnutý).
+    pub fn read_pool_size(&self) -> usize {
+        self.read_pool.len()
     }
 
     /// Databáze v paměti – pro testy.
@@ -106,14 +210,16 @@ impl Database {
     }
 
     fn init(conn: Connection, path: Option<PathBuf>) -> Result<Self, DbError> {
-        Self::setup(&conn)?;
+        Self::setup(&conn, path.as_deref())?;
         Ok(Self {
             conn: Mutex::new(conn),
+            read_pool: Vec::new(),
+            read_counter: AtomicUsize::new(0),
             path,
         })
     }
 
-    fn setup(conn: &Connection) -> Result<(), DbError> {
+    fn setup(conn: &Connection, path: Option<&Path>) -> Result<(), DbError> {
         conn.busy_timeout(std::time::Duration::from_millis(5_000))?;
         // Stejné pragmy jako db.js originálu.
         conn.execute_batch(
@@ -206,6 +312,129 @@ impl Database {
                 conn.execute_batch(ddl)?;
             }
         }
+        Self::migrate_friends(conn, path)?;
+        Ok(())
+    }
+
+    /// Dávka 3: jednorázová (idempotentní) migrace tabulky
+    /// `Friends` – deduplikace, smazání pozvánek sám sobě
+    /// a prázdných řádků, oprava asymetrických vztahů
+    /// (accepted jen v jednom směru, pending proti accepted,
+    /// vzájemné pending = accepted) a unique index na
+    /// (ownerMayhemId, friendMayhemId). Před úpravou řádků
+    /// v souborové databázi vytvoří zálohu vedle `users.db`
+    /// (`VACUUM INTO`, konzistentní i s WAL); když záloha
+    /// selže, migrace se neprovede a server nenastartuje
+    /// s polovičatým stavem. Samotné vytvoření indexu nad
+    /// čistými daty zálohu nepotřebuje.
+    fn migrate_friends(conn: &Connection, path: Option<&Path>) -> Result<(), DbError> {
+        let index_exists: bool = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master \
+             WHERE type = 'index' AND name = 'idx_friends_owner_friend_unique'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )? > 0;
+        let needs_cleanup: i64 = conn.query_row(
+            "SELECT
+               (SELECT COUNT(*) FROM Friends
+                 WHERE ownerMayhemId IS NULL OR friendMayhemId IS NULL
+                    OR TRIM(ownerMayhemId) = '' OR TRIM(friendMayhemId) = ''
+                    OR ownerMayhemId = friendMayhemId)
+             + (SELECT COUNT(*) FROM (
+                    SELECT 1 FROM Friends
+                    GROUP BY ownerMayhemId, friendMayhemId
+                    HAVING COUNT(*) > 1))
+             + (SELECT COUNT(*) FROM Friends f
+                 WHERE f.status = 'accepted' AND NOT EXISTS (
+                    SELECT 1 FROM Friends r
+                    WHERE r.ownerMayhemId = f.friendMayhemId
+                      AND r.friendMayhemId = f.ownerMayhemId
+                      AND r.status = 'accepted'))
+             + (SELECT COUNT(*) FROM Friends f
+                 WHERE f.status = 'pending' AND EXISTS (
+                    SELECT 1 FROM Friends r
+                    WHERE r.ownerMayhemId = f.friendMayhemId
+                      AND r.friendMayhemId = f.ownerMayhemId
+                      AND r.status IN ('accepted', 'pending')))",
+            [],
+            |row| row.get(0),
+        )?;
+        if index_exists && needs_cleanup == 0 {
+            return Ok(());
+        }
+        if needs_cleanup > 0
+            && let Some(path) = path
+        {
+            let backup = format!(
+                "{}.pre-friends-migration-{}.bak",
+                path.display(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0)
+            );
+            conn.execute("VACUUM INTO ?1", params![backup])?;
+            tracing::info!(
+                backup,
+                findings = needs_cleanup,
+                "záloha databáze před migrací Friends"
+            );
+        }
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(
+            "DELETE FROM Friends
+              WHERE ownerMayhemId IS NULL OR friendMayhemId IS NULL
+                 OR TRIM(ownerMayhemId) = '' OR TRIM(friendMayhemId) = ''
+                 OR ownerMayhemId = friendMayhemId;
+             UPDATE Friends SET status = LOWER(TRIM(status))
+              WHERE status IS NOT NULL;
+             DELETE FROM Friends WHERE rowid NOT IN (
+                SELECT rowid FROM (
+                    SELECT rowid,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY ownerMayhemId, friendMayhemId
+                               ORDER BY CASE status
+                                            WHEN 'accepted' THEN 0
+                                            WHEN 'pending' THEN 1
+                                            ELSE 2 END,
+                                        COALESCE(createdAt, 0) ASC,
+                                        rowid ASC) AS rn
+                    FROM Friends)
+                WHERE rn = 1);
+             -- Vzájemné pending pozvánky = přijaté přátelství.
+             UPDATE Friends SET status = 'accepted'
+              WHERE status = 'pending' AND EXISTS (
+                    SELECT 1 FROM Friends r
+                    WHERE r.ownerMayhemId = Friends.friendMayhemId
+                      AND r.friendMayhemId = Friends.ownerMayhemId
+                      AND r.status = 'pending');
+             -- Pending proti accepted dorovnat na accepted.
+             UPDATE Friends SET status = 'accepted'
+              WHERE status = 'pending' AND EXISTS (
+                    SELECT 1 FROM Friends r
+                    WHERE r.ownerMayhemId = Friends.friendMayhemId
+                      AND r.friendMayhemId = Friends.ownerMayhemId
+                      AND r.status = 'accepted');
+             -- Chybějící reciproční accepted řádek doplnit.
+             INSERT OR IGNORE INTO Friends
+                    (ownerMayhemId, friendMayhemId, status, createdAt)
+             SELECT f.friendMayhemId, f.ownerMayhemId, 'accepted', f.createdAt
+               FROM Friends f
+              WHERE f.status = 'accepted' AND NOT EXISTS (
+                    SELECT 1 FROM Friends r
+                    WHERE r.ownerMayhemId = f.friendMayhemId
+                      AND r.friendMayhemId = f.ownerMayhemId);
+             CREATE UNIQUE INDEX IF NOT EXISTS
+                    idx_friends_owner_friend_unique
+                    ON Friends(ownerMayhemId, friendMayhemId);",
+        )?;
+        tx.commit()?;
+        if needs_cleanup > 0 {
+            tracing::info!(
+                findings = needs_cleanup,
+                "migrace Friends hotová (deduplikace, oprava asymetrie, unique index)"
+            );
+        }
         Ok(())
     }
 
@@ -225,13 +454,54 @@ impl Database {
             return Ok(());
         };
         let conn = Connection::open(path)?;
-        Self::setup(&conn)?;
+        Self::setup(&conn, Some(path))?;
         *self.lock() = conn;
+        // Pool musí číst z vyměněného souboru, ne ze starého
+        // inode: každé spojení se otevře znovu. Když se
+        // znovuotevření nepodaří, spojení se zahodí a čtení
+        // spadne na hlavní spojení (správně, jen pomaleji).
+        for slot in &self.read_pool {
+            match Self::open_read_pool(path, 1).pop() {
+                Some(fresh) => {
+                    *slot.lock().expect("databázový mutex je otrávený") =
+                        fresh.into_inner().expect("databázový mutex je otrávený");
+                }
+                None => {
+                    tracing::warn!(
+                        "spojení čtecího poolu se po obnově zálohy nepodařilo znovu otevřít"
+                    );
+                }
+            }
+        }
         Ok(())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.conn.lock().expect("databázový mutex je otrávený")
+        let started = std::time::Instant::now();
+        let guard = self.conn.lock().expect("databázový mutex je otrávený");
+        crate::metrics::record_db_lock_wait("main", started.elapsed().as_secs_f64() * 1000.0);
+        guard
+    }
+
+    /// Spojení pro čistě čtecí dotaz (dávka 5): z poolu,
+    /// když je zapnutý, jinak hlavní. Jen pro metody bez
+    /// zápisu a bez transakce – zápis přes pool by
+    /// `query_only` odmítl, transakce přes víc spojení
+    /// nedává smysl. Čtení vidí poslední commitnutý stav
+    /// (WAL), stejně jako dřív přes hlavní spojení.
+    fn read_lock(&self) -> DbReadGuard<'_> {
+        if self.read_pool.is_empty() {
+            crate::metrics::record_db_read("main");
+            return DbReadGuard::Main(self.lock());
+        }
+        crate::metrics::record_db_read("read_pool");
+        let index = self.read_counter.fetch_add(1, Ordering::Relaxed) % self.read_pool.len();
+        let started = std::time::Instant::now();
+        let guard = self.read_pool[index]
+            .lock()
+            .expect("databázový mutex je otrávený");
+        crate::metrics::record_db_lock_wait("read_pool", started.elapsed().as_secs_f64() * 1000.0);
+        DbReadGuard::Pooled(guard)
     }
 
     /// Cesta k souboru databáze (None = v paměti, testy).
@@ -261,19 +531,19 @@ impl Database {
 
     /// Ověří, že databáze odpovídá (pro health endpoint).
     pub fn ping(&self) -> Result<(), DbError> {
-        self.lock().query_row("SELECT 1", [], |_| Ok(()))?;
+        self.read_lock().query_row("SELECT 1", [], |_| Ok(()))?;
         Ok(())
     }
 
     pub fn journal_mode(&self) -> Result<String, DbError> {
         Ok(self
-            .lock()
+            .read_lock()
             .query_row("PRAGMA journal_mode", [], |row| row.get(0))?)
     }
 
     pub fn user_count(&self) -> Result<i64, DbError> {
         Ok(self
-            .lock()
+            .read_lock()
             .query_row("SELECT COUNT(*) FROM UserData", [], |row| row.get(0))?)
     }
 
@@ -372,7 +642,9 @@ impl Database {
                     UserAccessToken, UserAccessCode, UserRefreshToken,
                     SessionId, SessionKey, WholeLandToken,
                     LandSavePath, CurrencySavePath, AdvertisingId, LastPlayedTime
-             FROM UserData WHERE MayhemId = ?1 OR UserId = ?1 LIMIT 1",
+             FROM UserData WHERE MayhemId = ?1 OR UserId = ?1
+             ORDER BY CASE WHEN MayhemId = ?1 THEN 0 ELSE 1 END, MayhemId
+             LIMIT 1",
             params![id],
         )
     }
@@ -417,7 +689,7 @@ impl Database {
         sql: &str,
         params: impl rusqlite::Params,
     ) -> Result<Option<UserRecord>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let user = conn
             .query_row(sql, params, |row| {
                 Ok(UserRecord {
@@ -440,6 +712,29 @@ impl Database {
             })
             .optional()?;
         Ok(user)
+    }
+
+    /// Rotace/odvolání tokenu hráče (dávka 4): atomicky
+    /// nahradí access token i access code novými hodnotami
+    /// (generuje volající). Obojí najednou, protože starý
+    /// code by přes connect/token vydal nový token a starý
+    /// token by dál platil na herních routách. Po rotaci
+    /// starý token ani code neplatí; nové hodnoty hráč
+    /// dostane při dalším přihlášení přes connect/auth
+    /// (e-mail/zařízení), takže odvolání účet nezamkne.
+    /// Vrací, jestli hráč existuje.
+    pub fn rotate_user_credentials(
+        &self,
+        mayhem_id: &str,
+        new_access_token: &str,
+        new_access_code: &str,
+    ) -> Result<bool, DbError> {
+        let changed = self.lock().execute(
+            "UPDATE UserData SET UserAccessToken = ?1, UserAccessCode = ?2
+             WHERE MayhemId = ?3",
+            params![new_access_token, new_access_code, mayhem_id],
+        )?;
+        Ok(changed > 0)
     }
 
     pub fn update_whole_land_token(&self, mayhem_id: &str, token: &str) -> Result<(), DbError> {
@@ -485,7 +780,7 @@ impl Database {
         query: &str,
     ) -> Result<Vec<UserRecord>, DbError> {
         let offset = (page.max(1) - 1) * page_size.max(1);
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(
             "SELECT MayhemId, UserId, UserName, UserEmail, UserCred,
                     UserAccessToken, UserAccessCode, UserRefreshToken,
@@ -615,7 +910,7 @@ impl Database {
         status: &str,
         inbound: bool,
     ) -> Result<Vec<UserRecord>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let sql = if inbound {
             "SELECT u.MayhemId, u.UserId, u.UserName, u.UserEmail, u.UserCred,
                     u.UserAccessToken, u.UserAccessCode, u.UserRefreshToken,
@@ -623,7 +918,8 @@ impl Database {
                     u.LandSavePath, u.CurrencySavePath, u.AdvertisingId, u.LastPlayedTime
              FROM UserData u WHERE u.MayhemId IN (
                 SELECT ownerMayhemId FROM Friends
-                WHERE friendMayhemId = ?1 AND status = ?2)"
+                WHERE friendMayhemId = ?1 AND status = ?2)
+             ORDER BY u.MayhemId"
         } else {
             "SELECT u.MayhemId, u.UserId, u.UserName, u.UserEmail, u.UserCred,
                     u.UserAccessToken, u.UserAccessCode, u.UserRefreshToken,
@@ -631,7 +927,8 @@ impl Database {
                     u.LandSavePath, u.CurrencySavePath, u.AdvertisingId, u.LastPlayedTime
              FROM UserData u WHERE u.MayhemId IN (
                 SELECT friendMayhemId FROM Friends
-                WHERE ownerMayhemId = ?1 AND status = ?2)"
+                WHERE ownerMayhemId = ?1 AND status = ?2)
+             ORDER BY u.MayhemId"
         };
         let mut stmt = conn.prepare(sql)?;
         let rows = stmt.query_map(params![owner_mayhem_id, status], |row| {
@@ -677,7 +974,7 @@ impl Database {
     // --- Přátelé a pozvánky (tabulka Friends) ---
 
     pub fn accepted_friends_count(&self, owner_mayhem_id: &str) -> Result<i64, DbError> {
-        Ok(self.lock().query_row(
+        Ok(self.read_lock().query_row(
             "SELECT COUNT(*) FROM Friends WHERE ownerMayhemId = ?1 AND status = 'accepted'",
             params![owner_mayhem_id],
             |row| row.get(0),
@@ -698,7 +995,7 @@ impl Database {
             "SELECT u.MayhemId, u.UserName, f.createdAt FROM UserData u
              INNER JOIN Friends f ON u.MayhemId = f.friendMayhemId
              WHERE f.ownerMayhemId = ?1 AND f.status = 'accepted'
-             ORDER BY f.createdAt DESC LIMIT ?2 OFFSET ?3",
+             ORDER BY f.createdAt DESC, u.MayhemId ASC LIMIT ?2 OFFSET ?3",
             params![owner_mayhem_id, count, start],
         )
     }
@@ -709,7 +1006,7 @@ impl Database {
             "SELECT u.MayhemId, u.UserName, f.createdAt FROM UserData u
              INNER JOIN Friends f ON u.MayhemId = f.ownerMayhemId
              WHERE f.friendMayhemId = ?1 AND f.status = 'pending'
-             ORDER BY f.createdAt DESC",
+             ORDER BY f.createdAt DESC, u.MayhemId ASC",
             params![mayhem_id],
         )
     }
@@ -720,7 +1017,7 @@ impl Database {
             "SELECT u.MayhemId, u.UserName, f.createdAt FROM UserData u
              INNER JOIN Friends f ON u.MayhemId = f.friendMayhemId
              WHERE f.ownerMayhemId = ?1 AND f.status = 'pending'
-             ORDER BY f.createdAt DESC",
+             ORDER BY f.createdAt DESC, u.MayhemId ASC",
             params![mayhem_id],
         )
     }
@@ -730,7 +1027,7 @@ impl Database {
         sql: &str,
         params: impl rusqlite::Params,
     ) -> Result<Vec<FriendEntry>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(sql)?;
         let rows = stmt.query_map(params, |row| {
             Ok(FriendEntry {
@@ -746,19 +1043,45 @@ impl Database {
         Ok(entries)
     }
 
-    /// Přijatí přátelé s cestou k land souboru (friendData, max 50).
+    /// Přijatí přátelé s cestou k land souboru (friendData).
+    ///
+    /// Deterministicky: nejstarší vztahy první, při shodě
+    /// podle MayhemId; strop [`FRIEND_DATA_LIMIT`] (50) je
+    /// vědomě zachovaný – klient víc přátel v friendData
+    /// nečeká a odpověď by rostla s každým landem. Bere
+    /// accepted v obou směrech (asymetrie po starých datech
+    /// se sice migrací opravuje, dotaz je ale robustní i
+    /// bez ní) a vrací i přátele bez land souboru
+    /// (`LandSavePath` NULL/prázdná), aby je klient viděl.
     pub fn accepted_friends_with_land(
         &self,
         owner_mayhem_id: &str,
-    ) -> Result<Vec<(String, Option<String>)>, DbError> {
-        let conn = self.lock();
+    ) -> Result<Vec<FriendLandEntry>, DbError> {
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(
-            "SELECT f.friendMayhemId, u.LandSavePath FROM Friends f
-             INNER JOIN UserData u ON u.MayhemId = f.friendMayhemId
-             WHERE f.ownerMayhemId = ?1 AND f.status = 'accepted' LIMIT 50",
+            "SELECT other_id, u.LandSavePath, u.UserName, u.LastPlayedTime, MIN(created_at)
+             FROM (
+                SELECT friendMayhemId AS other_id, createdAt AS created_at
+                  FROM Friends
+                 WHERE ownerMayhemId = ?1 AND status = 'accepted'
+                UNION ALL
+                SELECT ownerMayhemId AS other_id, createdAt AS created_at
+                  FROM Friends
+                 WHERE friendMayhemId = ?1 AND status = 'accepted'
+             )
+             INNER JOIN UserData u ON u.MayhemId = other_id
+             WHERE other_id != ?1
+             GROUP BY other_id
+             ORDER BY MIN(created_at) ASC, other_id ASC
+             LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![owner_mayhem_id], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        let rows = stmt.query_map(params![owner_mayhem_id, FRIEND_DATA_LIMIT], |row| {
+            Ok(FriendLandEntry {
+                mayhem_id: row.get(0)?,
+                land_save_path: row.get(1)?,
+                user_name: row.get(2)?,
+                last_played_time: row.get(3)?,
+            })
         })?;
         let mut out = Vec::new();
         for row in rows {
@@ -771,7 +1094,7 @@ impl Database {
     /// směrech (přijetí pozvánky vytváří oba řádky, starší
     /// data můžou mít jen jeden), bez citlivých sloupců.
     pub fn accepted_town_friends(&self, owner_mayhem_id: &str) -> Result<Vec<TownFriend>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(
             "SELECT MayhemId, UserName, LandSavePath FROM UserData
              WHERE MayhemId != ?1 AND MayhemId IN (
@@ -797,7 +1120,7 @@ impl Database {
     /// přijetí pozvánky ale zakládá oba řádky).
     pub fn is_accepted_friend_either_way(&self, a: &str, b: &str) -> Result<bool, DbError> {
         let found: Option<i64> = self
-            .lock()
+            .read_lock()
             .query_row(
                 "SELECT 1 FROM Friends WHERE status = 'accepted' AND \
                  ((ownerMayhemId = ?1 AND friendMayhemId = ?2) \
@@ -811,7 +1134,7 @@ impl Database {
 
     pub fn is_accepted_friend(&self, owner: &str, friend: &str) -> Result<bool, DbError> {
         let found: Option<i64> = self
-            .lock()
+            .read_lock()
             .query_row(
                 "SELECT 1 FROM Friends WHERE ownerMayhemId = ?1 AND friendMayhemId = ?2                  AND status = 'accepted' LIMIT 1",
                 params![owner, friend],
@@ -824,7 +1147,7 @@ impl Database {
     /// Status vztahu owner → friend, pokud existuje.
     pub fn friend_status(&self, owner: &str, friend: &str) -> Result<Option<String>, DbError> {
         let status = self
-            .lock()
+            .read_lock()
             .query_row(
                 "SELECT status FROM Friends WHERE ownerMayhemId = ?1 AND friendMayhemId = ?2 LIMIT 1",
                 params![owner, friend],
@@ -837,7 +1160,7 @@ impl Database {
     /// Status vztahu v obou směrech (kontrola duplicity pozvánky).
     pub fn friend_status_either_way(&self, a: &str, b: &str) -> Result<Option<String>, DbError> {
         let status = self
-            .lock()
+            .read_lock()
             .query_row(
                 "SELECT status FROM Friends WHERE (ownerMayhemId = ?1 AND friendMayhemId = ?2)                  OR (ownerMayhemId = ?2 AND friendMayhemId = ?1) LIMIT 1",
                 params![a, b],
@@ -847,6 +1170,12 @@ impl Database {
         Ok(status.flatten())
     }
 
+    /// Nízkoúrovňový transakční insert vztahu (import,
+    /// testy). Díky unique indexu je idempotentní: existující
+    /// řádek se nepřepíše, jen pending se povýší na accepted,
+    /// když nový status je accepted. Pozvánky z herního API
+    /// jdou přes [`Self::create_pending_invitation`], která
+    /// navíc resolvuje ID a odmítá neexistující cíl i sebe.
     pub fn insert_friend(
         &self,
         owner: &str,
@@ -854,10 +1183,17 @@ impl Database {
         status: &str,
         created_at: i64,
     ) -> Result<(), DbError> {
-        self.lock().execute(
-            "INSERT INTO Friends (ownerMayhemId, friendMayhemId, status, createdAt)              VALUES (?1, ?2, ?3, ?4)",
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO Friends (ownerMayhemId, friendMayhemId, status, createdAt)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(ownerMayhemId, friendMayhemId) DO UPDATE
+                SET status = 'accepted'
+              WHERE Friends.status = 'pending' AND excluded.status = 'accepted'",
             params![owner, friend, status, created_at],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -896,6 +1232,185 @@ impl Database {
             "DELETE FROM Friends WHERE (ownerMayhemId = ?1 AND friendMayhemId = ?2)              OR (ownerMayhemId = ?2 AND friendMayhemId = ?1)",
             params![a, b],
         )?)
+    }
+
+    /// Jednotné resolvování ID pozvánek: MayhemId, UserId
+    /// i personaId (klient posílá personaId = MayhemId)
+    /// se převedou na MayhemId existujícího účtu. Přesná
+    /// shoda MayhemId má přednost před UserId jiného účtu.
+    /// `None` = účet neexistuje (nebo nemá MayhemId).
+    pub fn resolve_mayhem_id(&self, raw_id: &str) -> Result<Option<String>, DbError> {
+        let raw_id = raw_id.trim();
+        if raw_id.is_empty() {
+            return Ok(None);
+        }
+        Ok(self
+            .user_by_mayhem_or_user_id(raw_id)?
+            .and_then(|user| user.mayhem_id)
+            .filter(|id| !id.is_empty()))
+    }
+
+    /// Vytvoří pending pozvánku transakčně a jednotně pro
+    /// všechny cesty (herní API, identity, legacy, dashboard):
+    /// obě ID se resolvují na MayhemId, neexistující odesílatel
+    /// i cíl a pozvánka sám sobě se odmítnou, existující vztah
+    /// v libovolném směru se vrátí jako `AlreadyExists`.
+    /// Vzájemná pending pozvánka (cíl už pozval odesílatele)
+    /// se rovnou přijme v obou směrech.
+    pub fn create_pending_invitation(
+        &self,
+        from_raw: &str,
+        to_raw: &str,
+        created_at: i64,
+    ) -> Result<InviteOutcome, DbError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let resolve = |raw: &str| -> Result<Option<String>, DbError> {
+            let raw = raw.trim();
+            if raw.is_empty() {
+                return Ok(None);
+            }
+            let found: Option<Option<String>> = tx
+                .query_row(
+                    "SELECT MayhemId FROM UserData
+                      WHERE MayhemId = ?1 OR UserId = ?1
+                      ORDER BY CASE WHEN MayhemId = ?1 THEN 0 ELSE 1 END, MayhemId
+                      LIMIT 1",
+                    params![raw],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(found.flatten().filter(|id| !id.is_empty()))
+        };
+        let Some(from) = resolve(from_raw)? else {
+            return Ok(InviteOutcome::SenderNotFound);
+        };
+        let Some(to) = resolve(to_raw)? else {
+            return Ok(InviteOutcome::TargetNotFound);
+        };
+        if from == to {
+            return Ok(InviteOutcome::SelfInvite);
+        }
+        let existing: Option<(String, String)> = tx
+            .query_row(
+                "SELECT ownerMayhemId, status FROM Friends
+                  WHERE (ownerMayhemId = ?1 AND friendMayhemId = ?2)
+                     OR (ownerMayhemId = ?2 AND friendMayhemId = ?1)
+                  ORDER BY CASE WHEN ownerMayhemId = ?1 THEN 0 ELSE 1 END
+                  LIMIT 1",
+                params![from, to],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((owner, status)) = existing {
+            if status == "pending" && owner == to {
+                // Vzájemná pozvánka: přijmout obousměrně.
+                tx.execute(
+                    "UPDATE Friends SET status = 'accepted'
+                      WHERE ownerMayhemId = ?1 AND friendMayhemId = ?2",
+                    params![to, from],
+                )?;
+                tx.execute(
+                    "INSERT INTO Friends (ownerMayhemId, friendMayhemId, status, createdAt)
+                     VALUES (?1, ?2, 'accepted', ?3)
+                     ON CONFLICT(ownerMayhemId, friendMayhemId)
+                     DO UPDATE SET status = 'accepted'",
+                    params![from, to, created_at],
+                )?;
+                tx.commit()?;
+                return Ok(InviteOutcome::AlreadyExists("accepted".to_owned()));
+            }
+            return Ok(InviteOutcome::AlreadyExists(status));
+        }
+        tx.execute(
+            "INSERT INTO Friends (ownerMayhemId, friendMayhemId, status, createdAt)
+             VALUES (?1, ?2, 'pending', ?3)",
+            params![from, to, created_at],
+        )?;
+        tx.commit()?;
+        Ok(InviteOutcome::Created)
+    }
+
+    /// Přijme pending pozvánku `from_raw` → `acceptor_raw`
+    /// transakčně včetně recipročního accepted řádku.
+    /// ID se resolvují stejně jako u vytvoření pozvánky.
+    pub fn accept_invitation_resolved(
+        &self,
+        from_raw: &str,
+        acceptor_raw: &str,
+        created_at: i64,
+    ) -> Result<AcceptOutcome, DbError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let resolve = |raw: &str| -> Result<Option<String>, DbError> {
+            let raw = raw.trim();
+            if raw.is_empty() {
+                return Ok(None);
+            }
+            let found: Option<Option<String>> = tx
+                .query_row(
+                    "SELECT MayhemId FROM UserData
+                      WHERE MayhemId = ?1 OR UserId = ?1
+                      ORDER BY CASE WHEN MayhemId = ?1 THEN 0 ELSE 1 END, MayhemId
+                      LIMIT 1",
+                    params![raw],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(found.flatten().filter(|id| !id.is_empty()))
+        };
+        let Some(from) = resolve(from_raw)? else {
+            return Ok(AcceptOutcome::SenderNotFound);
+        };
+        let Some(acceptor) = resolve(acceptor_raw)? else {
+            return Ok(AcceptOutcome::TargetNotFound);
+        };
+        if from == acceptor {
+            return Ok(AcceptOutcome::SelfInvite);
+        }
+        let updated = tx.execute(
+            "UPDATE Friends SET status = 'accepted'
+              WHERE ownerMayhemId = ?1 AND friendMayhemId = ?2 AND status = 'pending'",
+            params![from, acceptor],
+        )?;
+        if updated == 0 {
+            return Ok(AcceptOutcome::NotFound);
+        }
+        tx.execute(
+            "INSERT INTO Friends (ownerMayhemId, friendMayhemId, status, createdAt)
+             VALUES (?1, ?2, 'accepted', ?3)
+             ON CONFLICT(ownerMayhemId, friendMayhemId)
+             DO UPDATE SET status = 'accepted'",
+            params![acceptor, from, created_at],
+        )?;
+        tx.commit()?;
+        Ok(AcceptOutcome::Accepted)
+    }
+
+    /// Odmítnutí pozvánky / odebrání přítele s resolvováním
+    /// ID. `status` = `pending` (decline, jen směr from→to),
+    /// `accepted` (remove, jen směr from→to) nebo `None`
+    /// (smazat vztah v obou směrech). Vrací počet smazaných
+    /// řádků; neexistující účet nebo vztah sám se sebou = 0.
+    pub fn delete_friend_resolved(
+        &self,
+        from_raw: &str,
+        to_raw: &str,
+        status: Option<&str>,
+    ) -> Result<usize, DbError> {
+        let (Some(from), Some(to)) = (
+            self.resolve_mayhem_id(from_raw)?,
+            self.resolve_mayhem_id(to_raw)?,
+        ) else {
+            return Ok(0);
+        };
+        if from == to {
+            return Ok(0);
+        }
+        match status {
+            Some(status) => self.delete_friend(&from, &to, status),
+            None => self.delete_friend_both_ways(&from, &to),
+        }
     }
 
     // --- Auth (connect / identity, Fáze 3) ---
@@ -962,14 +1477,57 @@ impl Database {
         &self,
         advertising_id: &str,
     ) -> Result<Option<UserRecord>, DbError> {
+        // Starší verze mohla při EA loginu zapsat stejné
+        // zařízení i registrovanému účtu vedle anonymního.
+        // Deterministicky preferuj anonymní účet: anonymní
+        // přihlášení tak dál vrátí jeho město a vazba
+        // registrace nemůže vydat tokeny registrovaného
+        // účtu jen podle zařízení. Po sloučení se vazba
+        // anonymního účtu smaže a zařízení patří
+        // registrovanému účtu.
         self.query_user(
             "SELECT MayhemId, UserId, UserName, UserEmail, UserCred,
                     UserAccessToken, UserAccessCode, UserRefreshToken,
                     SessionId, SessionKey, WholeLandToken,
                     LandSavePath, CurrencySavePath, AdvertisingId, LastPlayedTime
-             FROM UserData WHERE AdvertisingId = ?1 LIMIT 1",
+             FROM UserData WHERE AdvertisingId = ?1
+             ORDER BY CASE WHEN UserEmail IS NULL OR TRIM(UserEmail) = '' THEN 0 ELSE 1 END,
+                      UserId DESC
+             LIMIT 1",
             params![advertising_id],
         )
+    }
+
+    /// Anonymní účet zařízení pro převod/sloučení města.
+    /// Registrovaný účet se stejným `advertisingId` se sem
+    /// nikdy nevrátí.
+    pub fn anonymous_user_by_advertising_id(
+        &self,
+        advertising_id: &str,
+    ) -> Result<Option<UserRecord>, DbError> {
+        self.query_user(
+            "SELECT MayhemId, UserId, UserName, UserEmail, UserCred,
+                    UserAccessToken, UserAccessCode, UserRefreshToken,
+                    SessionId, SessionKey, WholeLandToken,
+                    LandSavePath, CurrencySavePath, AdvertisingId, LastPlayedTime
+             FROM UserData
+             WHERE AdvertisingId = ?1
+               AND (UserEmail IS NULL OR TRIM(UserEmail) = '')
+             ORDER BY UserId DESC
+             LIMIT 1",
+            params![advertising_id],
+        )
+    }
+
+    /// Odpojí zařízení od účtu po sloučení anonymního
+    /// města do registrovaného účtu. Samotný anonymní účet
+    /// i jeho soubory zůstávají jako záloha pro admina.
+    pub fn clear_advertising_id(&self, mayhem_id: &str) -> Result<(), DbError> {
+        self.lock().execute(
+            "UPDATE UserData SET AdvertisingId = NULL WHERE MayhemId = ?1",
+            params![mayhem_id],
+        )?;
+        Ok(())
     }
 
     pub fn update_advertising_id_by_email(
@@ -1122,7 +1680,7 @@ impl Database {
 
     /// Stav čekajícího kódu pro testy/diagnostiku bez hashe.
     pub fn verification_code_state(&self, email: &str) -> Result<Option<(i64, i64)>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let row = conn
             .query_row(
                 "SELECT expires_at, attempts FROM VerificationCodes WHERE email = ?1",
@@ -1160,7 +1718,7 @@ impl Database {
              FROM UserData WHERE UserEmail = ?1 OR UserName = ?1
              ORDER BY UserName COLLATE NOCASE, MayhemId LIMIT 50"
         };
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(sql)?;
         let rows = stmt.query_map(params![value], |row| {
             Ok(UserRecord {
@@ -1263,7 +1821,7 @@ impl Database {
         owner_mayhem_id: &str,
         max_results: i64,
     ) -> Result<Vec<FriendVisit>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(
             "SELECT visitorMayhemId, visitTime, actions FROM FriendVisits
              WHERE landOwnerMayhemId = ?1 ORDER BY visitTime DESC LIMIT ?2",
@@ -1288,7 +1846,7 @@ impl Database {
         owner_mayhem_id: &str,
         max_results: i64,
     ) -> Result<Vec<FriendAction>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let (sql, values): (&str, Vec<rusqlite::types::Value>) = match visitor_mayhem_id {
             Some(visitor) => (
                 "SELECT visitorName, buildingInstance, actionType, isBuilding, actionTime
@@ -1330,7 +1888,7 @@ impl Database {
         &self,
         owner_mayhem_id: &str,
     ) -> Result<(i64, Option<i64>, i64), DbError> {
-        Ok(self.lock().query_row(
+        Ok(self.read_lock().query_row(
             "SELECT COUNT(*), MAX(actionTime), COUNT(DISTINCT visitorMayhemId)
              FROM FriendActions WHERE landOwnerMayhemId = ?1",
             params![owner_mayhem_id],
@@ -1364,7 +1922,7 @@ impl Database {
     /// `x-admin-key` přístup k nastavení zabezpečení.
     /// Stávající účet z doby před rolemi je díky migraci admin.
     pub fn admin_account(&self) -> Result<Option<AdminAccount>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(&format!(
             "SELECT {ADMIN_ACCOUNT_COLUMNS} FROM AdminAccount
              ORDER BY created_at ASC, rowid ASC LIMIT 1"
@@ -1373,7 +1931,7 @@ impl Database {
     }
 
     pub fn admin_account_by_email(&self, email: &str) -> Result<Option<AdminAccount>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(&format!(
             "SELECT {ADMIN_ACCOUNT_COLUMNS} FROM AdminAccount WHERE email = ?1"
         ))?;
@@ -1385,7 +1943,7 @@ impl Database {
     /// Všechny účty dashboardu (nejstarší první), bez hashů
     /// hesel v odpovědi API – ty si hlídá volající.
     pub fn admin_accounts(&self) -> Result<Vec<AdminAccount>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(&format!(
             "SELECT {ADMIN_ACCOUNT_COLUMNS} FROM AdminAccount
              ORDER BY created_at ASC, rowid ASC"
@@ -1669,7 +2227,7 @@ impl Database {
     /// Všechna MayhemId existujících hráčů (pro hromadné akce
     /// „všem“), seřazená podle UserId.
     pub fn all_mayhem_ids(&self) -> Result<Vec<String>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(
             "SELECT MayhemId FROM UserData
              WHERE MayhemId IS NOT NULL AND MayhemId != ''
@@ -1684,7 +2242,7 @@ impl Database {
     /// i noví hráči fungují beze změny.
     pub fn player_access(&self, mayhem_id: &str) -> Result<PlayerAccess, DbError> {
         let access = self
-            .lock()
+            .read_lock()
             .query_row(
                 "SELECT mayhem_id, banned, ban_reason, banned_at, banned_by, whitelisted,
                         approval_status, moderated_by, moderated_at
@@ -1713,7 +2271,7 @@ impl Database {
 
     /// Ban/whitelist stav všech hráčů se záznamem (výpis v dashboardu).
     pub fn all_player_access(&self) -> Result<Vec<PlayerAccess>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(
             "SELECT mayhem_id, banned, ban_reason, banned_at, banned_by, whitelisted,
                     approval_status, moderated_by, moderated_at
@@ -1922,7 +2480,7 @@ impl Database {
     /// pokud nějakou dostal. Pro testy a přehled.
     pub fn last_daily_reward_day(&self, mayhem_id: &str) -> Result<Option<String>, DbError> {
         let day = self
-            .lock()
+            .read_lock()
             .query_row(
                 "SELECT last_daily_reward_day FROM PlayerRewards WHERE mayhem_id = ?1",
                 params![mayhem_id],
@@ -1936,7 +2494,7 @@ impl Database {
     /// (MayhemId/cesta jsou jen pro interní načtení úrovně,
     /// do žebříčku se nikdy neposílají). Jen hráči se jménem.
     pub fn leaderboard_players(&self) -> Result<Vec<(String, String, Option<String>)>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(
             "SELECT UserName, MayhemId, LandSavePath FROM UserData
              WHERE UserName IS NOT NULL AND TRIM(UserName) != ''
@@ -1994,7 +2552,7 @@ impl Database {
         limit: i64,
         mayhem_id: Option<&str>,
     ) -> Result<Vec<PlayerLogin>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(
             "SELECT id, mayhem_id, user_id, user_name, ip, method, result, created_at
              FROM PlayerLogins
@@ -2051,7 +2609,7 @@ impl Database {
 
     /// Posledních `limit` záznamů audit logu, nejnovější první.
     pub fn list_audit_log(&self, limit: i64) -> Result<Vec<AuditEntry>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(
             "SELECT id, actor, role, action, detail, created_at
              FROM AdminAuditLog ORDER BY id DESC LIMIT ?1",
@@ -2097,7 +2655,7 @@ impl Database {
 
     /// Všechny naplánované eventy, seřazené podle začátku.
     pub fn list_event_schedules(&self) -> Result<Vec<EventSchedule>, DbError> {
-        let conn = self.lock();
+        let conn = self.read_lock();
         let mut stmt = conn.prepare(
             "SELECT id, name, lobby_time_ms, starts_at, ends_at, enabled,
                     created_by, created_at, updated_at
@@ -2157,7 +2715,7 @@ impl Database {
                 new_accounts: 0,
             })
             .collect();
-        let conn = self.lock();
+        let conn = self.read_lock();
         // Aktivní hráči: unikátní MayhemId na den i za celé období.
         let mut per_day: Vec<std::collections::HashSet<String>> =
             (0..days).map(|_| Default::default()).collect();
@@ -2418,6 +2976,44 @@ pub struct FriendAction {
     pub action_type: Option<String>,
     pub is_building: bool,
     pub action_time: i64,
+}
+
+/// Strop počtu přátel ve friendData odpovědi (klient
+/// víc nečeká; řazení je deterministické, viz
+/// [`Database::accepted_friends_with_land`]).
+pub const FRIEND_DATA_LIMIT: i64 = 50;
+
+/// Přijatý přítel pro friendData (i bez land souboru).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FriendLandEntry {
+    pub mayhem_id: String,
+    pub land_save_path: Option<String>,
+    pub user_name: Option<String>,
+    pub last_played_time: Option<i64>,
+}
+
+/// Výsledek vytvoření pozvánky
+/// ([`Database::create_pending_invitation`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InviteOutcome {
+    Created,
+    /// Vztah už existuje (status pending/accepted).
+    AlreadyExists(String),
+    SelfInvite,
+    SenderNotFound,
+    TargetNotFound,
+}
+
+/// Výsledek přijetí pozvánky
+/// ([`Database::accept_invitation_resolved`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AcceptOutcome {
+    Accepted,
+    /// Pending pozvánka v tomto směru neexistuje.
+    NotFound,
+    SelfInvite,
+    SenderNotFound,
+    TargetNotFound,
 }
 
 /// Řádek seznamu přátel/pozvánek (join UserData + Friends).
@@ -2878,6 +3474,160 @@ mod tests {
         assert_eq!(db.admin_accounts().unwrap().len(), 1);
     }
 
+    fn seed_friend_user(db: &Database, mayhem: &str, user_id: i64) {
+        db.insert_user(&UserRecord {
+            mayhem_id: Some(mayhem.to_owned()),
+            user_id: Some(user_id),
+            user_name: Some(format!("Hrac{mayhem}")),
+            ..Default::default()
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn invitation_id_resolution_and_rejections() {
+        let db = Database::open_in_memory().unwrap();
+        seed_friend_user(&db, "111", 1001);
+        seed_friend_user(&db, "222", 1002);
+        seed_friend_user(&db, "333", 1003);
+        // MayhemId, UserId i personaId (= MayhemId) se resolvují.
+        assert_eq!(db.resolve_mayhem_id("222").unwrap().as_deref(), Some("222"));
+        assert_eq!(
+            db.resolve_mayhem_id("1002").unwrap().as_deref(),
+            Some("222")
+        );
+        assert_eq!(db.resolve_mayhem_id("9999").unwrap(), None);
+        // Pozvánka přes UserId cíle uloží MayhemId.
+        assert_eq!(
+            db.create_pending_invitation("111", "1002", 10).unwrap(),
+            InviteOutcome::Created
+        );
+        assert_eq!(
+            db.friend_status("111", "222").unwrap().as_deref(),
+            Some("pending")
+        );
+        // Duplicita, sám sobě (i přes UserId), neexistující cíl/odesílatel.
+        assert_eq!(
+            db.create_pending_invitation("111", "222", 11).unwrap(),
+            InviteOutcome::AlreadyExists("pending".to_owned())
+        );
+        assert_eq!(
+            db.create_pending_invitation("111", "1001", 11).unwrap(),
+            InviteOutcome::SelfInvite
+        );
+        assert_eq!(
+            db.create_pending_invitation("111", "9999", 11).unwrap(),
+            InviteOutcome::TargetNotFound
+        );
+        assert_eq!(
+            db.create_pending_invitation("9999", "222", 11).unwrap(),
+            InviteOutcome::SenderNotFound
+        );
+        // Vzájemná pozvánka = accepted obousměrně.
+        assert_eq!(
+            db.create_pending_invitation("222", "111", 12).unwrap(),
+            InviteOutcome::AlreadyExists("accepted".to_owned())
+        );
+        assert!(db.is_accepted_friend("111", "222").unwrap());
+        assert!(db.is_accepted_friend("222", "111").unwrap());
+        // Přijetí přes UserId odesílatele, transakčně obousměrně.
+        assert_eq!(
+            db.create_pending_invitation("333", "111", 13).unwrap(),
+            InviteOutcome::Created
+        );
+        assert_eq!(
+            db.accept_invitation_resolved("1003", "111", 14).unwrap(),
+            AcceptOutcome::Accepted
+        );
+        assert!(db.is_accepted_friend("111", "333").unwrap());
+        assert_eq!(
+            db.accept_invitation_resolved("333", "111", 15).unwrap(),
+            AcceptOutcome::NotFound
+        );
+        // friendData: deterministické řazení, i bez landu.
+        let friends = db.accepted_friends_with_land("111").unwrap();
+        assert_eq!(
+            friends
+                .iter()
+                .map(|f| f.mayhem_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["222", "333"]
+        );
+        assert!(friends.iter().all(|f| f.land_save_path.is_none()));
+    }
+
+    #[test]
+    fn friends_migration_dedupes_repairs_and_backs_up() {
+        let dir = std::env::temp_dir().join(format!("gsr-db-friends-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("users.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE Friends (
+                     ownerMayhemId TEXT, friendMayhemId TEXT,
+                     status TEXT, createdAt INTEGER);
+                 INSERT INTO Friends VALUES
+                     ('111','222','pending',100),
+                     ('111','222','accepted',90),
+                     ('111','111','accepted',80),
+                     ('333','111','pending',70),
+                     ('111','333','pending',71),
+                     ('444','111','accepted',60),
+                     ('111','444','pending',61),
+                     (NULL,'111','pending',50);",
+            )
+            .unwrap();
+        }
+        let db = Database::open(&path).unwrap();
+        // Duplicita sloučena na accepted + reciproční řádek,
+        // self a NULL smazány, vzájemné pending přijaty,
+        // pending proti accepted dorovnáno.
+        for (a, b) in [
+            ("111", "222"),
+            ("222", "111"),
+            ("111", "333"),
+            ("333", "111"),
+            ("111", "444"),
+            ("444", "111"),
+        ] {
+            assert!(db.is_accepted_friend(a, b).unwrap(), "{a}->{b}");
+        }
+        assert_eq!(db.friend_status("111", "111").unwrap(), None);
+        // Záloha před migrací existuje vedle databáze.
+        let backups: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .contains("pre-friends-migration")
+            })
+            .collect();
+        assert_eq!(backups.len(), 1);
+        // Unique index brání duplicitě i přes insert_friend.
+        db.insert_friend("111", "222", "pending", 200).unwrap();
+        assert!(db.is_accepted_friend("111", "222").unwrap());
+        drop(db);
+        // Druhé otevření je idempotentní, bez další zálohy.
+        let db = Database::open(&path).unwrap();
+        assert!(db.is_accepted_friend("222", "111").unwrap());
+        drop(db);
+        let backups_after = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .contains("pre-friends-migration")
+            })
+            .count();
+        assert_eq!(backups_after, 1);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     #[test]
     fn old_database_migrates_existing_account_to_admin() {
         // Databáze před rolemi: AdminAccount/AdminAuditLog bez
@@ -2928,6 +3678,62 @@ mod tests {
         drop(db);
         let db = Database::open(&path).unwrap();
         assert_eq!(db.admin_accounts().unwrap().len(), 1);
+        drop(db);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn read_pool_reads_see_writes_and_reopen_works() {
+        let dir = std::env::temp_dir().join(format!("gsr-db-pool-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("users.db");
+        // Strop poolu a výchozí vypnutý pool.
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.read_pool_size(), 0);
+        drop(db);
+        let db = Database::open_with_read_pool(&path, 100).unwrap();
+        assert_eq!(db.read_pool_size(), MAX_DB_READ_POOL_SIZE as usize);
+        drop(db);
+
+        let db = Database::open_with_read_pool(&path, 2).unwrap();
+        assert_eq!(db.read_pool_size(), 2);
+        assert_eq!(db.journal_mode().unwrap(), "wal");
+        db.insert_user(&UserRecord {
+            mayhem_id: Some("111".to_owned()),
+            user_id: Some(1001),
+            user_name: Some("Homer".to_owned()),
+            user_access_token: Some("token-a".to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+        // Čtení přes pool vidí zápis hlavního spojení (WAL).
+        for _ in 0..4 {
+            let user = db.user_by_access_token("token-a").unwrap().unwrap();
+            assert_eq!(user.user_name.as_deref(), Some("Homer"));
+        }
+        assert_eq!(db.user_count().unwrap(), 1);
+        assert!(db.accepted_friends_with_land("111").unwrap().is_empty());
+        // Zápis po čtení je přes pool hned vidět.
+        db.update_last_played("111", 12345).unwrap();
+        assert_eq!(
+            db.user_by_mayhem_id("111")
+                .unwrap()
+                .unwrap()
+                .last_played_time,
+            Some(12345)
+        );
+        // Reopen (obnova zálohy) znovu otevře i pool.
+        db.checkpoint().unwrap();
+        db.reopen().unwrap();
+        assert_eq!(db.read_pool_size(), 2);
+        assert_eq!(
+            db.user_by_access_token("token-a")
+                .unwrap()
+                .unwrap()
+                .mayhem_id
+                .as_deref(),
+            Some("111")
+        );
         drop(db);
         std::fs::remove_dir_all(dir).ok();
     }

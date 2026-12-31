@@ -76,10 +76,15 @@ fn json_error(status: StatusCode, message: &str) -> Response {
 }
 
 fn client_ip(
+    state: &AppState,
     headers: &HeaderMap,
     connect_info: Option<&Extension<ConnectInfo<SocketAddr>>>,
 ) -> String {
-    crate::rate_limit::client_ip(headers, connect_info.map(|ext| &ext.0))
+    crate::rate_limit::client_ip(
+        headers,
+        connect_info.map(|ext| &ext.0),
+        &state.config.trusted_proxies,
+    )
 }
 
 /// Rate limit veřejných endpointů. `kind` rozlišuje čtení,
@@ -125,7 +130,7 @@ fn read_rate_limited(
     rate_limited(
         state,
         "read",
-        &client_ip(headers, connect_info),
+        &client_ip(state, headers, connect_info),
         None,
         state.config.rate_limit_public_per_minute,
         MINUTE,
@@ -384,7 +389,7 @@ async fn register(
     if !state.running.load(Ordering::Relaxed) {
         return json_error(StatusCode::SERVICE_UNAVAILABLE, "Server is offline");
     }
-    let ip = client_ip(&headers, connect_info.as_ref());
+    let ip = client_ip(&state, &headers, connect_info.as_ref());
     if let Some(response) = rate_limited(
         &state,
         "register",
@@ -491,12 +496,18 @@ async fn register(
             };
             match state.db.insert_user(&user) {
                 Ok(()) => {
-                    // Prázdné město + měna; šablonu cizího města
-                    // veřejná registrace záměrně nekopíruje.
+                    // Město podle new_player_town_template
+                    // (dávka 5) + měna; šablonu cizího města
+                    // veřejná registrace nikdy nekopíruje,
+                    // režim copy tu znamená minimální šablonu.
+                    let land_bytes = match state.config.new_player_town_template {
+                        crate::config::NewPlayerTownTemplate::Empty => Vec::new(),
+                        _ => crate::land_wire::minimal_town_bytes(&mayhem_id, Some(&user_name)),
+                    };
                     if let Err(err) = std::fs::create_dir_all(&player_dir)
                         .map_err(|e| e.to_string())
                         .and_then(|()| {
-                            crate::town_store::atomic_write(&land_path, &[])
+                            crate::town_store::atomic_write(&land_path, &land_bytes)
                                 .map_err(|e| e.to_string())
                         })
                         .and_then(|()| {
@@ -594,7 +605,7 @@ async fn town_upload(
         return json_error(StatusCode::UNAUTHORIZED, "Not logged in");
     };
     let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
-    let ip = client_ip(&headers, connect_info.as_ref());
+    let ip = client_ip(&state, &headers, connect_info.as_ref());
     if let Some(response) = rate_limited(
         &state,
         "upload",

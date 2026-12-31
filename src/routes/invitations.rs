@@ -12,10 +12,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use serde_json::{Value, json};
 
-use super::common::{blocking, iso8601_utc, now_secs, request_token, safe_display_name};
+use super::common::{
+    blocking, check_friend_read_auth, iso8601_utc, now_secs, request_token, safe_display_name,
+};
 use super::friends::empty_page;
 use crate::app::AppState;
-use crate::db::FriendEntry;
+use crate::db::{AcceptOutcome, FriendEntry, InviteOutcome};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -105,19 +107,25 @@ fn page(entries: &[FriendEntry]) -> Value {
 }
 
 fn resolve_mayhem_id(state: &AppState, id: &str) -> Option<String> {
-    state
-        .db
-        .user_by_mayhem_or_user_id(id)
-        .ok()
-        .flatten()
-        .and_then(|user| user.mayhem_id)
+    state.db.resolve_mayhem_id(id).ok().flatten()
 }
 
-async fn inbound(State(state): State<AppState>, AxumPath(user_id): AxumPath<String>) -> Response {
+async fn inbound(
+    State(state): State<AppState>,
+    AxumPath(user_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
     blocking(move || {
         let Some(mayhem_id) = resolve_mayhem_id(&state, &user_id) else {
             return axum::Json(empty_page()).into_response();
         };
+        // Token vlastníka podle friend_read_auth_mode
+        // (výchozí loguj-ale-povol, dávka 4).
+        if let Err(response) =
+            check_friend_read_auth(&state, &headers, &mayhem_id, "invitations_inbound")
+        {
+            return response;
+        }
         match state.db.inbound_invitations(&mayhem_id) {
             Ok(entries) => axum::Json(page(&entries)).into_response(),
             Err(_) => axum::Json(empty_page()).into_response(),
@@ -126,11 +134,20 @@ async fn inbound(State(state): State<AppState>, AxumPath(user_id): AxumPath<Stri
     .await
 }
 
-async fn outbound(State(state): State<AppState>, AxumPath(user_id): AxumPath<String>) -> Response {
+async fn outbound(
+    State(state): State<AppState>,
+    AxumPath(user_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
     blocking(move || {
         let Some(mayhem_id) = resolve_mayhem_id(&state, &user_id) else {
             return axum::Json(empty_page()).into_response();
         };
+        if let Err(response) =
+            check_friend_read_auth(&state, &headers, &mayhem_id, "invitations_outbound")
+        {
+            return response;
+        }
         match state.db.outbound_invitations(&mayhem_id) {
             Ok(entries) => axum::Json(page(&entries)).into_response(),
             Err(_) => axum::Json(empty_page()).into_response(),
@@ -139,63 +156,41 @@ async fn outbound(State(state): State<AppState>, AxumPath(user_id): AxumPath<Str
     .await
 }
 
-/// POST odchozí pozvánka – vždy 204 (i při chybě), jako originál.
+/// POST odchozí pozvánka – vždy 204 (i při chybě), jako
+/// originál; ID se ale resolvují na MayhemId a neexistující
+/// cíl ani pozvánka sám sobě se nevytvoří.
 async fn send_invitation(
     State(state): State<AppState>,
     AxumPath((user_id, to_user_id)): AxumPath<(String, String)>,
 ) -> Response {
     blocking(move || {
-        if let (Some(from), Some(to)) = (
-            resolve_mayhem_id(&state, &user_id),
-            resolve_mayhem_id(&state, &to_user_id),
-        ) && state
+        let _ = state
             .db
-            .friend_status_either_way(&from, &to)
-            .ok()
-            .flatten()
-            .is_none()
-        {
-            let _ = state.db.insert_friend(&from, &to, "pending", now_secs());
-        }
+            .create_pending_invitation(&user_id, &to_user_id, now_secs());
         StatusCode::NO_CONTENT.into_response()
     })
     .await
 }
 
-/// Alias varianta používá INSERT OR IGNORE bez kontroly duplicity.
+/// Alias varianta – stejné jednotné resolvování i odmítnutí
+/// neexistujícího cíle / pozvánky sám sobě.
 async fn send_invitation_alias(
     State(state): State<AppState>,
     AxumPath((user_id, to_user_id)): AxumPath<(String, String)>,
 ) -> Response {
-    blocking(move || {
-        if let (Some(from), Some(to)) = (
-            resolve_mayhem_id(&state, &user_id),
-            resolve_mayhem_id(&state, &to_user_id),
-        ) {
-            let _ = state
-                .db
-                .insert_friend_ignore(&from, &to, "pending", now_secs());
-        }
-        StatusCode::NO_CONTENT.into_response()
-    })
-    .await
+    send_invitation(State(state), AxumPath((user_id, to_user_id))).await
 }
 
-/// POST přijetí pozvánky – vždy 204, vytvoří i reciproční vztah.
+/// POST přijetí pozvánky – vždy 204, reciproční vztah
+/// vznikne transakčně spolu s přijetím.
 async fn accept_invitation(
     State(state): State<AppState>,
     AxumPath((user_id, from_user_id)): AxumPath<(String, String)>,
 ) -> Response {
     blocking(move || {
-        if let (Some(user), Some(from)) = (
-            resolve_mayhem_id(&state, &user_id),
-            resolve_mayhem_id(&state, &from_user_id),
-        ) && state.db.accept_invitation(&from, &user).unwrap_or(0) > 0
-        {
-            let _ = state
-                .db
-                .insert_friend_ignore(&user, &from, "accepted", now_secs());
-        }
+        let _ = state
+            .db
+            .accept_invitation_resolved(&from_user_id, &user_id, now_secs());
         StatusCode::NO_CONTENT.into_response()
     })
     .await
@@ -280,22 +275,24 @@ async fn legacy_invite(State(state): State<AppState>, body: Bytes) -> Response {
         else {
             return json_error(StatusCode::BAD_REQUEST, "Missing fromId or toId");
         };
-        match state.db.friend_status(&from_id, &to_id) {
-            Ok(Some(status)) => {
-                return (
-                    StatusCode::CONFLICT,
-                    axum::Json(json!({"error": "Friend request already exists", "status": status})),
-                )
-                    .into_response();
-            }
-            Ok(None) => {}
-            Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
-        }
         match state
             .db
-            .insert_friend(&from_id, &to_id, "pending", now_secs())
+            .create_pending_invitation(&from_id, &to_id, now_secs())
         {
-            Ok(()) => axum::Json(json!({"success": true, "status": "pending"})).into_response(),
+            Ok(InviteOutcome::Created) => {
+                axum::Json(json!({"success": true, "status": "pending"})).into_response()
+            }
+            Ok(InviteOutcome::AlreadyExists(status)) => (
+                StatusCode::CONFLICT,
+                axum::Json(json!({"error": "Friend request already exists", "status": status})),
+            )
+                .into_response(),
+            Ok(InviteOutcome::SelfInvite) => {
+                json_error(StatusCode::BAD_REQUEST, "Cannot invite yourself")
+            }
+            Ok(InviteOutcome::SenderNotFound | InviteOutcome::TargetNotFound) => {
+                json_error(StatusCode::NOT_FOUND, "User not found")
+            }
             Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
         }
     })
@@ -309,9 +306,14 @@ async fn legacy_accept(State(state): State<AppState>, body: Bytes) -> Response {
         else {
             return json_error(StatusCode::BAD_REQUEST, "Missing fromId or acceptorId");
         };
-        match state.db.accept_invitation(&from_id, &acceptor_id) {
-            Ok(0) => json_error(StatusCode::NOT_FOUND, "Friend request not found"),
-            Ok(_) => axum::Json(json!({"success": true, "status": "accepted"})).into_response(),
+        match state
+            .db
+            .accept_invitation_resolved(&from_id, &acceptor_id, now_secs())
+        {
+            Ok(AcceptOutcome::Accepted) => {
+                axum::Json(json!({"success": true, "status": "accepted"})).into_response()
+            }
+            Ok(_) => json_error(StatusCode::NOT_FOUND, "Friend request not found"),
             Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
         }
     })
@@ -325,7 +327,10 @@ async fn legacy_decline(State(state): State<AppState>, body: Bytes) -> Response 
         else {
             return json_error(StatusCode::BAD_REQUEST, "Missing fromId or declinerId");
         };
-        match state.db.delete_friend(&from_id, &decliner_id, "pending") {
+        match state
+            .db
+            .delete_friend_resolved(&from_id, &decliner_id, Some("pending"))
+        {
             Ok(0) => json_error(StatusCode::NOT_FOUND, "Friend request not found"),
             Ok(_) => axum::Json(json!({"success": true})).into_response(),
             Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
@@ -340,7 +345,9 @@ async fn legacy_remove(State(state): State<AppState>, body: Bytes) -> Response {
         else {
             return json_error(StatusCode::BAD_REQUEST, "Missing fromId or toId");
         };
-        match state.db.delete_friend(&from_id, &to_id, "accepted") {
+        // Odebrání přítele maže vztah v obou směrech, ať
+        // nezůstane asymetrický accepted řádek.
+        match state.db.delete_friend_resolved(&from_id, &to_id, None) {
             Ok(0) => json_error(StatusCode::NOT_FOUND, "Friend relationship not found"),
             Ok(_) => axum::Json(json!({"success": true})).into_response(),
             Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
@@ -360,7 +367,10 @@ async fn remove_friend(
         let Some(user) = resolve_mayhem_id(&state, &user_id) else {
             return json_error(StatusCode::NOT_FOUND, "User not found");
         };
-        match state.db.delete_friend_both_ways(&user, &friend_id) {
+        let Some(friend) = resolve_mayhem_id(&state, &friend_id) else {
+            return json_error(StatusCode::NOT_FOUND, "Friend not found");
+        };
+        match state.db.delete_friend_both_ways(&user, &friend) {
             Ok(0) => json_error(StatusCode::NOT_FOUND, "Friend relationship not found"),
             Ok(_) => StatusCode::NO_CONTENT.into_response(),
             Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),

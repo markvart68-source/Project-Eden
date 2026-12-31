@@ -142,8 +142,14 @@ pub fn default_output(input: &Path) -> PathBuf {
 //
 // Pravidla (otisky, offsety) vycházejí z veřejného d-fens/tstoapkpatcher
 // (MIT). Každá známá verze knihovny má DLC URL na pevném offsetu a tři
-// až čtyři instrukce, které nastavují délku alokovaného řetězce; ty se
-// přepíšou na délku nové URL. Neznámý otisk se nikdy nepatchuje naslepo.
+// až čtyři instrukce, které nastavují délku alokovaného řetězce.
+// Délkové instrukce se ale NESMÍ přepsat na délku nové URL: konstruktor
+// řetězce kopíruje literál pevným SIMD blokem o původní délce (89
+// bajtů), takže menší alokace znamená přetečení heapu a poškození
+// paměti v klientovi. Místo toho se nová URL doplní `./` segmenty na
+// přesně původní délku a instrukce zůstanou původní; klient i server
+// dot-segmenty v cestě normalizují. Neznámý otisk se nikdy nepatchuje
+// naslepo.
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,8 +176,6 @@ enum Instr {
     Arm64AddX9Buffer,
     /// arm64: add x9, x0, #string_size
     Arm64AddX9String,
-    /// arm64: add x0, x0, #string_size
-    Arm64AddX0String,
     /// arm32: mov r0, #buffer_size
     Arm32MovR0Buffer,
     /// arm32: add r0, r5, #buffer_size
@@ -202,7 +206,12 @@ const NATIVE_RULES: &[NativeRule] = &[
         patches: &[
             (0x012c_c6fc, Instr::Arm64MovW0Buffer),
             (0x012c_c72c, Instr::Arm64AddX9Buffer),
-            (0x012c_c76c, Instr::Arm64AddX0String),
+            // Veřejná pravidla tu uvádějí add x0, x0, #délka, ale
+            // původní instrukce je add x9, x0, #89 a následující kód
+            // x9 ukládá jako konec řetězce a zapisuje na něj NUL.
+            // Změna cílového registru na x0 by x9 nechala ukazovat
+            // jinam a poškodila heap.
+            (0x012c_c76c, Instr::Arm64AddX9String),
         ],
     },
     NativeRule {
@@ -249,7 +258,6 @@ fn encode_instr(instr: Instr, buffer_size: u32, string_size: u32) -> Result<u32,
         Instr::Arm64MovW0Buffer => 0x5280_0000 | (buffer_size << 5),
         Instr::Arm64AddX9Buffer => 0x9100_0000 | (buffer_size << 10) | 9,
         Instr::Arm64AddX9String => 0x9100_0000 | (string_size << 10) | 9,
-        Instr::Arm64AddX0String => 0x9100_0000 | (string_size << 10),
         Instr::Arm32MovR0Buffer => {
             if buffer_size > 0xff {
                 return Err("DLC URL je pro arm32 knihovnu moc dlouhá".to_owned());
@@ -278,7 +286,33 @@ fn encode_instr(instr: Instr, buffer_size: u32, string_size: u32) -> Result<u32,
     Ok(word)
 }
 
-/// Přepíše DLC URL a délkové instrukce v jedné známé knihovně.
+/// Doplní DLC URL na přesně původní délku nativního literálu
+/// `./` segmenty. Konstruktor řetězce v klientovi kopíruje literál
+/// pevným blokem o původní délce a alokuje původní velikost, takže
+/// kratší řetězec s upravenými délkovými instrukcemi by přetečel
+/// heap. Dot-segmenty v cestě HTTP klient i server normalizují,
+/// takže výsledná cesta míří na stejné DLC soubory.
+fn padded_native_url(dlc_url: &str, original_len: usize) -> Result<Vec<u8>, String> {
+    if dlc_url.len() > original_len {
+        return Err(format!(
+            "DLC URL má {} bajtů, do nativní knihovny se vejde nejvýš {original_len}",
+            dlc_url.len()
+        ));
+    }
+    let mut out = dlc_url.as_bytes().to_vec();
+    while original_len - out.len() >= 2 {
+        out.extend_from_slice(b"./");
+    }
+    if out.len() < original_len {
+        out.push(b'/');
+    }
+    debug_assert_eq!(out.len(), original_len);
+    Ok(out)
+}
+
+/// Přepíše DLC URL v jedné známé knihovně na stejnou délku.
+/// Délkové instrukce se nemění, jen se ověří, že na offsetech
+/// opravdu jsou původní instrukce pro původní URL.
 fn patch_native_library(data: &mut [u8], rule: &NativeRule, dlc_url: &str) -> Result<(), String> {
     if dlc_url.len() > NATIVE_URL_MAX {
         return Err(format!(
@@ -286,38 +320,32 @@ fn patch_native_library(data: &mut [u8], rule: &NativeRule, dlc_url: &str) -> Re
             dlc_url.len()
         ));
     }
-    let end = rule.url_offset + dlc_url.len() + 1;
+    let end = rule.url_offset + NATIVE_URL_MAX + 1;
     if end > data.len() {
         return Err(format!("{} je kratší, než pravidla čekají", rule.name));
     }
     // Na offsetu musí být původní DLC URL, jinak otisk sedí, ale soubor
-    // není to, co čekáme – radši skončit než poškodit data.
+    // není to, co čekáme – radši skončit než poškodit data. Reálné
+    // knihovny klienta 4.69.5 nesou HTTP variantu o délce 89 bajtů;
+    // délkové instrukce kódují buffer 90 a řetězec 89.
     let at_offset = &data[rule.url_offset..];
-    let original_len = if at_offset.starts_with(DLC_URL.as_bytes()) {
-        DLC_URL.len()
-    } else if at_offset.starts_with(DLC_HTTP_URL.as_bytes()) {
-        DLC_HTTP_URL.len()
-    } else {
+    if !at_offset.starts_with(DLC_HTTP_URL.as_bytes()) {
         return Err(format!(
             "na offsetu DLC URL v {} není původní adresa, patch odmítnut",
             rule.name
         ));
-    };
-    // Na offsetech instrukcí musí být původní délkové instrukce pro
-    // původní URL. Kdyby tam bylo něco jiného (špatný offset
-    // v pravidlech), přepsání by poškodilo cizí kód a klient by
-    // padal při startu – radši patch odmítnout.
+    }
+    let original_len = DLC_HTTP_URL.len();
+    debug_assert_eq!(original_len, NATIVE_URL_MAX);
+    // Na offsetech instrukcí musí být původní délkové instrukce.
+    // Kdyby tam bylo něco jiného (špatný offset v pravidlech, jako
+    // u veřejných pravidel pro armeabi-v7a/libscorpio.so), knihovna
+    // není ta, kterou pravidla popisují – radši patch odmítnout.
     for (offset, instr) in rule.patches {
         if offset + 4 > data.len() {
             return Err(format!("{} je kratší, než pravidla čekají", rule.name));
         }
-        // U arm64-neon je původní třetí instrukce add x9, x0, #89,
-        // patch ji podle pravidel mění na add x0, x0, #délka.
-        let expected = if *instr == Instr::Arm64AddX0String {
-            0x9100_0000 | ((original_len as u32) << 10) | 9
-        } else {
-            encode_instr(*instr, (original_len + 1) as u32, original_len as u32)?
-        };
+        let expected = encode_instr(*instr, (original_len + 1) as u32, original_len as u32)?;
         let actual = u32::from_le_bytes(data[*offset..*offset + 4].try_into().unwrap());
         if actual != expected {
             return Err(format!(
@@ -327,17 +355,9 @@ fn patch_native_library(data: &mut [u8], rule: &NativeRule, dlc_url: &str) -> Re
             ));
         }
     }
-    data[rule.url_offset..rule.url_offset + dlc_url.len()].copy_from_slice(dlc_url.as_bytes());
-    data[rule.url_offset + dlc_url.len()] = 0;
-    let buffer_size = (dlc_url.len() + 1) as u32;
-    let string_size = dlc_url.len() as u32;
-    for (offset, instr) in rule.patches {
-        if offset + 4 > data.len() {
-            return Err(format!("{} je kratší, než pravidla čekají", rule.name));
-        }
-        let word = encode_instr(*instr, buffer_size, string_size)?;
-        data[*offset..*offset + 4].copy_from_slice(&word.to_le_bytes());
-    }
+    let padded = padded_native_url(dlc_url, original_len)?;
+    data[rule.url_offset..rule.url_offset + original_len].copy_from_slice(&padded);
+    data[rule.url_offset + original_len] = 0;
     let _ = rule.arch;
     Ok(())
 }
@@ -1101,22 +1121,47 @@ mod tests {
     }
 
     #[test]
-    fn native_rule_patches_url_and_lengths() {
+    fn native_rule_patches_url_same_length() {
         // Syntetická knihovna ve tvaru pravidla arm64: původní URL na
-        // offsetu, délkové instrukce na svých offsetech.
+        // offsetu, délkové instrukce na svých offsetech. Nová URL se
+        // doplní `./` segmenty na původní délku a instrukce zůstanou
+        // původní, jinak pevný SIMD kopírovací blok konstruktoru
+        // řetězce přeteče menší alokaci a poškodí heap klienta.
         let rule = NATIVE_RULES[0];
         let mut data = vec![0u8; 0x012c_e000];
-        plant_native(&mut data, &rule, DLC_URL);
+        plant_native(&mut data, &rule, DLC_HTTP_URL);
+        let before = data.clone();
         patch_native_library(&mut data, &rule, "http://192.168.1.42:4242/dlc/").unwrap();
-        let url = &data[rule.url_offset..rule.url_offset + 29];
-        assert_eq!(url, b"http://192.168.1.42:4242/dlc/");
-        assert_eq!(data[rule.url_offset + 29], 0);
-        // mov w0, #30 (buffer = délka + 1)
+        let url = &data[rule.url_offset..rule.url_offset + DLC_HTTP_URL.len()];
+        assert_eq!(url.len(), DLC_HTTP_URL.len());
+        assert!(url.starts_with(b"http://192.168.1.42:4242/dlc/././"));
+        assert!(url.ends_with(b"./"));
+        assert_eq!(data[rule.url_offset + DLC_HTTP_URL.len()], 0);
+        // Délkové instrukce beze změny: mov w0, #90 a add x9, x0, #89.
+        for (offset, _) in rule.patches {
+            assert_eq!(
+                &data[*offset..*offset + 4],
+                &before[*offset..*offset + 4],
+                "instrukce na {offset:#x} se nesmí měnit"
+            );
+        }
         let word = u32::from_le_bytes(data[0x012c_d644..0x012c_d648].try_into().unwrap());
-        assert_eq!(word, 0x5280_0000 | (30 << 5));
-        // add x9, x0, #29 (string)
+        assert_eq!(word, 0x5280_0000 | (90 << 5));
         let word = u32::from_le_bytes(data[0x012c_d6b4..0x012c_d6b8].try_into().unwrap());
-        assert_eq!(word, 0x9100_0000 | (29 << 10) | 9);
+        assert_eq!(word, 0x9100_0000 | (89 << 10) | 9);
+    }
+
+    #[test]
+    fn native_padded_url_odd_leftover_ends_with_slash() {
+        // 27 znaků do 89: 62 zbývá, sudé, samé `./` páry.
+        let padded = padded_native_url("http://103.195.100.197/dlc/", 89).unwrap();
+        assert_eq!(padded.len(), 89);
+        assert!(padded.ends_with(b"./"));
+        // 28 znaků do 89: lichý zbytek, poslední znak `/`.
+        let padded = padded_native_url("http://103.195.100.197/dlc//", 89).unwrap();
+        assert_eq!(padded.len(), 89);
+        assert!(padded.ends_with(b"//"));
+        assert!(padded_native_url(&"x".repeat(90), 89).is_err());
     }
 
     #[test]
@@ -1229,7 +1274,7 @@ mod tests {
     fn native_rule_rejects_long_url_and_wrong_content() {
         let rule = NATIVE_RULES[0];
         let mut data = vec![0u8; 0x012c_e000];
-        plant_native(&mut data, &rule, DLC_URL);
+        plant_native(&mut data, &rule, DLC_HTTP_URL);
         let long = format!("http://{}/dlc/", "a".repeat(100));
         assert!(patch_native_library(&mut data.clone(), &rule, &long).is_err());
         let mut wrong = vec![0u8; 0x012c_e000];
@@ -1237,8 +1282,8 @@ mod tests {
         // Správná URL, ale cizí instrukce na délkových offsetech:
         // patch se musí odmítnout, ne poškodit kód.
         let mut wrong_instr = vec![0u8; 0x012c_e000];
-        wrong_instr[rule.url_offset..rule.url_offset + DLC_URL.len()]
-            .copy_from_slice(DLC_URL.as_bytes());
+        wrong_instr[rule.url_offset..rule.url_offset + DLC_HTTP_URL.len()]
+            .copy_from_slice(DLC_HTTP_URL.as_bytes());
         assert!(patch_native_library(&mut wrong_instr, &rule, "http://h/dlc/").is_err());
     }
 

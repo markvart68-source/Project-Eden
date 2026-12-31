@@ -7,7 +7,11 @@
 //! (sdílené dashboard API včetně friends se mountuje také sem).
 //!
 //! Registrace i přihlášení: e-mail + ověřovací kód (cookie
-//! `userToken` s `UserAccessToken`, HttpOnly, SameSite=Strict).
+//! `userToken` s `UserAccessToken`, HttpOnly, SameSite=Strict,
+//! platnost `userdash_session_ttl_secs`, výchozí 48 h).
+//! Rotace tokenu (`api/rotateToken`) a odhlášení všude
+//! (`api/logoutAll`, alias `api/revokeToken`) starý token
+//! i code zneplatní (dávka 4).
 //! Kód se posílá a kontroluje stejnou cestou jako ve hře
 //! ([`crate::verification`]), když je nastavené SMTP nebo
 //! TSTO API. Bez obojího se kód nekontroluje jako v originálu
@@ -41,7 +45,21 @@ use super::dashboard_ui::Ui;
 use crate::app::AppState;
 use crate::db::UserRecord;
 
-const USER_TOKEN_MAX_AGE: u64 = 48 * 3600;
+/// Cookie user dashboardu s platností z konfigurace
+/// (`userdash_session_ttl_secs`, výchozí 48 h; 0 = cookie
+/// bez Max-Age do zavření prohlížeče).
+fn user_token_cookie(state: &AppState, token: &str) -> String {
+    let ttl = state.config.userdash_session_ttl_secs;
+    let max_age = if ttl > 0 {
+        format!("; Max-Age={ttl}")
+    } else {
+        String::new()
+    };
+    format!(
+        "userToken={token}; HttpOnly; SameSite=Strict; Path=/{max_age}{}",
+        cookie_secure_suffix(state)
+    )
+}
 
 fn render<T: Template>(template: T) -> Response {
     match template.render() {
@@ -289,16 +307,87 @@ async fn login(State(state): State<AppState>, body: Bytes) -> Response {
     let token = user.user_access_token.clone().unwrap_or_default();
     (
         StatusCode::OK,
-        [(
-            header::SET_COOKIE,
-            format!(
-                "userToken={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={USER_TOKEN_MAX_AGE}{}",
-                cookie_secure_suffix(&state)
-            ),
-        )],
+        [(header::SET_COOKIE, user_token_cookie(&state, &token))],
         "Logged you in",
     )
         .into_response()
+}
+
+/// POST /userdash/api/rotateToken – rotace vlastního
+/// tokenu (dávka 4): starý access token i code přestanou
+/// platit všude (hra i ostatní prohlížeče), tenhle
+/// prohlížeč dostane nový token do cookie a zůstane
+/// přihlášený. Hra si nový token vezme při dalším
+/// přihlášení přes connect/auth.
+async fn rotate_token(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    blocking(move || {
+        let Some(user) = user_from_cookie(&state, &headers) else {
+            return (StatusCode::UNAUTHORIZED, "Not logged in").into_response();
+        };
+        let mayhem_id = user.mayhem_id.clone();
+        match super::common::rotate_player_credentials(&state, &user) {
+            Some(new_token) => {
+                crate::verification::audit(
+                    &state,
+                    "player_token_rotate",
+                    "userdash",
+                    mayhem_id.as_deref(),
+                    "rotated",
+                );
+                (
+                    StatusCode::OK,
+                    [(header::SET_COOKIE, user_token_cookie(&state, &new_token))],
+                    axum::Json(json!({
+                        "success": true,
+                        "message": "Token rotated. Other devices and the game will need to log in again.",
+                    })),
+                )
+                    .into_response()
+            }
+            None => (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response(),
+        }
+    })
+    .await
+}
+
+/// POST /userdash/api/logoutAll (alias revokeToken) –
+/// odvolání tokenu a odhlášení všude (dávka 4): token se
+/// zrotuje na hodnotu, kterou nikdo nezná, herní session
+/// skončí a cookie se smaže. Znovu se jde přihlásit
+/// e-mailem a ověřovacím kódem (userdash) nebo ve hře.
+async fn logout_all(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    blocking(move || {
+        let Some(user) = user_from_cookie(&state, &headers) else {
+            return (StatusCode::UNAUTHORIZED, "Not logged in").into_response();
+        };
+        let mayhem_id = user.mayhem_id.clone();
+        if super::common::rotate_player_credentials(&state, &user).is_none() {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response();
+        }
+        crate::verification::audit(
+            &state,
+            "player_token_revoke",
+            "userdash",
+            mayhem_id.as_deref(),
+            "revoked",
+        );
+        (
+            StatusCode::OK,
+            [(
+                header::SET_COOKIE,
+                format!(
+                    "userToken=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0{}",
+                    cookie_secure_suffix(&state)
+                ),
+            )],
+            axum::Json(json!({
+                "success": true,
+                "message": "Logged out everywhere. Log in again with your e-mail code.",
+            })),
+        )
+            .into_response()
+    })
+    .await
 }
 
 async fn logout(State(state): State<AppState>) -> Response {
@@ -1181,6 +1270,9 @@ pub fn router() -> Router<AppState> {
         .route("/signup", post(signup))
         .route("/login", post(login))
         .route("/logout", post(logout))
+        .route("/rotateToken", post(rotate_token))
+        .route("/logoutAll", post(logout_all))
+        .route("/revokeToken", post(logout_all))
         .route("/sendCode", post(send_code))
         .route("/getAccountInfo", get(get_account_info))
         .route("/currencies", get(currencies))

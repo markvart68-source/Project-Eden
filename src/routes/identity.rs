@@ -18,10 +18,10 @@ use axum::routing::{any, get, post};
 use serde_json::{Value, json};
 
 use super::common::{
-    blocking, decode_request_body, internal_error, iso8601_utc, now_ms, now_secs, safe_display_name,
+    blocking, decode_request_body, internal_error, iso8601_utc, now_secs, safe_display_name,
 };
 use crate::app::AppState;
-use crate::db::UserRecord;
+use crate::db::{AcceptOutcome, InviteOutcome, UserRecord};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -237,7 +237,7 @@ async fn search_personas(
     .await
 }
 
-async fn geo_age_requirements(State(state): State<AppState>) -> Response {
+fn geo_age_requirements_response(state: &AppState) -> Response {
     (
         StatusCode::OK,
         axum::Json(json!({
@@ -250,6 +250,29 @@ async fn geo_age_requirements(State(state): State<AppState>) -> Response {
         })),
     )
         .into_response()
+}
+
+async fn geo_age_requirements(State(state): State<AppState>) -> Response {
+    geo_age_requirements_response(&state)
+}
+
+/// GET /rest/agerequirements/ip – alias z analýzy klienta
+/// (dávka 4), výchozí vypnutý
+/// (`age_requirements_ip_alias_enabled`): původní server
+/// tenhle endpoint nemá a tvar odpovědi, jaký klient čeká,
+/// nelze ověřit. Zapnutý vrací stejnou odpověď jako
+/// geoagerequirements (země z konfigurace, ne podle IP)
+/// a každé volání zaloguje, aby šlo při testu s reálným
+/// klientem poznat, jestli mu tvar sedí. Vypnutý = 404
+/// jako dosud.
+pub async fn age_requirements_ip_alias(State(state): State<AppState>) -> Response {
+    if !state.config.age_requirements_ip_alias_enabled {
+        return (StatusCode::NOT_FOUND, "Do'h! Error 404").into_response();
+    }
+    tracing::info!(
+        "volán neověřený alias /rest/agerequirements/ip, vracím geoAgeRequirements odpověď"
+    );
+    geo_age_requirements_response(&state)
 }
 
 async fn links(
@@ -510,22 +533,28 @@ fn parse_body(body: &Bytes) -> Value {
     serde_json::from_slice(body).unwrap_or(Value::Null)
 }
 
-/// Vytvoří pending pozvánku, pokud neexistuje. Vrací status.
+/// Vytvoří pending pozvánku jednotným resolvováním ID
+/// (MayhemId/UserId/personaId → MayhemId). Vrací status;
+/// neexistující cíl i pozvánka sám sobě jsou chyby.
 fn create_invitation(state: &AppState, from_id: &str, to_id: &str) -> Result<String, Response> {
-    match state.db.friend_status(from_id, to_id) {
-        Ok(Some(status)) => Ok(status),
-        Ok(None) => {
-            state
-                .db
-                .insert_friend(from_id, to_id, "pending", now_ms() / 1000)
-                .map_err(|err| {
-                    tracing::error!(%err, "vytvoření pozvánky selhalo");
-                    error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())
-                })?;
-            Ok("pending".to_owned())
+    match state
+        .db
+        .create_pending_invitation(from_id, to_id, now_secs())
+    {
+        Ok(InviteOutcome::Created) => Ok("pending".to_owned()),
+        Ok(InviteOutcome::AlreadyExists(status)) => Ok(status),
+        Ok(InviteOutcome::SelfInvite) => Err(error_json(
+            StatusCode::BAD_REQUEST,
+            "Cannot invite yourself",
+        )),
+        Ok(InviteOutcome::TargetNotFound) => {
+            Err(error_json(StatusCode::NOT_FOUND, "Target user not found"))
+        }
+        Ok(InviteOutcome::SenderNotFound) => {
+            Err(error_json(StatusCode::UNAUTHORIZED, "Invalid token"))
         }
         Err(err) => {
-            tracing::error!(%err, "kontrola existující pozvánky selhala");
+            tracing::error!(%err, "vytvoření pozvánky selhalo");
             Err(error_json(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 &err.to_string(),
@@ -544,10 +573,9 @@ async fn send_invitation(
             Ok(owner) => owner,
             Err(response) => return response,
         };
-        let from_id = owner
-            .mayhem_id
-            .clone()
-            .unwrap_or_else(|| owner.user_id.unwrap_or_default().to_string());
+        let Some(from_id) = owner.mayhem_id.clone() else {
+            return error_json(StatusCode::UNAUTHORIZED, "Invalid token");
+        };
         let body = parse_body(&body);
         let Some(to_id) = body_id(
             &body,
@@ -579,10 +607,9 @@ async fn invite_friend(State(state): State<AppState>, headers: HeaderMap, body: 
             Ok(owner) => owner,
             Err(response) => return response,
         };
-        let from_id = owner
-            .mayhem_id
-            .clone()
-            .unwrap_or_else(|| owner.user_id.unwrap_or_default().to_string());
+        let Some(from_id) = owner.mayhem_id.clone() else {
+            return error_json(StatusCode::UNAUTHORIZED, "Invalid token");
+        };
         let body = parse_body(&body);
         let Some(to_id) = body_id(
             &body,
@@ -615,23 +642,23 @@ async fn confirm_invitation(
             Ok(owner) => owner,
             Err(response) => return response,
         };
-        let user_id = owner
-            .mayhem_id
-            .clone()
-            .unwrap_or_else(|| owner.user_id.unwrap_or_default().to_string());
+        let Some(user_id) = owner.mayhem_id.clone() else {
+            return error_json(StatusCode::UNAUTHORIZED, "Invalid token");
+        };
         let body = parse_body(&body);
         let Some(from_id) = body_id(&body, &["fromId", "senderId", "friendId"]) else {
             return error_json(StatusCode::BAD_REQUEST, "Missing sender ID");
         };
         match state
             .db
-            .set_friend_status_both_ways(&from_id, &user_id, "accepted")
+            .accept_invitation_resolved(&from_id, &user_id, now_secs())
         {
-            Ok(_) => (
+            Ok(AcceptOutcome::Accepted) => (
                 StatusCode::OK,
                 axum::Json(json!({ "success": true, "status": "accepted" })),
             )
                 .into_response(),
+            Ok(_) => error_json(StatusCode::NOT_FOUND, "Friend request not found"),
             Err(err) => {
                 tracing::error!(%err, "přijetí pozvánky selhalo");
                 error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())
@@ -647,15 +674,14 @@ async fn delete_friend(State(state): State<AppState>, headers: HeaderMap, body: 
             Ok(owner) => owner,
             Err(response) => return response,
         };
-        let user_id = owner
-            .mayhem_id
-            .clone()
-            .unwrap_or_else(|| owner.user_id.unwrap_or_default().to_string());
+        let Some(user_id) = owner.mayhem_id.clone() else {
+            return error_json(StatusCode::UNAUTHORIZED, "Invalid token");
+        };
         let body = parse_body(&body);
         let Some(friend_id) = body_id(&body, &["friendId", "targetId", "personaId"]) else {
             return error_json(StatusCode::BAD_REQUEST, "Missing friend ID");
         };
-        match state.db.delete_friend_both_ways(&user_id, &friend_id) {
+        match state.db.delete_friend_resolved(&user_id, &friend_id, None) {
             Ok(_) => (StatusCode::OK, axum::Json(json!({ "success": true }))).into_response(),
             Err(err) => {
                 tracing::error!(%err, "smazání přítele selhalo");

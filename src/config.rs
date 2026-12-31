@@ -106,6 +106,85 @@ impl BackupRemoteType {
     }
 }
 
+/// Režim autentizace čtení přátel a pozvánek (dávka 4):
+/// endpointy, které dřív četly seznam přátel/pozvánek jen
+/// podle ID v cestě bez tokenu. `log` (výchozí) = chybějící
+/// nebo cizí token se jen zaloguje a požadavek projde jako
+/// dosud, aby šlo z logu ověřit, že klient token posílá;
+/// `enforce` = bez platného tokenu vlastníka 401; `off` =
+/// nekontrolovat ani nelogovat (chování originálu). Čtení
+/// friend eventů (`.events`) už od dávky 3 vynucuje token
+/// vždy a tímto přepínačem se neoslabuje.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FriendReadAuthMode {
+    Off,
+    Log,
+    Enforce,
+}
+
+impl std::str::FromStr for FriendReadAuthMode {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "off" => Ok(Self::Off),
+            "log" => Ok(Self::Log),
+            "enforce" => Ok(Self::Enforce),
+            other => Err(format!("neznámý friend_read_auth_mode {other:?}")),
+        }
+    }
+}
+
+impl FriendReadAuthMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Log => "log",
+            Self::Enforce => "enforce",
+        }
+    }
+}
+
+/// Šablona města pro nového hráče (dávka 5): `minimal`
+/// (výchozí) = vlastní minimální `LandMessage` serveru
+/// (jen id, friendData a userData na úrovni 1) – nový hráč
+/// už nedostane kopii města jiného hráče. `copy` = původní
+/// chování originálu (zkopíruje první nalezené město
+/// z `data/`; hodí se, jen když si provozovatel vědomě
+/// připravil vzorové město jako prvního hráče – jinak nový
+/// hráč zdědí cizí město včetně jména a postupu).
+/// `empty` = prázdný land soubor, město si vytvoří klient
+/// (jako dosud veřejná registrace a server bez template).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NewPlayerTownTemplate {
+    Minimal,
+    Copy,
+    Empty,
+}
+
+impl std::str::FromStr for NewPlayerTownTemplate {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "minimal" => Ok(Self::Minimal),
+            "copy" => Ok(Self::Copy),
+            "empty" => Ok(Self::Empty),
+            other => Err(format!("neznámý new_player_town_template {other:?}")),
+        }
+    }
+}
+
+impl NewPlayerTownTemplate {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Minimal => "minimal",
+            Self::Copy => "copy",
+            Self::Empty => "empty",
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -483,6 +562,90 @@ pub struct Config {
     /// Po kolika sekundách ticha se session bere jako
     /// odpojená (výchozích 300 jako timeout herní session).
     pub client_disconnect_idle_secs: u64,
+    /// Alias `GET /rest/agerequirements/ip` (dávka 4):
+    /// false (výchozí) = 404 jako dosud. Tvar odpovědi
+    /// nelze ověřit z původního serveru (endpoint tam není)
+    /// ani z klienta, takže zapnutý alias vrací stejnou
+    /// `geoAgeRequirements` odpověď jako
+    /// `/proxy/identity/geoagerequirements` a každé volání
+    /// zaloguje – zapni jen pro ověření s reálným klientem
+    /// a podle logu/chování klienta případně vypni.
+    pub age_requirements_ip_alias_enabled: bool,
+    /// Autentizace čtení přátel a pozvánek: "log" (výchozí,
+    /// loguj ale povol), "enforce" (401 bez tokenu
+    /// vlastníka) nebo "off". Viz [`FriendReadAuthMode`].
+    /// Mění se v config.toml i v dashboardu (Konfigurace),
+    /// platí po restartu.
+    pub friend_read_auth_mode: FriendReadAuthMode,
+    /// Platnost cookie user dashboardu (`userToken`)
+    /// v sekundách (Max-Age). Výchozích 172800 = 48 h jako
+    /// dosud; 0 = cookie bez Max-Age (do zavření
+    /// prohlížeče). Cookie nese samotný access token hráče,
+    /// takže server-side odvolání řeší rotace tokenu /
+    /// „odhlásit všude“ v userdashi, ne tahle expirace.
+    pub userdash_session_ttl_secs: u64,
+    /// Vynucení WholeLandToken při ukládání města
+    /// (protoland): false (výchozí) = jako originál, token
+    /// z hlavičky `land-update-token` se neověřuje (neshoda
+    /// a chybějící hlavička se jen zalogují, aby šlo ověřit,
+    /// že ho klient posílá konzistentně). true = uložení
+    /// bez platného tokenu se odmítne 400; zapínej až po
+    /// ověření v logu, jinak klient město neuloží.
+    pub enforce_whole_land_token_on_save: bool,
+    /// Důvěryhodné reverse proxy pro `x-forwarded-for`:
+    /// čárkou oddělené IP adresy a/nebo CIDR rozsahy
+    /// (např. `"203.0.113.10, 198.51.100.0/24"`), od kterých
+    /// se hlavička přijímá. Prázdné (výchozí) = hlavička se
+    /// přijímá jen od loopback/privátní/link-local adresy
+    /// spojení (typická lokální proxy); od veřejné adresy
+    /// přímého klienta se ignoruje, takže si IP pro rate
+    /// limity a přehled přihlášení nemůže podvrhnout.
+    /// Proxy s veřejnou adresou sem přidej.
+    pub trusted_proxies: String,
+    /// Timeout jednoho herního požadavku v sekundách
+    /// (dávka 4): po překročení 504. Výchozích 120 je vysoko
+    /// nad běžným hraním včetně ukládání města; DLC
+    /// stahování ani dashboardy se neomezují. 0 = vypnuto.
+    pub game_request_timeout_secs: u64,
+    /// Max. souběžných herních požadavků: nad limit 503
+    /// s `Retry-After`. Výchozích 256; DLC ani dashboardy se
+    /// neomezují. 0 = vypnuto.
+    pub game_max_concurrent_requests: u32,
+    /// Čtecí pool SQLite (dávka 5): počet dodatečných
+    /// read-only spojení, přes která jdou čistě čtecí
+    /// dotazy (uživatel podle tokenu/ID, přátelé, pozvánky,
+    /// žebříček…), aby nečekaly na mutex hlavního spojení,
+    /// když běží zápis. WAL režim už server používá, takže
+    /// čtenáři zapisujícího neblokují. 0 (výchozí) = pool
+    /// vypnutý, vše jako dosud přes jedno spojení; zapni
+    /// (typicky 2–4, strop 16) až když metriky
+    /// `db_lock_wait_ms` ukážou čekání na zámek. Disk
+    /// zůstává zdrojem pravdy, pool nic necachuje.
+    /// Platí po restartu.
+    pub db_read_pool_size: u32,
+    /// GET protoland vlastního města bez dekódování
+    /// a re-enkódování celého `LandMessage` (dávka 5):
+    /// uložené bajty se pošlou jak jsou, jen se na úrovni
+    /// protobuf drátů nahradí `id` a `allFriendActionsCount`
+    /// (neznámá pole novějšího klienta se tak zachovají).
+    /// false (výchozí) = dosavadní dekódování a re-enkódování;
+    /// zapni po ověření s reálným klientem. Návštěva města
+    /// přítele jde dál přes dekódování (doplňuje se seznam
+    /// návštěvníků) a poškozený drátový formát spadne zpět
+    /// na dekódovací cestu.
+    pub protoland_raw_enabled: bool,
+    /// Šablona města nového hráče, viz
+    /// [`NewPlayerTownTemplate`]. Výchozí `minimal`.
+    pub new_player_town_template: NewPlayerTownTemplate,
+    /// Agregace názvů telemetrických událostí (dávka 5):
+    /// false (výchozí) = dashboard a metriky ukazují jen
+    /// počty a velikosti podle endpointu a hrubého typu,
+    /// bez jakéhokoli obsahu. true = navíc se počítají
+    /// názvy událostí/metrik klienta (logEvent, pinEvents,
+    /// trackingmetrics), přísně omezené na vzor
+    /// `[A-Za-z0-9_.-]{1,64}` a strop různých názvů;
+    /// hodnoty, ID hráčů ani texty se nikdy neukládají.
+    pub telemetry_event_names_enabled: bool,
 }
 
 /// Debug záměrně nevypisuje tajemství (admin_key, jwt_secret,
@@ -614,6 +777,22 @@ impl Default for Config {
             client_disconnect_max_records: 200,
             client_disconnect_max_age_days: 7,
             client_disconnect_idle_secs: 300,
+            // Dávka 4: neověřený alias vypnutý, čtení přátel
+            // loguj-ale-povol, WholeLandToken nevynucovat.
+            age_requirements_ip_alias_enabled: false,
+            friend_read_auth_mode: FriendReadAuthMode::Log,
+            userdash_session_ttl_secs: 48 * 3600,
+            enforce_whole_land_token_on_save: false,
+            trusted_proxies: String::new(),
+            game_request_timeout_secs: 120,
+            game_max_concurrent_requests: 256,
+            // Dávka 5: výkonové přepínače výchozí vypnuté
+            // (pool i raw protoland), šablona města
+            // minimální vlastní, názvy telemetrie ne.
+            db_read_pool_size: 0,
+            protoland_raw_enabled: false,
+            new_player_town_template: NewPlayerTownTemplate::Minimal,
+            telemetry_event_names_enabled: false,
         }
     }
 }
@@ -778,6 +957,13 @@ impl Config {
         }
         if self.memory_dump_enabled && self.memory_dump_keep == 0 {
             issues.push("memory_dump_enabled je zapnuté, ale memory_dump_keep = 0".to_owned());
+        }
+        for entry in self.trusted_proxies.split(',').map(str::trim) {
+            if !entry.is_empty() && !crate::rate_limit::is_valid_trusted_proxy(entry) {
+                issues.push(format!(
+                    "trusted_proxies: {entry:?} není platná IP adresa ani CIDR rozsah"
+                ));
+            }
         }
         issues
     }
@@ -1077,6 +1263,42 @@ impl Config {
         }
         if let Ok(v) = std::env::var("GSR_CLIENT_DISCONNECT_IDLE_SECS") {
             self.client_disconnect_idle_secs = parse_env("GSR_CLIENT_DISCONNECT_IDLE_SECS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_AGE_REQUIREMENTS_IP_ALIAS_ENABLED") {
+            self.age_requirements_ip_alias_enabled =
+                parse_env("GSR_AGE_REQUIREMENTS_IP_ALIAS_ENABLED", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_FRIEND_READ_AUTH_MODE") {
+            self.friend_read_auth_mode = parse_env("GSR_FRIEND_READ_AUTH_MODE", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_USERDASH_SESSION_TTL_SECS") {
+            self.userdash_session_ttl_secs = parse_env("GSR_USERDASH_SESSION_TTL_SECS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_ENFORCE_WHOLE_LAND_TOKEN_ON_SAVE") {
+            self.enforce_whole_land_token_on_save =
+                parse_env("GSR_ENFORCE_WHOLE_LAND_TOKEN_ON_SAVE", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TRUSTED_PROXIES") {
+            self.trusted_proxies = v;
+        }
+        if let Ok(v) = std::env::var("GSR_GAME_REQUEST_TIMEOUT_SECS") {
+            self.game_request_timeout_secs = parse_env("GSR_GAME_REQUEST_TIMEOUT_SECS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_GAME_MAX_CONCURRENT_REQUESTS") {
+            self.game_max_concurrent_requests = parse_env("GSR_GAME_MAX_CONCURRENT_REQUESTS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_DB_READ_POOL_SIZE") {
+            self.db_read_pool_size = parse_env("GSR_DB_READ_POOL_SIZE", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_PROTOLAND_RAW_ENABLED") {
+            self.protoland_raw_enabled = parse_env("GSR_PROTOLAND_RAW_ENABLED", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_NEW_PLAYER_TOWN_TEMPLATE") {
+            self.new_player_town_template = parse_env("GSR_NEW_PLAYER_TOWN_TEMPLATE", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TELEMETRY_EVENT_NAMES_ENABLED") {
+            self.telemetry_event_names_enabled =
+                parse_env("GSR_TELEMETRY_EVENT_NAMES_ENABLED", &v)?;
         }
         Ok(())
     }

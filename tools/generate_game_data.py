@@ -11,7 +11,13 @@ data browser and historical event presets:
 - job details: duration, rewards, character, location, source
 - quest details: character, tags, source file
 - event catalog: name, start/end and act starts from
-  ``*_gameconfig.xml`` date attributes
+  ``*_gameconfig.xml`` date attributes, enriched from the
+  other per-event sources (``*_dates.xml`` date names,
+  ``*_specialevents.xml`` special events,
+  ``*_menuconfig.xml`` presence, ``*_notifications.xml``
+  notifications). Start/end semantics are an estimate
+  derived from those files, not a guarantee of how the
+  client behaves at that lobbyTime.
 
 Nothing from the DLC directory is executed or imported; XML is
 parsed as data with ElementTree. Unknown/unparseable values are
@@ -241,6 +247,51 @@ def parse_date(value):
     return int(moment.timestamp())
 
 
+def event_sources(gamescripts: Path, key: str):
+    """Per-event source files beyond gameconfig.
+
+    Returns which of dates/specialevents/menuconfig/
+    notifications exist for the event key plus counts
+    (date names, special events, notifications). Only
+    file names and element counts are read; semantics
+    stay an estimate for the preset catalog.
+    """
+    sources = ["gameconfig"]
+    date_count = 0
+    dates_path = gamescripts / f"{key}_dates.xml"
+    if dates_path.exists():
+        sources.append("dates")
+        root = parse_xml(dates_path)
+        if root is not None:
+            date_count = sum(1 for _ in root.iter("Date"))
+    special_event_count = 0
+    special_path = gamescripts / f"{key}_specialevents.xml"
+    if special_path.exists():
+        sources.append("specialevents")
+        root = parse_xml(special_path)
+        if root is not None:
+            special_event_count = sum(
+                1 for _ in root.iter("SpecialEvent"))
+    has_menu_config = (gamescripts / f"{key}_menuconfig.xml").exists()
+    if has_menu_config:
+        sources.append("menuconfig")
+    notification_count = 0
+    notifications_path = gamescripts / f"{key}_notifications.xml"
+    if notifications_path.exists():
+        sources.append("notifications")
+        root = parse_xml(notifications_path)
+        if root is not None:
+            notification_count = sum(
+                1 for _ in root.iter("Notification"))
+    return {
+        "sources": sources,
+        "date_count": date_count,
+        "special_event_count": special_event_count,
+        "has_menu_config": has_menu_config,
+        "notification_count": notification_count,
+    }
+
+
 def extract_events(gamescripts: Path):
     """Historical events from *_gameconfig.xml date attributes."""
     events = []
@@ -299,8 +350,9 @@ def extract_events(gamescripts: Path):
             if match and start <= moment <= end:
                 acts.append((pretty_name(match.group(1)), moment))
         acts = sorted(set(acts), key=lambda item: item[1])
+        key = source_of(path)
         events.append({
-            "key": source_of(path),
+            "key": key,
             # No year in the name: DLC dates for old events are
             # shifted (XMASFifteen starts in 2014 game time),
             # the preset dates themselves are what matters.
@@ -309,6 +361,7 @@ def extract_events(gamescripts: Path):
             "start": start,
             "end": end,
             "acts": acts,
+            **event_sources(gamescripts, key),
         })
     events.sort(key=lambda event: event["start"])
     return events
@@ -379,6 +432,9 @@ def render(buildings, characters, jobs, quests, events,
         "}",
         "",
         "/// Historický event z DLC dat (předvolba plánování).",
+        "/// Začátek/konec/akty jsou odhad z více zdrojů",
+        "/// (gameconfig, dates, specialevents, menuconfig,",
+        "/// notifications), ne záruka chování klienta.",
         "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
         "pub struct EventPreset {",
         "    pub key: &'static str,",
@@ -390,6 +446,16 @@ def render(buildings, characters, jobs, quests, events,
         "    pub end: i64,",
         "    /// Akty: (název, začátek unix sekundy).",
         "    pub acts: &'static [(&'static str, i64)],",
+        "    /// Zdroje, ze kterých preset vznikl (odhad).",
+        "    pub sources: &'static [&'static str],",
+        "    /// Počet pojmenovaných dat v *_dates.xml.",
+        "    pub date_count: i64,",
+        "    /// Počet SpecialEvent v *_specialevents.xml.",
+        "    pub special_event_count: i64,",
+        "    /// Existuje *_menuconfig.xml eventu.",
+        "    pub has_menu_config: bool,",
+        "    /// Počet Notification v *_notifications.xml.",
+        "    pub notification_count: i64,",
         "}",
         "",
     ]
@@ -451,12 +517,19 @@ def render(buildings, characters, jobs, quests, events,
             "(%s, %d)" % (rust_str(name), moment)
             for name, moment in event["acts"]
         )
+        sources = ", ".join(
+            rust_str(source) for source in event.get("sources", ["gameconfig"]))
         event_rows.append(
             "    EventPreset { key: %s, name: %s, internal_name: %s, "
-            "start: %d, end: %d, acts: &[%s] },"
+            "start: %d, end: %d, acts: &[%s], sources: &[%s], "
+            "date_count: %d, special_event_count: %d, "
+            "has_menu_config: %s, notification_count: %d },"
             % (rust_str(event["key"]), rust_str(event["name"]),
                rust_str(event["internal"]), event["start"], event["end"],
-               acts)
+               acts, sources, event.get("date_count", 0),
+               event.get("special_event_count", 0),
+               str(event.get("has_menu_config", False)).lower(),
+               event.get("notification_count", 0))
         )
     table("EVENT_PRESETS: &[EventPreset]", event_rows)
 

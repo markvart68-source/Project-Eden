@@ -252,3 +252,89 @@ https_key_path = "key.pem"        # privátní klíč v PEM bez hesla (privkey.p
   a mount složky s certifikáty a cesty v `config.toml` nastav
   na mountnuté soubory. Healthcheck dál kontroluje HTTP
   `/health` uvnitř kontejneru.
+
+## Dávka 4: registrace, avatary a bezpečnost za přepínačem
+
+Všechny nové přepínače jsou v `config.toml` i v admin
+dashboardu (Konfigurace), platí po restartu a výchozí
+hodnoty chování hry nemění:
+
+- `age_requirements_ip_alias_enabled = false` – alias
+  `GET /rest/agerequirements/ip` je výchozí vypnutý (404),
+  protože tvar odpovědi nelze ověřit z původního serveru
+  (endpoint tam není) ani z klienta. Zapnutý vrací stejnou
+  `geoAgeRequirements` odpověď jako
+  `/proxy/identity/geoagerequirements` (země z konfigurace,
+  ne podle IP) a každé volání zaloguje; dashboard na
+  zapnutý alias upozorní varováním.
+- Avatary se servírují jako čtvercové PNG ve velikostech
+  32/64/128/256/512 px (`GET /avatar/<mayhemId>?size=128`,
+  případně segment cesty `128x128`). Nahrané PNG/JPEG/WebP
+  se dekóduje čistě Rust dekodéry (zune-jpeg bez SIMD
+  features a s vypnutými unsafe cestami, image-webp),
+  ořízne na čtverec a převzorkuje; při selhání dekódování
+  se servíruje výchozí PNG s iniciálou, nikdy původní
+  soubor. Základna avatar služby pro herního klienta je
+  kořen serveru bez cesty jako původní Origin adresa,
+  klient si sám přidá `/avatar/user/<id>/avatars?size=…`.
+  Na této cestě klient nečeká obrázek, ale XML seznam
+  avatarů (dvoufázový Origin protokol): server vrací
+  `text/xml` s `Cache-Control: no-cache, no-store,
+  must-revalidate` a `<link>` na
+  `/avatar/user/<id>/avatar.jpg`, odkud si klient obrázek
+  stáhne jako druhý požadavek (čtvercové PNG 256×256,
+  pro účet bez avataru výchozí obrázek, ne 404). Více ID
+  oddělených středníkem vrátí XML s více `<user>` záznamy
+  pro seznam přátel, `size` se v XML kroku ignoruje,
+  legacy dvojitá cesta `/avatar/avatar/user/…` se
+  obsluhuje taky a prázdné ID před přihlášením dostane
+  záznam s odkazem na výchozí obrázek. Malé hodnoty
+  `size=1`–`5` u přímého endpointu `/avatar/<mayhemId>`
+  jsou výčtové velikosti Origin služby (po řadě
+  32–512 px), ne pixely. Obrázková odpověď má `ETag` a
+  `Cache-Control: public, max-age=300`, `If-None-Match`
+  vrací 304.
+- `friend_read_auth_mode = "log"` – čtení seznamu přátel a
+  pozvánek (cesty s ID hráče) kontroluje token vlastníka
+  (`nucleus_token`, `mh_auth_params`, `Authorization:
+  Bearer`, `x-auth-token`). Výchozí `log` chybějící/cizí
+  token jen zaloguje a povolí jako dosud; po ověření v logu
+  přepni na `"enforce"` (401 bez platného tokenu), `"off"`
+  nekontroluje. Čtení friend eventů token vynucuje vždy
+  (dávka 3) a přepínačem se neoslabuje.
+- Rotace a odvolání tokenu hráče: v userdashi
+  `POST /userdash/api/rotateToken` (nový token do cookie,
+  ostatní zařízení a hra se musí přihlásit znovu) a
+  `POST /userdash/api/logoutAll` (alias `revokeToken`;
+  token se zrotuje na neznámou hodnotu, cookie se smaže),
+  admin/moderátor `POST /dashboard/api/users/rotate-token`
+  `{mayhemId}`. Rotuje se access token i access code
+  najednou a herní session skončí; nový token hráč dostane
+  při dalším přihlášení, účet se nezamkne. Akce se auditují
+  bez hodnot tokenů.
+- `userdash_session_ttl_secs = 172800` – platnost cookie
+  user dashboardu (48 h jako dosud; 0 = do zavření
+  prohlížeče). Cookie nese samotný access token, takže
+  server-side odvolání řeší rotace/odhlásit všude, ne
+  expirace cookie.
+- `enforce_whole_land_token_on_save = false` – WholeLandToken
+  (hlavička `land-update-token`) se při ukládání města
+  výchozí neověřuje jako v originálu, chybějící/nesouhlasící
+  se jen zaloguje. `true` uložení bez platného tokenu
+  odmítne 400; zapínej až po ověření v logu, že ho klient
+  posílá konzistentně.
+- CORS je jen na herních cestách a avatarech
+  (`Access-Control-Allow-Origin: *` jako originál);
+  dashboardy, userdash, public, DLC, health ani metriky
+  CORS hlavičky nemají (běží na stejném originu).
+- `trusted_proxies = ""` – `x-forwarded-for` se přijímá jen
+  od důvěryhodné proxy: uvedené IP/CIDR, nebo loopback/
+  privátní/link-local adresy spojení (typická lokální
+  proxy). Přímý klient s veřejnou adresou si IP pro rate
+  limity a přehled přihlášení podvrhnout nemůže; proxy
+  s veřejnou adresou do `trusted_proxies` přidej.
+- `game_request_timeout_secs = 120` a
+  `game_max_concurrent_requests = 256` – timeout (504) a
+  limit souběžnosti (503 s `Retry-After`) herních
+  požadavků; 0 daný limit vypne. DLC stahování ani
+  dashboardy se neomezují.
