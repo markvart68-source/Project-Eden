@@ -35,6 +35,16 @@ pub fn handle() -> &'static PrometheusHandle {
             )
             .expect("platné buckety histogramu")
             .set_buckets_for_metric(
+                Matcher::Full("request_queue_wait_ms".to_owned()),
+                &[1.0, 10.0, 50.0, 100.0, 500.0, 1000.0, 5000.0, 30000.0],
+            )
+            .expect("platné buckety histogramu")
+            .set_buckets_for_metric(
+                Matcher::Full("request_queue_duration_ms".to_owned()),
+                &[10.0, 50.0, 100.0, 500.0, 1000.0, 5000.0, 30000.0, 120000.0],
+            )
+            .expect("platné buckety histogramu")
+            .set_buckets_for_metric(
                 Matcher::Full("telemetry_body_bytes".to_owned()),
                 &[64.0, 256.0, 1024.0, 4096.0, 16384.0, 65536.0, 262144.0],
             )
@@ -133,6 +143,29 @@ fn describe() {
     metrics::describe_histogram!(
         "telemetry_body_bytes",
         "Telemetry request body size in bytes by endpoint (no content)"
+    );
+    // Doménové fronty (request_queues): jen doména jako
+    // label (pevný výčet), žádné cesty ani ID.
+    metrics::describe_gauge!(
+        "request_queue_active",
+        "Requests currently processed per queue domain"
+    );
+    metrics::describe_gauge!(
+        "request_queue_waiting",
+        "Requests waiting in queue per queue domain"
+    );
+    metrics::describe_counter!(
+        "request_queue_rejected_total",
+        "Requests rejected because the domain queue was full (503)"
+    );
+    metrics::describe_counter!(
+        "request_queue_timeouts_total",
+        "Domain queue deadline timeouts (waiting 503, processing 504)"
+    );
+    metrics::describe_histogram!("request_queue_wait_ms", "Queue wait time in ms per domain");
+    metrics::describe_histogram!(
+        "request_queue_duration_ms",
+        "Processing duration in ms per queue domain"
     );
     metrics::describe_counter!(
         "telemetry_events_total",

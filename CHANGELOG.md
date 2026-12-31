@@ -43,6 +43,40 @@
 
 ### Added
 
+- Per-domain request queues with queue stats
+  (`request_queues`, on by default; see
+  `docs/operations.md`). Land, friends, auth, identity,
+  user, game and slow (heavy dashboard operations) each
+  have their own concurrency limit
+  (`queue_*_max_concurrent`), waiting queue
+  (`queue_max_waiting`, default 64 per domain) and total
+  deadline including queue waiting
+  (`queue_*_deadline_secs`), so one overloaded domain no
+  longer blocks the others; the global game concurrency
+  and timeout stay as a backstop and rate limits still
+  run first. A full queue or waiting past the deadline
+  returns 503 + `Retry-After`, processing past the
+  deadline 504 + `Retry-After`. Game-domain concurrency
+  sums to the global 256 and the land deadline defaults
+  to the previous 120 s game timeout, so a slow town
+  save is not cut earlier than before (queue waiting now
+  counts towards it; raise `queue_land_deadline_secs`
+  with `game_request_timeout_secs` or set it to 0 for
+  slow saves, a land deadline under 30 s warns in the
+  dashboard). Slow has no deadline by default because
+  DLC checks, backups and APK patching take minutes.
+  0 disables a domain limit/deadline, `queue_max_waiting
+  = 0` disables waiting and `request_queues_enabled =
+  false` disables the queues entirely. Stats (active,
+  waiting, completed, rejected, timeouts, average/max
+  wait and processing time per domain, counts and times
+  only) show on the admin dashboard General page, at
+  `GET /dashboard/api/queue-stats` (admin/moderator
+  only, not queued itself) and in `/metrics` as
+  `request_queue_*` with a `domain` label. DLC
+  downloads, health, metrics and normal dashboard pages
+  are not queued; background jobs have no HTTP queue.
+  No version change.
 - Quick wins from the static client analysis: `/custom`
   variants of the gameplay and client configs
   (`/mh/gameplayconfig/custom`,

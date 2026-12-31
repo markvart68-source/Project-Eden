@@ -228,6 +228,7 @@ Hlavní nastavení je v `config.toml`, ukázka s komentáři v
 | `enforce_whole_land_token_on_save` | vynucení WholeLandToken při ukládání města (výchozí vypnuté) |
 | `trusted_proxies` | důvěryhodné proxy pro `x-forwarded-for` (IP/CIDR; prázdné = jen lokální/privátní) |
 | `game_request_timeout_secs`, `game_max_concurrent_requests` | timeout a limit souběžnosti herních požadavků (0 = vypnuto) |
+| `request_queues_enabled`, `queue_max_waiting`, `queue_*_max_concurrent`, `queue_*_deadline_secs` | doménové fronty land/friends/auth/identity/user/game/slow: vlastní souběžnost, fronta a deadline, overload 503 + `Retry-After` (0 = vypnuto; statistiky v dashboardu General a `/dashboard/api/queue-stats`) |
 | `db_read_pool_size` | čtecí pool SQLite přes WAL pro čtecí dotazy (výchozí 0 = vypnutý, zapni podle metrik `db_lock_wait_ms`) |
 | `protoland_raw_enabled` | vlastní město bez dekódování/re-enkódování, zachová neznámá pole (výchozí vypnuté) |
 | `new_player_town_template` | šablona města nového hráče: `minimal` (výchozí, vlastní minimální) / `copy` (kopie prvního města) / `empty` |

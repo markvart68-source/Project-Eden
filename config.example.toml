@@ -588,6 +588,59 @@ trusted_proxies = ""
 # dashboards are not limited.
 game_request_timeout_secs = 120
 game_max_concurrent_requests = 256
+# Doménové fronty požadavků: land/friends/auth/identity/
+# user/game/slow mají vlastní limit souběžnosti, frontu
+# čekajících a celkový deadline (čekání + zpracování),
+# takže zahlcení jedné domény neblokuje ostatní. Plná
+# fronta i čekání přes deadline = 503 + Retry-After,
+# zpracování přes deadline = 504. Součet souběžnosti
+# herních domén je 256 jako globální limit výše. Deadline
+# landu 120 s = dosavadní game timeout, takže pomalé
+# uložení města se neusekne dřív než dosud (do deadline se
+# ale počítá i čekání ve frontě); pro pomalé ukládání
+# zvyš queue_land_deadline_secs i game_request_timeout_secs,
+# nebo deadline vypni 0. Souběžnost domény 0 = bez limitu,
+# queue_max_waiting 0 = bez fronty, request_queues_enabled
+# false = fronty vypnuté úplně. Slow (těžké dashboard
+# operace) má deadline 0, protože kontrola DLC/záloha/
+# patchování APK trvají minuty. Statistiky: admin
+# dashboard General, GET /dashboard/api/queue-stats a
+# /metrics (request_queue_*). Platí po restartu.
+# EN: Per-domain request queues (land/friends/auth/
+# identity/user/game/slow) with own concurrency limit,
+# waiting queue and total deadline (wait + processing),
+# so one overloaded domain does not block the others.
+# Full queue or waiting past the deadline = 503 +
+# Retry-After, processing past the deadline = 504. Game
+# domain concurrency sums to the global 256 above. The
+# land deadline of 120 s matches the previous game
+# timeout, so a slow town save is not cut earlier than
+# before (queue waiting counts towards it); raise
+# queue_land_deadline_secs and game_request_timeout_secs
+# for slow saves, or set the deadline to 0. Domain
+# concurrency 0 = unlimited, queue_max_waiting 0 = no
+# queue, request_queues_enabled false = queues off.
+# Slow (heavy dashboard operations) has deadline 0
+# because DLC checks/backups/APK patching take minutes.
+# Stats: admin dashboard General, GET
+# /dashboard/api/queue-stats and /metrics
+# (request_queue_*). Applies after restart.
+request_queues_enabled = true
+queue_max_waiting = 64
+queue_land_max_concurrent = 64
+queue_land_deadline_secs = 120
+queue_friends_max_concurrent = 32
+queue_friends_deadline_secs = 60
+queue_auth_max_concurrent = 32
+queue_auth_deadline_secs = 90
+queue_identity_max_concurrent = 32
+queue_identity_deadline_secs = 60
+queue_user_max_concurrent = 32
+queue_user_deadline_secs = 60
+queue_game_max_concurrent = 64
+queue_game_deadline_secs = 60
+queue_slow_max_concurrent = 32
+queue_slow_deadline_secs = 0
 # Čtecí pool SQLite: počet dodatečných read-only spojení
 # pro čistě čtecí dotazy (WAL), aby nečekaly na zámek
 # hlavního spojení během zápisu. 0 = vypnutý (výchozí);

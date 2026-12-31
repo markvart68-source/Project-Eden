@@ -232,6 +232,7 @@ Main settings live in `config.toml`; see the commented
 | `enforce_whole_land_token_on_save` | enforce the WholeLandToken on town save (off by default) |
 | `trusted_proxies` | trusted proxies for `x-forwarded-for` (IP/CIDR; empty = local/private only) |
 | `game_request_timeout_secs`, `game_max_concurrent_requests` | game request timeout and concurrency limit (0 = off) |
+| `request_queues_enabled`, `queue_max_waiting`, `queue_*_max_concurrent`, `queue_*_deadline_secs` | per-domain queues land/friends/auth/identity/user/game/slow: own concurrency, queue and deadline, overload 503 + `Retry-After` (0 = off; stats in dashboard General and `/dashboard/api/queue-stats`) |
 | `db_read_pool_size` | SQLite read pool over WAL for read queries (default 0 = off, enable based on `db_lock_wait_ms` metrics) |
 | `protoland_raw_enabled` | own town without decode/re-encode, preserves unknown fields (off by default) |
 | `new_player_town_template` | new-player town template: `minimal` (default, own minimal town) / `copy` (copy of the first town) / `empty` |

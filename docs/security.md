@@ -345,3 +345,24 @@ hodnoty chování hry nemění:
   limit souběžnosti (503 s `Retry-After`) herních
   požadavků; 0 daný limit vypne. DLC stahování ani
   dashboardy se neomezují.
+- Doménové fronty požadavků (`request_queues_enabled`,
+  výchozí zapnuté): land/friends/auth/identity/user/game/
+  slow mají vlastní limit souběžnosti
+  (`queue_*_max_concurrent`), frontu čekajících
+  (`queue_max_waiting`, výchozí 64 na doménu) a celkový
+  deadline včetně čekání (`queue_*_deadline_secs`).
+  Plná fronta i čekání přes deadline vrací 503
+  s `Retry-After`, zpracování přes deadline 504. Zahlcená
+  doména tak neblokuje ostatní (např. ukládání měst
+  přihlášení ani přátele); globální limit výše zůstává
+  pojistkou. 0 u souběžnosti/deadline daný limit vypne,
+  `queue_max_waiting = 0` vypne frontu a
+  `request_queues_enabled = false` fronty úplně. DLC
+  stahování, health, metriky a běžné dashboard stránky
+  frontou neprocházejí. Statistiky (aktivní, čekající,
+  odmítnuté, timeouty, průměr/max čekání a zpracování
+  podle domény, bez cest a ID) jsou v admin dashboardu
+  na General, přes `GET /dashboard/api/queue-stats`
+  (jen admin/moderátor) a v `/metrics` jako
+  `request_queue_*`. Detail a dopad na pomalé ukládání
+  města: [operations.md](operations.md).

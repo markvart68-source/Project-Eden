@@ -635,6 +635,60 @@ pub struct Config {
     /// s `Retry-After`. Výchozích 256; DLC ani dashboardy se
     /// neomezují. 0 = vypnuto.
     pub game_max_concurrent_requests: u32,
+    /// Doménové fronty požadavků (viz `request_queues`):
+    /// true (výchozí) = land/friends/auth/identity/user/
+    /// game/slow mají vlastní limit souběžnosti, frontu
+    /// čekajících a deadline, takže zahlcení jedné domény
+    /// neblokuje ostatní. false = fronty se vůbec
+    /// neuplatňují (jen dosavadní globální limity).
+    /// Platí po restartu.
+    pub request_queues_enabled: bool,
+    /// Max. čekajících požadavků ve frontě jedné domény;
+    /// nad limit hned 503 + `Retry-After`. Výchozích 64;
+    /// 0 = bez fronty (při plné souběžnosti hned 503).
+    pub queue_max_waiting: u32,
+    /// Doména land (protoland, WholeLandToken): max.
+    /// souběžně (0 = bez limitu) a celkový deadline
+    /// požadavku včetně čekání ve frontě v sekundách
+    /// (0 = bez deadline). Výchozích 64 a 120 s; 120 s je
+    /// dosavadní `game_request_timeout_secs`, takže pomalé
+    /// uložení města se neusekne dřív než dosud, jen se do
+    /// deadline počítá i čekání ve frontě. Pro pomalé
+    /// ukládání deadline zvyš (i `game_request_timeout_secs`),
+    /// nebo nastav 0.
+    pub queue_land_max_concurrent: u32,
+    pub queue_land_deadline_secs: u64,
+    /// Doména friends (přátelé, pozvánky, friend eventy):
+    /// max. souběžně a deadline v sekundách (0 = vypnuto).
+    pub queue_friends_max_concurrent: u32,
+    pub queue_friends_deadline_secs: u64,
+    /// Doména auth (connect, probe, ověřovací kódy,
+    /// přihlášení): max. souběžně a deadline v sekundách
+    /// (0 = vypnuto). Výchozí deadline 90 s nechává prostor
+    /// odeslání kódu přes SMTP/TSTO.
+    pub queue_auth_max_concurrent: u32,
+    pub queue_auth_deadline_secs: u64,
+    /// Doména identity (personas, geo, links): max.
+    /// souběžně a deadline v sekundách (0 = vypnuto).
+    pub queue_identity_max_concurrent: u32,
+    pub queue_identity_deadline_secs: u64,
+    /// Doména user (mh/users, platformní API, avatar,
+    /// účet v userdashi): max. souběžně a deadline
+    /// v sekundách (0 = vypnuto).
+    pub queue_user_max_concurrent: u32,
+    pub queue_user_deadline_secs: u64,
+    /// Doména game (ostatní herní API: měna, configy,
+    /// lobby, telemetrie): max. souběžně a deadline
+    /// v sekundách (0 = vypnuto).
+    pub queue_game_max_concurrent: u32,
+    pub queue_game_deadline_secs: u64,
+    /// Doména slow (těžké dashboard operace): max.
+    /// souběžně a deadline v sekundách. Výchozí deadline
+    /// 0 = bez deadline, protože kontrola DLC, záloha
+    /// nebo patchování APK trvají minuty; souběžnost
+    /// jednotlivých operací dál hlídá dashboard guard.
+    pub queue_slow_max_concurrent: u32,
+    pub queue_slow_deadline_secs: u64,
     /// Čtecí pool SQLite (dávka 5): počet dodatečných
     /// read-only spojení, přes která jdou čistě čtecí
     /// dotazy (uživatel podle tokenu/ID, přátelé, pozvánky,
@@ -832,6 +886,27 @@ impl Default for Config {
             trusted_proxies: String::new(),
             game_request_timeout_secs: 120,
             game_max_concurrent_requests: 256,
+            // Doménové fronty: součet souběžnosti herních
+            // domén je 256 jako globální limit, takže žádná
+            // doména sama nevyčerpá všechna místa. Deadline
+            // landu 120 s = dosavadní game timeout, slow
+            // bez deadline (dlouhé dashboard operace).
+            request_queues_enabled: true,
+            queue_max_waiting: 64,
+            queue_land_max_concurrent: 64,
+            queue_land_deadline_secs: 120,
+            queue_friends_max_concurrent: 32,
+            queue_friends_deadline_secs: 60,
+            queue_auth_max_concurrent: 32,
+            queue_auth_deadline_secs: 90,
+            queue_identity_max_concurrent: 32,
+            queue_identity_deadline_secs: 60,
+            queue_user_max_concurrent: 32,
+            queue_user_deadline_secs: 60,
+            queue_game_max_concurrent: 64,
+            queue_game_deadline_secs: 60,
+            queue_slow_max_concurrent: 32,
+            queue_slow_deadline_secs: 0,
             // Dávka 5: výkonové přepínače výchozí vypnuté
             // (pool i raw protoland), šablona města
             // minimální vlastní, názvy telemetrie ne.
@@ -1357,6 +1432,55 @@ impl Config {
         }
         if let Ok(v) = std::env::var("GSR_GAME_MAX_CONCURRENT_REQUESTS") {
             self.game_max_concurrent_requests = parse_env("GSR_GAME_MAX_CONCURRENT_REQUESTS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_REQUEST_QUEUES_ENABLED") {
+            self.request_queues_enabled = parse_env("GSR_REQUEST_QUEUES_ENABLED", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_MAX_WAITING") {
+            self.queue_max_waiting = parse_env("GSR_QUEUE_MAX_WAITING", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_LAND_MAX_CONCURRENT") {
+            self.queue_land_max_concurrent = parse_env("GSR_QUEUE_LAND_MAX_CONCURRENT", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_LAND_DEADLINE_SECS") {
+            self.queue_land_deadline_secs = parse_env("GSR_QUEUE_LAND_DEADLINE_SECS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_FRIENDS_MAX_CONCURRENT") {
+            self.queue_friends_max_concurrent = parse_env("GSR_QUEUE_FRIENDS_MAX_CONCURRENT", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_FRIENDS_DEADLINE_SECS") {
+            self.queue_friends_deadline_secs = parse_env("GSR_QUEUE_FRIENDS_DEADLINE_SECS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_AUTH_MAX_CONCURRENT") {
+            self.queue_auth_max_concurrent = parse_env("GSR_QUEUE_AUTH_MAX_CONCURRENT", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_AUTH_DEADLINE_SECS") {
+            self.queue_auth_deadline_secs = parse_env("GSR_QUEUE_AUTH_DEADLINE_SECS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_IDENTITY_MAX_CONCURRENT") {
+            self.queue_identity_max_concurrent =
+                parse_env("GSR_QUEUE_IDENTITY_MAX_CONCURRENT", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_IDENTITY_DEADLINE_SECS") {
+            self.queue_identity_deadline_secs = parse_env("GSR_QUEUE_IDENTITY_DEADLINE_SECS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_USER_MAX_CONCURRENT") {
+            self.queue_user_max_concurrent = parse_env("GSR_QUEUE_USER_MAX_CONCURRENT", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_USER_DEADLINE_SECS") {
+            self.queue_user_deadline_secs = parse_env("GSR_QUEUE_USER_DEADLINE_SECS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_GAME_MAX_CONCURRENT") {
+            self.queue_game_max_concurrent = parse_env("GSR_QUEUE_GAME_MAX_CONCURRENT", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_GAME_DEADLINE_SECS") {
+            self.queue_game_deadline_secs = parse_env("GSR_QUEUE_GAME_DEADLINE_SECS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_SLOW_MAX_CONCURRENT") {
+            self.queue_slow_max_concurrent = parse_env("GSR_QUEUE_SLOW_MAX_CONCURRENT", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_SLOW_DEADLINE_SECS") {
+            self.queue_slow_deadline_secs = parse_env("GSR_QUEUE_SLOW_DEADLINE_SECS", &v)?;
         }
         if let Ok(v) = std::env::var("GSR_DB_READ_POOL_SIZE") {
             self.db_read_pool_size = parse_env("GSR_DB_READ_POOL_SIZE", &v)?;

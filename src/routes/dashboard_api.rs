@@ -226,6 +226,25 @@ async fn general_statistics(State(state): State<AppState>, headers: HeaderMap) -
     .into_response()
 }
 
+/// GET /dashboard/api/queue-stats – doménové fronty
+/// požadavků (viz `request_queues`): aktivní, čekající,
+/// odmítnuté, timeouty a průměr/max čekání a zpracování
+/// podle domény. Jen admin/moderátor jako ostatní
+/// statistiky; jen počty a časy, žádná citlivá data.
+/// Endpoint sám frontou neprochází, aby šel přečíst
+/// i při přetížení.
+async fn queue_stats(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    axum::Json(json!({
+        "success": true,
+        "data": state.request_queues.snapshot(),
+        "timestamp": now_ms(),
+    }))
+    .into_response()
+}
+
 async fn general_start(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let actor = match require_full_admin(&state, &headers) {
         Ok(actor) => actor,
@@ -5306,6 +5325,7 @@ pub fn router() -> Router<AppState> {
         .route("/players/count", get(players_count))
         .route("/players/statistics", get(players_statistics))
         .route("/general/statistics", get(general_statistics))
+        .route("/queue-stats", get(queue_stats))
         .route("/general/start", post(general_start))
         .route("/general/stop", post(general_stop))
         .route("/event/set", post(event_set))

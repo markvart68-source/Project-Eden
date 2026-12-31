@@ -235,6 +235,8 @@ mod tests_players;
 #[cfg(test)]
 mod tests_public;
 #[cfg(test)]
+mod tests_queues;
+#[cfg(test)]
 mod tests_roles;
 #[cfg(test)]
 mod tests_security;

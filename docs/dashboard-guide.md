@@ -6,7 +6,7 @@ Obrázky jsou pořízené na lokálním testovacím serveru se syntetickými hr�
 
 ![Admin dashboard a menu](images/admin-dashboard.png)
 
-Vlevo je hlavní menu. **Přehled** ukazuje stav serveru, průvodce prvním spuštěním, verzi a aktualizace.
+Vlevo je hlavní menu. **Přehled** ukazuje stav serveru, průvodce prvním spuštěním, verzi a aktualizace. Pod nimi jsou neznámé cesty, telemetrie, stahování DLC a **fronty požadavků podle domén** (land/friends/auth/identity/user/game/slow: aktivní, čekající, odmítnuté, timeouty a průměr/max čekání a zpracování; jen počty a časy, detail v [operations.md](operations.md), strojově `GET /dashboard/api/queue-stats`).
 
 ![Uložená města](images/admin-savefiles.png)
 

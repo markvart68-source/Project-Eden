@@ -60,6 +60,7 @@ pub mod metrics;
 pub mod mods;
 pub mod proto;
 pub mod rate_limit;
+pub mod request_queues;
 pub mod rewards;
 pub mod routes;
 pub mod session;
