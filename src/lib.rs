@@ -64,6 +64,7 @@ pub mod request_queues;
 pub mod rewards;
 pub mod routes;
 pub mod session;
+pub mod sprite_catalog;
 pub mod sprite_names;
 pub mod stats;
 pub mod title_screen_mod;

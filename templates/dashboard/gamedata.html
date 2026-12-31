@@ -26,6 +26,34 @@
   <tbody id="gd-rows"><tr><td colspan="5">{{ ui.t.loading }}</td></tr></tbody>
 </table>
 </div>
+
+<h2>{{ ui.t.catalog_title }}</h2>
+<p>{{ ui.t.catalog_intro }}</p>
+<div class="dash-row">
+  <label for="cat-category">{{ ui.t.gamedata_category }}</label>
+  <select id="cat-category">
+    <option value="all">{{ ui.t.gamedata_all }}</option>
+    <option value="buildings">{{ ui.t.gamedata_buildings }}</option>
+    <option value="decorations">{{ ui.t.catalog_decorations }}</option>
+    <option value="characters">{{ ui.t.gamedata_characters }}</option>
+    <option value="skins">{{ ui.t.catalog_skins }}</option>
+    <option value="sprites">{{ ui.t.catalog_sprites }}</option>
+  </select>
+  <input id="cat-q" type="search" placeholder="{{ ui.t.gamedata_search_ph }}">
+  <button onclick="catSearch(0)">{{ ui.t.search }}</button>
+  <button onclick="catSearch(Math.max(0, catOffset - catLimit))">{{ ui.t.prev }}</button>
+  <button onclick="catSearch(catOffset + catLimit)">{{ ui.t.next }}</button>
+  <button onclick="catAtlas()">{{ ui.t.catalog_atlas }}</button>
+  <span id="cat-info"></span>
+</div>
+<div id="cat-summary"></div>
+<div class="db-table-wrap">
+<table class="dash-table">
+  <thead><tr><th>{{ ui.t.gamedata_preview }}</th><th>ID</th><th>{{ ui.t.gamedata_category }}</th><th></th><th></th></tr></thead>
+  <tbody id="cat-rows"><tr><td colspan="5">{{ ui.t.loading }}</td></tr></tbody>
+</table>
+</div>
+<div id="cat-atlas"></div>
 <h2>{{ ui.t.gamedata_detail }}</h2>
 <div id="gd-detail-thumb"></div>
 <pre class="dash-pre" id="gd-detail"></pre>
@@ -60,7 +88,9 @@ function gdSpriteError(img){
 function gdThumb(entry, large){
   if (!entry.has_sprite) return gdSpritePlaceholder(entry.sprite_source, large);
   const source = entry.sprite_source === 'assets'
-    ? '{{ ui.t.gamedata_sprite_assets }}' : '{{ ui.t.gamedata_sprite_dlc }}';
+    ? '{{ ui.t.gamedata_sprite_assets }}'
+    : entry.sprite_source === 'mod'
+    ? '{{ ui.t.gamedata_sprite_mod }}' : '{{ ui.t.gamedata_sprite_dlc }}';
   return '<img class="gd-thumb' + (large ? ' gd-thumb-large' : '') + '" src="' +
     esc(gdSpriteUrl(entry.category, entry.id)) + '" alt="' + esc(entry.name) +
     '" loading="lazy" decoding="async" onerror="gdSpriteError(this)">' +
@@ -106,5 +136,73 @@ document.getElementById('gd-q').addEventListener('keydown', e => {
   if (e.key === 'Enter') gdSearch(0);
 });
 gdSearch(0);
+
+let catOffset = 0;
+const catLimit = 50;
+let catSprites = [];
+function catThumb(entry){
+  if (!entry.hasSprite) return gdSpritePlaceholder(entry.source, false);
+  const source = entry.source === 'assets' ? '{{ ui.t.gamedata_sprite_assets }}'
+    : entry.source === 'mod' ? '{{ ui.t.gamedata_sprite_mod }}'
+    : '{{ ui.t.gamedata_sprite_dlc }}';
+  const url = entry.category === 'characters' && entry.id != null
+    ? gdSpriteUrl('characters', entry.id)
+    : GD_API + '/town-viewer/sprite?path=' +
+      encodeURIComponent('buildings/' + entry.sprite + '/Neutral/Neutral.webp');
+  return '<img class="gd-thumb" src="' + esc(url) + '" alt="' + esc(entry.name) +
+    '" loading="lazy" decoding="async" onerror="gdSpriteError(this)">' +
+    '<br><small class="gd-sprite-source">' + esc(source) +
+    (entry.modFolder ? ' (' + esc(entry.modFolder) + ')' : '') + '</small>';
+}
+async function catSearch(offset){
+  catOffset = offset;
+  const category = document.getElementById('cat-category').value;
+  const q = document.getElementById('cat-q').value;
+  const r = await api(GD_API + '/town-viewer/catalog?category=' + encodeURIComponent(category) +
+    '&q=' + encodeURIComponent(q) + '&offset=' + offset + '&limit=' + catLimit);
+  const tbody = document.getElementById('cat-rows');
+  if (!r.ok) { tbody.innerHTML = '<tr><td colspan="5">' + esc((r.data && r.data.error) || r.text) + '</td></tr>'; return; }
+  document.getElementById('cat-info').textContent =
+    (r.data.total ? (offset + 1) + '–' + Math.min(offset + catLimit, r.data.total) : '0') +
+    ' / ' + r.data.total + ' · DLC: ' + r.data.dlcIndexStatus +
+    ' · mod: ' + r.data.modEntries;
+  const sm = r.data.summary || {};
+  document.getElementById('cat-summary').textContent =
+    '{{ ui.t.gamedata_buildings }}: ' + (sm.buildings || 0) +
+    ' · {{ ui.t.catalog_decorations }}: ' + (sm.decorations || 0) +
+    ' · {{ ui.t.gamedata_characters }}: ' + (sm.characters || 0) +
+    ' · {{ ui.t.catalog_skins }}: ' + (sm.skins || 0) +
+    ' · {{ ui.t.catalog_sprites }}: ' + (sm.sprites || 0);
+  catSprites = r.data.results.filter(e => e.hasSprite).map(e => e.sprite);
+  tbody.innerHTML = r.data.results.map(e =>
+    '<tr><td>' + catThumb(e) + '</td><td>' + esc(e.id == null ? '–' : e.id) + '</td><td>' +
+    esc(e.category) + (e.variants && e.variants.length
+      ? '<br><small>' + esc(e.variants.join(', ')) + '</small>' : '') + '</td>' +
+    '<td>' + esc(e.name) + (e.deprecated ? ' [deprecated]' : '') +
+    '<br><small>' + esc(e.internalName) + ' · ' + esc(e.sprite) +
+    (e.package ? ' · ' + esc(e.package) : '') + '</small></td>' +
+    '<td>' + esc(e.source) + '</td></tr>'
+  ).join('') || '<tr><td colspan="5">–</td></tr>';
+}
+async function catAtlas(){
+  const box = document.getElementById('cat-atlas');
+  if (!catSprites.length) { box.textContent = '{{ ui.t.gamedata_sprite_missing }}'; return; }
+  const sprites = catSprites.slice(0, 64).join(',');
+  const r = await api(GD_API + '/town-viewer/atlas?sprites=' + encodeURIComponent(sprites));
+  if (!r.ok) { box.textContent = (r.data && r.data.error) || r.text; return; }
+  const pages = [];
+  for (let page = 0; page < (r.data.pages || 0); page++) {
+    pages.push('<img class="gd-thumb-large" src="' + esc(GD_API +
+      '/town-viewer/atlas/page?sprites=' + encodeURIComponent(sprites) +
+      '&page=' + page) + '" alt="atlas ' + page + '" loading="lazy">');
+  }
+  box.innerHTML = '<p>{{ ui.t.catalog_atlas }}: ' + (r.data.rects || []).length +
+    ' · ' + (r.data.pages || 0) + '</p>' + pages.join('') +
+    '<pre class="dash-pre">' + esc(JSON.stringify(r.data.rects, null, 2)) + '</pre>';
+}
+document.getElementById('cat-q').addEventListener('keydown', e => {
+  if (e.key === 'Enter') catSearch(0);
+});
+catSearch(0);
 </script>
 {% endblock %}

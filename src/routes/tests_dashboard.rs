@@ -4192,6 +4192,261 @@ async fn town_viewer_sprites_directly_from_dlc() {
 }
 
 #[tokio::test]
+async fn sprite_catalog_atlas_and_mod_sprites() {
+    use std::io::Write as _;
+    let fx = fixture();
+    let zip_bytes = |entries: &[(&str, &[u8])]| {
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, data) in entries {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    };
+    let rgb = |width: u16, height: u16, pixel: u16| {
+        let mut bytes = vec![0, 0, 0, 0x20];
+        bytes.extend_from_slice(&width.to_le_bytes());
+        bytes.extend_from_slice(&height.to_le_bytes());
+        for _ in 0..usize::from(width) * usize::from(height) {
+            bytes.extend_from_slice(&pixel.to_le_bytes());
+        }
+        bytes
+    };
+    // DLC balíček se Simpsonovým domem 4x2.
+    let dlc_house = rgb(4, 2, 0xfe2f);
+    let nested = zip_bytes(&[("simpsonshouse.rgb", &dlc_house)]);
+    let package = zip_bytes(&[("0", b"BGrm"), ("1", &nested)]);
+    let dlc_dir = fx.state.config.dlc_directory.join("4.69");
+    std::fs::create_dir_all(&dlc_dir).unwrap();
+    std::fs::write(dlc_dir.join("BuildDecoGame-25-r497432-ABC.zip"), package).unwrap();
+    // Mod přepisuje tentýž balíček: dům 2x2 + nový sprite.
+    let mod_house = rgb(2, 2, 0x0f0f);
+    let mod_nested = zip_bytes(&[
+        ("simpsonshouse.rgb", &mod_house),
+        ("novy_sprite_modu.rgb", &mod_house),
+        ("homer_donutskin.rgb", &mod_house),
+    ]);
+    let mod_package = zip_bytes(&[("0", b"BGrm"), ("1", &mod_nested)]);
+    let mod_dir = fx.dir.join("mods/sprite-mod/dlc/4.69");
+    std::fs::create_dir_all(&mod_dir).unwrap();
+    std::fs::write(
+        fx.dir.join("mods/sprite-mod/mod.toml"),
+        "name = \"Sprite mod\"\nversion = \"1.0\"\ndescription = \"Sprity\"\npriority = 5\n",
+    )
+    .unwrap();
+    std::fs::write(
+        mod_dir.join("BuildDecoGame-25-r497432-ABC.zip"),
+        mod_package,
+    )
+    .unwrap();
+
+    let cookie = admin_cookie(&fx.app).await;
+    let auth = [("cookie", cookie.as_str())];
+    let player = [("cookie", "userToken=token-a")];
+    // Oprávnění katalogu/atlasu: bez přihlášení 401.
+    for uri in [
+        "/dashboard/api/town-viewer/catalog",
+        "/dashboard/api/town-viewer/atlas?sprites=simpsonshouse",
+        "/userdash/api/town-viewer/catalog?category=skins",
+    ] {
+        let response = call(&fx.app, "GET", uri, &[], Body::empty()).await;
+        assert_eq!(response.status, StatusCode::UNAUTHORIZED, "{uri}");
+    }
+    // Neplatná kategorie a sprity atlasu: 400.
+    for uri in [
+        "/dashboard/api/town-viewer/catalog?category=nope",
+        "/dashboard/api/town-viewer/atlas?sprites=..%2Fsecret",
+        "/dashboard/api/town-viewer/atlas",
+    ] {
+        let response = call(&fx.app, "GET", uri, &auth, Body::empty()).await;
+        assert_eq!(response.status, StatusCode::BAD_REQUEST, "{uri}");
+    }
+
+    // Mody vypnuté (výchozí): katalog ukazuje DLC zdroj,
+    // žádný sprite z modu, chování jako před dávkou 7.
+    let catalog_uri = "/dashboard/api/town-viewer/catalog?category=buildings&q=simpson%20house";
+    let mut json = serde_json::Value::Null;
+    for _ in 0..200 {
+        let response = call(&fx.app, "GET", catalog_uri, &auth, Body::empty()).await;
+        assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+        json = response.json();
+        if json["dlcIndexStatus"] == "ready" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(json["modEntries"], 0, "{json}");
+    let home = json["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == 1)
+        .unwrap()
+        .clone();
+    assert_eq!(home["source"], "dlc", "{home}");
+    assert_eq!(home["width"], 4);
+    assert!(json["summary"]["buildings"].as_u64().unwrap() > 100);
+    assert!(json["summary"]["decorations"].as_u64().unwrap() > 100);
+    assert!(json["summary"]["characters"].as_u64().unwrap() > 100);
+
+    // Zapnutí modů: overlay nahradí balíček, katalog,
+    // sprite endpoint i game-data prohlížeč ukazují mod.
+    fx.state.mods.set_enabled(true);
+    let mut json = serde_json::Value::Null;
+    for _ in 0..200 {
+        let response = call(&fx.app, "GET", catalog_uri, &auth, Body::empty()).await;
+        json = response.json();
+        if json["results"][0]["source"] == "mod" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let home = json["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == 1)
+        .unwrap()
+        .clone();
+    assert_eq!(home["source"], "mod", "{json}");
+    assert_eq!(home["modFolder"], "sprite-mod");
+    assert_eq!(home["width"], 2);
+    assert!(json["modEntries"].as_u64().unwrap() >= 3);
+    // Skin a nový sprite modu v katalogu (i pro hráče).
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/town-viewer/catalog?category=skins&q=donutskin",
+        &player,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["results"][0]["sprite"], "homer_donutskin");
+    assert_eq!(response.json()["results"][0]["source"], "mod");
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/town-viewer/catalog?category=sprites&q=novy_sprite_modu",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.json()["total"], 1, "{}", response.text());
+
+    let sprite_uri =
+        "/dashboard/api/town-viewer/sprite?path=buildings%2Fsimpsonshouse%2FNeutral%2FNeutral.webp";
+    let response = call(&fx.app, "GET", sprite_uri, &auth, Body::empty()).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert!(response.body.starts_with(b"\x89PNG"));
+    assert_eq!(response.headers.get("x-town-viewer-source").unwrap(), "mod");
+    let etag = response
+        .headers
+        .get(header::ETAG)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(etag.contains("mod-"), "{etag}");
+    let response = call(
+        &fx.app,
+        "GET",
+        sprite_uri,
+        &[
+            ("cookie", cookie.as_str()),
+            ("if-none-match", etag.as_str()),
+        ],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::NOT_MODIFIED);
+    // Game-data prohlížeč: zdroj mod.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/gamedata/search?category=buildings&q=simpson%20house",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    let entry = response.json()["results"][0].clone();
+    assert_eq!(entry["sprite_source"], "mod", "{entry}");
+    assert_eq!(entry["has_sprite"], true);
+
+    // Atlas: manifest, stránka PNG, ETag/304, chybějící sprite.
+    let atlas_uri = "/dashboard/api/town-viewer/atlas?sprites=simpsonshouse,novy_sprite_modu,chybi";
+    let response = call(&fx.app, "GET", atlas_uri, &auth, Body::empty()).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let manifest = response.json();
+    assert_eq!(manifest["pages"], 1, "{manifest}");
+    assert_eq!(manifest["rects"].as_array().unwrap().len(), 2);
+    assert_eq!(manifest["missing"][0], "chybi");
+    assert!(
+        manifest["rects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|rect| rect["source"] == "mod")
+    );
+    let atlas_etag = response
+        .headers
+        .get(header::ETAG)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let response = call(
+        &fx.app,
+        "GET",
+        atlas_uri,
+        &[
+            ("cookie", cookie.as_str()),
+            ("if-none-match", atlas_etag.as_str()),
+        ],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::NOT_MODIFIED);
+    let page_uri =
+        "/dashboard/api/town-viewer/atlas/page?sprites=simpsonshouse,novy_sprite_modu,chybi&page=0";
+    let response = call(&fx.app, "GET", page_uri, &player, Body::empty()).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert!(response.body.starts_with(b"\x89PNG"));
+    assert_eq!(
+        response.headers.get("x-town-viewer-source").unwrap(),
+        "atlas"
+    );
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/town-viewer/atlas/page?sprites=simpsonshouse&page=9",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::NOT_FOUND);
+
+    // Vypnutí modů vrátí DLC zdroj beze změny DLC složky.
+    fx.state.mods.set_enabled(false);
+    let mut source = String::new();
+    for _ in 0..200 {
+        let response = call(&fx.app, "GET", catalog_uri, &auth, Body::empty()).await;
+        let json = response.json();
+        source = json["results"][0]["source"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if source == "dlc" && json["modEntries"] == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(source, "dlc");
+}
+
+#[tokio::test]
 async fn town_viewer_guard_cache_snapshot_rate_limit_and_busy() {
     use prost::Message;
     let fx = fixture();

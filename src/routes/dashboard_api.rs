@@ -5007,8 +5007,8 @@ impl GameDataSpriteLookup {
         }
     }
 
-    /// Zdroj náhledu: dodaný sprite > přímé DLC > indexace
-    /// běží > schematický fallback (sprite/DLC chybí).
+    /// Zdroj náhledu: dodaný sprite > zapnutý mod > přímé
+    /// DLC > indexace běží > schematický fallback.
     fn source(
         &self,
         state: &AppState,
@@ -5028,8 +5028,8 @@ impl GameDataSpriteLookup {
         {
             return "assets";
         }
-        if self.dlc_candidate(category, &sprite).is_some() {
-            return "dlc";
+        if let Some((entry, _)) = self.dlc_candidate(category, &sprite) {
+            return entry.source_label();
         }
         if self.dlc_status.state == "indexing" {
             return "dlc-indexing";
@@ -5072,7 +5072,7 @@ async fn gamedata_search(
                 let entry_category = crate::game_browser::Category::parse(entry.category)
                     .unwrap_or(crate::game_browser::Category::All);
                 entry.sprite_source = lookup.source(&state, entry_category, entry.id);
-                entry.has_sprite = matches!(entry.sprite_source, "assets" | "dlc");
+                entry.has_sprite = matches!(entry.sprite_source, "assets" | "mod" | "dlc");
             }
         }
         axum::Json(json!({
@@ -5178,7 +5178,7 @@ async fn gamedata_detail(
                 let lookup = GameDataSpriteLookup::new(&state);
                 let source = lookup.source(&state, category, id);
                 detail["spriteSource"] = json!(source);
-                detail["hasSprite"] = json!(matches!(source, "assets" | "dlc"));
+                detail["hasSprite"] = json!(matches!(source, "assets" | "mod" | "dlc"));
                 detail["dlcIndexStatus"] = json!(lookup.dlc_status.state);
             } else {
                 detail["spriteSource"] = json!("none");
@@ -5202,6 +5202,26 @@ async fn gamedata_detail(
 /// na pozadí (dashboard na ni nečeká). Základy názvů spritů
 /// z dodaného katalogu se počítají jen při změně katalogu
 /// (cache v `town_viewer_guard`), ne při každém požadavku.
+/// Vítězné override zdroje zapnutých modů, které mohou nést
+/// sprity (zip balíčky a obrázkové soubory). Vypnuté mody
+/// vrací prázdný seznam, takže viewer bez modů funguje
+/// přesně jako dřív.
+fn mod_sprite_sources(state: &AppState) -> Vec<crate::town_viewer_dlc::ModSpriteSource> {
+    state
+        .mods
+        .active_overrides()
+        .into_iter()
+        .filter(|over| crate::town_viewer_dlc::is_mod_sprite_source(&over.relative))
+        .take(crate::town_viewer_dlc::MAX_MOD_SPRITE_SOURCES)
+        .map(|over| crate::town_viewer_dlc::ModSpriteSource {
+            relative: over.relative,
+            path: over.path,
+            folder: over.folder,
+            priority: over.priority,
+        })
+        .collect()
+}
+
 fn dlc_index_status(
     state: &AppState,
     supplied: &crate::town_viewer::CatalogState,
@@ -5212,10 +5232,12 @@ fn dlc_index_status(
     let extra = state
         .town_viewer_guard
         .catalog_stems(&supplied.version, supplied.catalog.as_deref());
+    let mods = mod_sprite_sources(state);
     state.town_viewer_dlc.ensure_background(
         &state.config.dlc_directory,
         &state.config.town_viewer_cache_dir,
         &extra,
+        &mods,
     )
 }
 
@@ -5394,6 +5416,8 @@ pub(super) fn town_layout_json(
     layout.dlc_packages = dlc_status.packages;
     layout.dlc_entries = dlc_status.entries;
     layout.dlc_error = dlc_status.error.clone();
+    layout.mod_entries = dlc_status.mod_entries;
+    layout.mod_sources = dlc_status.mod_sources;
     // Zdroj každého sprite: dodaný soubor > DLC > indexace >
     // schematický. Existence dodaných souborů se krátce
     // cachuje v guardu, ne statuje při každém požadavku.
@@ -5405,12 +5429,12 @@ pub(super) fn town_layout_json(
         });
         sprite.source = if supplied_file {
             "assets"
-        } else if dlc_ready.as_ref().is_some_and(|(index, _)| {
+        } else if let Some(label) = dlc_ready.as_ref().and_then(|(index, _)| {
             index
                 .candidate_with_fallback(&sprite.sprite, false, false)
-                .is_some()
+                .map(|(entry, _)| entry.source_label())
         }) {
-            "dlc"
+            label
         } else if dlc_status.state == "indexing" {
             "dlc-indexing"
         } else {
@@ -5418,10 +5442,16 @@ pub(super) fn town_layout_json(
         };
         sources.insert(sprite.source);
     }
-    layout.sprite_source = if sources.contains("assets") && sources.contains("dlc") {
+    let drawable_sources = ["assets", "mod", "dlc"]
+        .iter()
+        .filter(|source| sources.contains(**source))
+        .count();
+    layout.sprite_source = if drawable_sources > 1 {
         "mixed"
     } else if sources.contains("assets") {
         "assets"
+    } else if sources.contains("mod") {
+        "mod"
     } else if sources.contains("dlc") {
         "dlc"
     } else if sources.contains("dlc-indexing") {
@@ -5434,7 +5464,7 @@ pub(super) fn town_layout_json(
     let drawable: std::collections::HashSet<u32> = layout
         .sprites
         .iter()
-        .filter(|(_, sprite)| sprite.source == "assets" || sprite.source == "dlc")
+        .filter(|(_, sprite)| matches!(sprite.source, "assets" | "mod" | "dlc"))
         .map(|(type_id, _)| *type_id)
         .collect();
     layout.objects_with_sprite = layout
@@ -5641,8 +5671,10 @@ fn supplied_sprite_response(
     })
 }
 
-/// Sprite přímo z DLC: převod na PNG s diskovou cache mimo
-/// `dlc/` (viz `town_viewer_dlc::convert_entry`).
+/// Sprite z DLC nebo zapnutého modu: převod na PNG
+/// s diskovou cache mimo `dlc/` (viz
+/// `town_viewer_dlc::convert_entry`), rastrový sprite modu
+/// beze změny. Zdroj nese hlavička odpovědi.
 fn dlc_sprite_response(
     state: &AppState,
     index: &crate::town_viewer_dlc::DlcIndex,
@@ -5658,13 +5690,14 @@ fn dlc_sprite_response(
         flip,
     ) {
         Ok(converted) => sprite_image_response(
-            converted.png,
-            "image/png".to_owned(),
+            converted.bytes,
+            converted.content_type.to_owned(),
             converted.etag,
-            if converted.cache_hit {
-                "dlc-cache"
-            } else {
-                "dlc"
+            match (converted.source, converted.cache_hit) {
+                ("mod", true) => "mod-cache",
+                ("mod", false) => "mod",
+                (_, true) => "dlc-cache",
+                _ => "dlc",
             },
             if_none_match,
         ),
@@ -5745,6 +5778,364 @@ async fn town_viewer_sprite(
         };
         dlc_sprite_response(&state, &index, entry, flip, if_none_match.as_deref())
     })
+    .await
+}
+
+// --- Sprite katalog a atlas (dávka 7) ---
+
+#[derive(Debug, Deserialize)]
+struct SpriteCatalogQuery {
+    category: Option<String>,
+    q: Option<String>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+    sprites: Option<String>,
+    snow: Option<String>,
+    flipped: Option<String>,
+    page: Option<usize>,
+}
+
+/// Klíč rate limitu katalogu/atlasu: admin aktér, jinak
+/// mayhemId přihlášeného hráče (nikdy token samotný).
+fn sprite_catalog_actor(state: &AppState, headers: &HeaderMap) -> String {
+    if is_admin(state, headers) {
+        return format!("admin:{}", admin_actor(state, headers).actor);
+    }
+    let mayhem = cookie_value(headers, "userToken")
+        .and_then(|token| state.db.user_by_access_token(&token).ok().flatten())
+        .and_then(|user| user.mayhem_id)
+        .unwrap_or_else(|| "player".to_owned());
+    format!("player:{mayhem}")
+}
+
+fn sprite_catalog_rate_limited(state: &AppState, headers: &HeaderMap) -> Option<Response> {
+    let actor = sprite_catalog_actor(state, headers);
+    state
+        .town_viewer_guard
+        .check_rate(
+            &format!("sprite-catalog:{actor}"),
+            crate::town_viewer_guard::ADMIN_VIEW_LIMIT_PER_MINUTE,
+        )
+        .map(town_viewer_rate_limited_response)
+}
+
+/// Celý sprite katalog s cache podle otisku indexu
+/// (DLC + mody) a verze dodaného katalogu; stavba běží
+/// v blocking vlákně volajícího.
+fn sprite_catalog_cached(
+    state: &AppState,
+) -> (
+    std::sync::Arc<Vec<crate::sprite_catalog::CatalogEntry>>,
+    crate::town_viewer_dlc::DlcIndexStatus,
+) {
+    use std::sync::{Mutex, OnceLock};
+    type CatalogCache = Mutex<
+        Option<(
+            String,
+            std::sync::Arc<Vec<crate::sprite_catalog::CatalogEntry>>,
+        )>,
+    >;
+    static CACHE: OnceLock<CatalogCache> = OnceLock::new();
+    let supplied = state
+        .town_viewer_assets
+        .catalog(&state.config.town_viewer_assets_dir);
+    let status = dlc_index_status(state, &supplied);
+    let ready = if state.config.town_viewer_dlc_enabled {
+        state.town_viewer_dlc.ready()
+    } else {
+        None
+    };
+    let key = format!(
+        "{}:{}:{}",
+        supplied.version,
+        status.state,
+        ready
+            .as_ref()
+            .map(|(index, _)| index.fingerprint.clone())
+            .unwrap_or_default()
+    );
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock()
+        && let Some((cached_key, entries)) = guard.as_ref()
+        && *cached_key == key
+    {
+        return (std::sync::Arc::clone(entries), status);
+    }
+    let entries = std::sync::Arc::new(crate::sprite_catalog::build_catalog(
+        ready.as_ref().map(|(index, _)| index.as_ref()),
+        supplied.catalog.as_deref(),
+        status.state == "indexing",
+    ));
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((key, std::sync::Arc::clone(&entries)));
+    }
+    (entries, status)
+}
+
+/// GET …/api/town-viewer/catalog?category=&q=&offset=&limit=
+/// Sprite katalog budov/dekorací/postav/skinů ze slovníků,
+/// DLC indexu a zapnutých modů (admin/moderátor i hráč,
+/// stejná práva jako sprite endpoint). Jen čtení.
+async fn town_viewer_catalog(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<SpriteCatalogQuery>,
+) -> Response {
+    if !can_read_game_data(&state, &headers) && !can_access_towns(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let Some(category) =
+        crate::sprite_catalog::CatalogCategory::parse(query.category.as_deref().unwrap_or("all"))
+    else {
+        return currency_error(StatusCode::BAD_REQUEST, "Invalid category");
+    };
+    if let Some(response) = sprite_catalog_rate_limited(&state, &headers) {
+        return response;
+    }
+    let offset = query.offset.unwrap_or(0);
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let text = query.q.unwrap_or_default();
+    blocking(move || {
+        let (entries, status) = sprite_catalog_cached(&state);
+        let summary = crate::sprite_catalog::summarize(&entries);
+        let (mut page, total) =
+            crate::sprite_catalog::search_catalog(&entries, category, &text, offset, limit);
+        // Dodaný katalog bez souboru obrázku není "assets":
+        // existenci ověříme jen pro zobrazenou stránku.
+        for entry in &mut page {
+            if entry.source == "assets" {
+                let relative = format!("buildings/{}/Neutral/Neutral.webp", entry.sprite);
+                let exists = crate::town_viewer::safe_sprite_path(
+                    &state.config.town_viewer_assets_dir,
+                    &relative,
+                )
+                .is_some_and(|full| state.town_viewer_guard.supplied_sprite_exists(&full));
+                if !exists {
+                    entry.source = if status.state == "indexing" {
+                        "dlc-indexing"
+                    } else {
+                        "schematic"
+                    };
+                    entry.has_sprite = false;
+                }
+            }
+        }
+        axum::Json(json!({
+            "success": true,
+            "category": category.as_str(),
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "dlcIndexStatus": status.state,
+            "dlcPackages": status.packages,
+            "dlcEntries": status.entries,
+            "modEntries": status.mod_entries,
+            "modSources": status.mod_sources,
+            "summary": summary,
+            "results": page,
+        }))
+        .into_response()
+    })
+    .await
+}
+
+/// Sestaví atlas vybraných spritů z indexu (DLC + mody)
+/// a uloží stránky i manifest do cache mimo `dlc/`.
+/// Vrací (manifest JSON, etag, stránky PNG).
+fn build_sprite_atlas(
+    state: &AppState,
+    sprites: &[String],
+    snow: bool,
+    flipped: bool,
+) -> Result<(Value, String, Vec<Vec<u8>>), Response> {
+    let supplied = state
+        .town_viewer_assets
+        .catalog(&state.config.town_viewer_assets_dir);
+    let status = dlc_index_status(state, &supplied);
+    if !state.config.town_viewer_dlc_enabled {
+        return Err(currency_error(
+            StatusCode::NOT_FOUND,
+            "Sprite atlas needs the DLC sprite source",
+        ));
+    }
+    let Some((index, _)) = state.town_viewer_dlc.ready() else {
+        return Err(dlc_index_not_ready_response(&status));
+    };
+    let key = crate::sprite_catalog::atlas_key(sprites, snow, flipped, &index.fingerprint);
+    let etag = format!("\"atlas-{key}\"");
+    let atlas_dir = state.config.town_viewer_cache_dir.join("atlas");
+    let manifest_path = atlas_dir.join(format!("{key}.json"));
+    if let Ok(bytes) = std::fs::read(&manifest_path)
+        && let Ok(manifest) = serde_json::from_slice::<Value>(&bytes)
+    {
+        let page_count = manifest["pages"].as_u64().unwrap_or(0) as usize;
+        let mut pages = Vec::new();
+        let mut complete = page_count <= crate::sprite_catalog::MAX_ATLAS_PAGES;
+        for page in 0..page_count {
+            match std::fs::read(atlas_dir.join(format!("{key}-{page}.png"))) {
+                Ok(png) if png.starts_with(b"\x89PNG") => pages.push(png),
+                _ => {
+                    complete = false;
+                    break;
+                }
+            }
+        }
+        if complete {
+            return Ok((manifest, etag, pages));
+        }
+    }
+    let mut decoded = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
+    for sprite in sprites {
+        let Some((entry, flip)) = index.candidate_with_fallback(sprite, snow, flipped) else {
+            missing.push(sprite.clone());
+            continue;
+        };
+        match crate::town_viewer_dlc::decode_entry(&state.config.dlc_directory, &index, entry) {
+            Ok(image) => {
+                let image = if flip {
+                    image.flipped_horizontally()
+                } else {
+                    image
+                };
+                decoded.push((sprite.clone(), entry.source_label(), image));
+            }
+            // Rastrový sprite modu se do atlasu nedekóduje;
+            // chybí v atlasu, jednotlivě jde stáhnout dál.
+            Err(_) => missing.push(sprite.clone()),
+        }
+    }
+    let mut atlas = crate::sprite_catalog::pack_atlas(decoded);
+    atlas.missing.extend(missing);
+    let manifest = json!({
+        "success": true,
+        "etag": etag,
+        "pages": atlas.pages.len(),
+        "pageWidth": crate::sprite_catalog::MAX_ATLAS_PAGE,
+        "rects": atlas.rects,
+        "missing": atlas.missing,
+        "dlcIndexStatus": status.state,
+        "modEntries": status.mod_entries,
+    });
+    if std::fs::create_dir_all(&atlas_dir).is_ok() {
+        for (page, png) in atlas.pages.iter().enumerate() {
+            let tmp = atlas_dir.join(format!("{key}-{page}.png.tmp-{}", std::process::id()));
+            if std::fs::write(&tmp, png).is_ok() {
+                let _ = std::fs::rename(&tmp, atlas_dir.join(format!("{key}-{page}.png")));
+            }
+        }
+        if let Ok(bytes) = serde_json::to_vec(&manifest) {
+            let tmp = atlas_dir.join(format!("{key}.json.tmp-{}", std::process::id()));
+            if std::fs::write(&tmp, bytes).is_ok() {
+                let _ = std::fs::rename(&tmp, &manifest_path);
+            }
+        }
+    }
+    Ok((manifest, etag, atlas.pages))
+}
+
+fn parse_atlas_query(query: &SpriteCatalogQuery) -> Result<(Vec<String>, bool, bool), Response> {
+    let Some(raw) = query.sprites.as_deref() else {
+        return Err(currency_error(
+            StatusCode::BAD_REQUEST,
+            "Missing sprites parameter",
+        ));
+    };
+    let Some(sprites) = crate::sprite_catalog::parse_atlas_sprites(raw) else {
+        return Err(currency_error(
+            StatusCode::BAD_REQUEST,
+            "Invalid sprites parameter",
+        ));
+    };
+    let flag = |value: &Option<String>| matches!(value.as_deref(), Some("1" | "true" | "yes"));
+    Ok((sprites, flag(&query.snow), flag(&query.flipped)))
+}
+
+/// GET …/api/town-viewer/atlas?sprites=a,b,c&snow=0&flipped=0
+/// Manifest sprite atlasu (obdélníky, stránky, chybějící
+/// sprity) s ETag/304; stránky se stahují z atlas/page.
+async fn town_viewer_atlas(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<SpriteCatalogQuery>,
+) -> Response {
+    if !can_read_game_data(&state, &headers) && !can_access_towns(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let (sprites, snow, flipped) = match parse_atlas_query(&query) {
+        Ok(parsed) => parsed,
+        Err(response) => return response,
+    };
+    if let Some(response) = sprite_catalog_rate_limited(&state, &headers) {
+        return response;
+    }
+    let if_none_match = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    blocking(
+        move || match build_sprite_atlas(&state, &sprites, snow, flipped) {
+            Ok((manifest, etag, _pages)) => {
+                if if_none_match.as_deref() == Some(etag.as_str()) {
+                    return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+                }
+                (
+                    StatusCode::OK,
+                    [
+                        (header::ETAG, etag),
+                        (header::CACHE_CONTROL, "private, max-age=86400".to_owned()),
+                    ],
+                    axum::Json(manifest),
+                )
+                    .into_response()
+            }
+            Err(response) => response,
+        },
+    )
+    .await
+}
+
+/// GET …/api/town-viewer/atlas/page?sprites=a,b,c&page=0
+/// Jedna PNG stránka atlasu s ETag/304 a diskovou cache
+/// mimo `dlc/`.
+async fn town_viewer_atlas_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<SpriteCatalogQuery>,
+) -> Response {
+    if !can_read_game_data(&state, &headers) && !can_access_towns(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let (sprites, snow, flipped) = match parse_atlas_query(&query) {
+        Ok(parsed) => parsed,
+        Err(response) => return response,
+    };
+    if let Some(response) = sprite_catalog_rate_limited(&state, &headers) {
+        return response;
+    }
+    let page = query.page.unwrap_or(0);
+    let if_none_match = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    blocking(
+        move || match build_sprite_atlas(&state, &sprites, snow, flipped) {
+            Ok((_manifest, etag, pages)) => {
+                let Some(png) = pages.get(page) else {
+                    return currency_error(StatusCode::NOT_FOUND, "Atlas page not found");
+                };
+                let page_etag = format!("\"{}-{page}\"", etag.trim_matches('"'));
+                sprite_image_response(
+                    png.clone(),
+                    "image/png".to_owned(),
+                    page_etag,
+                    "atlas",
+                    if_none_match.as_deref(),
+                )
+            }
+            Err(response) => response,
+        },
+    )
     .await
 }
 
@@ -6142,6 +6533,9 @@ pub fn router() -> Router<AppState> {
             post(savefiles_town_history_protect),
         )
         .route("/town-viewer/sprite", get(town_viewer_sprite))
+        .route("/town-viewer/catalog", get(town_viewer_catalog))
+        .route("/town-viewer/atlas", get(town_viewer_atlas))
+        .route("/town-viewer/atlas/page", get(town_viewer_atlas_page))
         .route("/logs", get(logs_get))
         .route("/logs/stream", get(logs_stream))
         .route("/console/stream", get(console_stream))

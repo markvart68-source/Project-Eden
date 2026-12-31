@@ -306,6 +306,21 @@ pub struct ModIndex {
     canonical_root: Option<PathBuf>,
 }
 
+/// Vítězný override soubor zapnutého modu (pro town viewer
+/// sprite katalog: sprity z modů mají stejnou prioritu jako
+/// DLC override, tedy vítěz podle priority a složky).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveOverride {
+    /// Relativní DLC cesta (`a/b.zip`) s `/`.
+    pub relative: String,
+    /// Kanonická cesta souboru uvnitř mods složky.
+    pub path: PathBuf,
+    /// Složka modu, ze kterého override pochází.
+    pub folder: String,
+    /// Priorita modu z manifestu.
+    pub priority: i64,
+}
+
 /// Stav modů pro dashboard API.
 #[derive(Debug, Clone, Serialize)]
 pub struct ModsSnapshot {
@@ -493,6 +508,64 @@ impl ModsManager {
                 None
             }
         }
+    }
+
+    /// Všechny vítězné override soubory právě servírovaných
+    /// modů (town viewer sprite katalog/atlas). Vypnuté mody
+    /// jako celek i potlačený vestavěný title screen mod
+    /// vrací prázdný seznam, takže se chování vieweru bez
+    /// zapnutých modů vůbec nemění. Cesty se znovu
+    /// kanonizují a ověří uvnitř mods složky stejně jako
+    /// při servírování DLC override.
+    pub fn active_overrides(&self) -> Vec<ActiveOverride> {
+        let (winners, sources, priorities, root) = {
+            let inner = self.inner.lock().expect("mods mutex je otrávený");
+            if !inner.enabled {
+                return Vec::new();
+            }
+            let priorities: BTreeMap<String, i64> = inner
+                .index
+                .mods
+                .iter()
+                .map(|module| (module.folder.clone(), module.priority))
+                .collect();
+            (
+                inner.index.winners.clone(),
+                inner.index.winner_sources.clone(),
+                priorities,
+                inner.index.canonical_root.clone(),
+            )
+        };
+        let Some(root) = root else {
+            return Vec::new();
+        };
+        let suppressed = self.title_screen_suppressed();
+        let mut out = Vec::new();
+        for (relative, path) in winners {
+            let Some(folder) = sources.get(&relative) else {
+                continue;
+            };
+            if suppressed && folder == crate::title_screen_mod::MOD_FOLDER {
+                continue;
+            }
+            match path.canonicalize() {
+                Ok(canonical) if canonical.starts_with(&root) && canonical.is_file() => {
+                    out.push(ActiveOverride {
+                        relative,
+                        path: canonical,
+                        folder: folder.clone(),
+                        priority: priorities.get(folder).copied().unwrap_or(0),
+                    });
+                }
+                _ => {
+                    tracing::warn!(
+                        path = %path.display(),
+                        "override soubor modu zmizel nebo vede ven z mods složky, viewer ho přeskočí"
+                    );
+                }
+            }
+        }
+        out
     }
 
     /// Zapne/vypne jeden mod: hodnotu uloží do jeho

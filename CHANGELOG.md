@@ -43,6 +43,29 @@
 
 ### Added
 
+- Sprite catalog, atlas and mod sprites for the town
+  viewer (batch 7). The game-data browser gains a sprite
+  catalog (buildings, decorations, characters, skins and
+  other/mod sprites from the generated dictionaries, the
+  operator's DLC index and enabled mods, with source,
+  variants, dimensions and package per entry) and a sprite
+  atlas endpoint that packs up to 64 selected sprites into
+  PNG pages (2048×2048, max 8 pages / 32 Mpx) with a rect
+  manifest, ETag/304 and disk cache outside `dlc/`.
+  Enabled mods now feed the town viewer, catalog, atlas
+  and game-data previews with the same priority as DLC
+  overrides: the winning override package/file replaces
+  the DLC entries of that package/file, new mod packages
+  and loose sprite files (`.rgb`/`.bcell`/`.bsv3`/png/jpg/
+  webp) are added and win over DLC, manifest priority
+  decides between mods, and disabled mods change nothing.
+  Source priority is supplied folder > mod > DLC >
+  schematic; the layout, catalog and sprite responses
+  report the `mod` source. No catalog or assets are copied
+  from another server and nothing is written to `dlc/` or
+  the mods folder.
+
+
 - Town quarantine, pending upload queue and protected
   backups. A corrupt current town is copied to
   `<town>.quarantine/` with reason (`unparseable` /
