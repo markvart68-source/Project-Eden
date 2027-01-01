@@ -162,13 +162,14 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
     posílá se jen `apikey` (tlačítko „Ověřit TSTO klíč“
     v dashboardu).
   - `POST /api/auth/sendCode` – odeslání ověřovacího kódu;
-    query `apikey`, `emailAddress`, `teamName` a `username`.
+    `apikey` v query parametrech, `emailAddress`,
+    `teamName` a `username` v JSON těle.
     `teamName` se bere vždy z konfigurace provozovatele
     (`tsto_api_team`, případně `GSR_TSTO_API_TEAM`), nikdy
     není natvrdo „Project Springfield“; prázdný název týmu
     odeslání zablokuje. Z odpovědi se ukládá jen hash kódu.
   - `POST /api/account/wipeNotice` – upozornění na smazání
-    účtu (`tsto_wipe_notice_enabled`); query
+    účtu (`tsto_wipe_notice_enabled`); JSON tělo
     `emailAddress`, `wipedBy`, `source` (název týmu
     z `tsto_api_team`) a `deletedItems`.
 - Ostatní endpointy z dokumentace (`generateCode`,

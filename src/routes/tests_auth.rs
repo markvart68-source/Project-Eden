@@ -663,15 +663,21 @@ async fn game_registration_dedupes_converts_anonymous_and_code_is_one_time() {
             .is_some()
     );
     assert_eq!(requests.lock().unwrap().len(), 1);
-    assert!(requests.lock().unwrap()[0].contains("/api/auth/sendCode?"));
-    assert!(requests.lock().unwrap()[0].contains("emailAddress=homer%40example.cz"));
-    // Název týmu z konfigurace jde jako teamName, mezery
-    // v názvu se URL-kódují.
+    let request = requests.lock().unwrap()[0].clone();
+    // apikey jde v query parametrech, ostatní pole v JSON těle.
+    assert!(request.contains("/api/auth/sendCode?apikey="), "{request}");
+    assert!(!request.contains("emailAddress="), "{request}");
+    assert!(!request.contains("teamName="), "{request}");
     assert!(
-        requests.lock().unwrap()[0].contains("teamName=Project+Eden+Test"),
-        "{}",
-        requests.lock().unwrap()[0]
+        request.contains(r#""emailAddress":"homer@example.cz""#),
+        "{request}"
     );
+    // Název týmu z konfigurace jde v těle jako teamName.
+    assert!(
+        request.contains(r#""teamName":"Project Eden Test""#),
+        "{request}"
+    );
+    assert!(request.contains(r#""username":"#), "{request}");
 
     // Opakovaná registrace se stejnou vazbou nevytvoří účet,
     // bez vazby tokeny existujícího účtu nevydá.
