@@ -539,11 +539,27 @@ pub fn build_title_screen_mod_from_dlc(dlc_dir: Option<&Path>) -> Result<Vec<Mod
             crate::dlc_tools::SystemMenusDiscovery::Found {
                 relative_path,
                 missing_index_paths,
+                from_index,
             } => {
-                tracing::info!(
-                    package = %relative_path,
-                    "SystemMenus balíček nalezen dynamicky z DLC indexu provozovatele"
-                );
+                if from_index {
+                    tracing::info!(
+                        package = %relative_path,
+                        "SystemMenus balíček nalezen dynamicky z DLC indexu provozovatele"
+                    );
+                } else {
+                    // Žádný index SystemMenus neuvádí (živě
+                    // VPS: 126 indexů bez záznamu): rozhodla
+                    // nejvyšší revize na disku a override
+                    // indexy nevzniknou, protože není co
+                    // přepsat. Sloučený balíček se servíruje
+                    // na své cestě; klient si o něj řekne
+                    // jen podle vlastní logiky, index ho
+                    // k stažení nenavede.
+                    tracing::warn!(
+                        package = %relative_path,
+                        "žádný DLC index SystemMenus balíček neuvádí, ke sloučení se použije nejvyšší revize na disku; override indexy se negenerují, servíruje se jen sloučený balíček na této cestě"
+                    );
+                }
                 if !missing_index_paths.is_empty() {
                     tracing::warn!(
                         missing = %missing_index_paths.join(", "),
@@ -618,7 +634,14 @@ pub fn build_title_screen_mod_from_dlc(dlc_dir: Option<&Path>) -> Result<Vec<Mod
         // Override indexů pro existující i chybějící
         // revizi, aby si klient sloučený balíček stáhl
         // znovu, ať už jede podle kteréhokoli indexu.
-        files.extend(build_index_overrides(dlc_dir, &package_basenames, &package));
+        let index_overrides = build_index_overrides(dlc_dir, &package_basenames, &package);
+        if index_overrides.is_empty() {
+            tracing::warn!(
+                packages = %package_basenames.join(", "),
+                "žádný DLC index SystemMenus balíček neuvádí, override indexy title screen modu nevznikly; původní indexy se servírují beze změny a sloučený balíček jen na své cestě"
+            );
+        }
+        files.extend(index_overrides);
     }
     Ok(files)
 }
@@ -926,6 +949,18 @@ mod tests {
             "{xml}"
         );
         assert!(!xml.contains("IndexFileCRC val=\"333\""), "{xml}");
+        // Konvence je CRC32 celého sloučeného souboru,
+        // ne CRC32 položky 0 vnějšího zipu (tak odpovídá
+        // původní IndexFileCRC); whole-file CRC živě
+        // zastavilo smyčku stahování (alpha.28), bez
+        // důkazu z klienta se nemění.
+        assert!(
+            !xml.contains(&format!(
+                "IndexFileCRC val=\"{}\"",
+                crate::dlc_check::crc32_bytes(b"bgrm-index")
+            )),
+            "{xml}"
+        );
         assert!(xml.contains("IndexFileSig val=\"original-sig\""), "{xml}");
         assert!(xml.contains("Version val=\"2\""), "{xml}");
         // Ostatní balíčky v indexu se nemění.
@@ -970,6 +1005,102 @@ mod tests {
         assert!(
             paths.contains(&"dlc/dlc/DLCIndex-v4-70-1-x.zip".to_owned()),
             "{paths:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn system_menus_without_index_record_merges_and_serves() {
+        // Scénář z VPS: DLC indexy existují, ale žádný
+        // SystemMenus neuvádí; balíček leží jen na disku
+        // (víc revizí). Discovery vezme nejvyšší revizi
+        // z disku, mod se sloučí a override se servíruje
+        // na jeho cestě; override indexy nevzniknou,
+        // protože žádný index balíček neuvádí (původní
+        // indexy chodí beze změny). Neservírování pak
+        // může způsobit jen potlačení event restore
+        // politikou `event`, samostatné vypnutí modu
+        // nebo vypnuté mody – ne discovery/merge.
+        let dir = std::env::temp_dir().join(format!("eden-title-noindex-{}", uuid::Uuid::new_v4()));
+        let dlc = dir.join("dlc");
+        let original = fake_original_package();
+        for (folder, name) in [
+            ("old", "SystemMenus-r400000-OLD.zip"),
+            ("new", "SystemMenus-r489034-NEW.zip"),
+        ] {
+            let path = dlc.join(folder).join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &original).unwrap();
+        }
+        std::fs::create_dir_all(dlc.join("dlc")).unwrap();
+        for index_name in ["DLCIndex-v4-69-5-x.zip", "DLCIndex-v4-62-0-x.zip"] {
+            let index_xml = "<DlcIndex><Package><LocalDir name=\"new\" />\
+                <FileName val=\"Main:Gamescripts-r489034-ABC.zip\" /></Package></DlcIndex>";
+            std::fs::write(
+                dlc.join("dlc").join(index_name),
+                zip_bytes(&[("index.xml".to_owned(), index_xml.as_bytes().to_vec())]).unwrap(),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            crate::dlc_tools::discover_system_menus(&dlc),
+            crate::dlc_tools::SystemMenusDiscovery::Found {
+                relative_path: "new/SystemMenus-r489034-NEW.zip".to_owned(),
+                missing_index_paths: vec![],
+                from_index: false,
+            }
+        );
+        let mods_dir = dir.join("mods");
+        let manager = crate::mods::ModsManager::new(true, mods_dir, dlc.clone());
+        let snapshot = manager.snapshot();
+        let info = snapshot
+            .mods
+            .iter()
+            .find(|m| m.folder == MOD_FOLDER)
+            .expect("title screen mod v seznamu");
+        assert!(info.valid && info.enabled, "{info:?}");
+        assert!(info.blocked_reason.is_none(), "{info:?}");
+        assert!(
+            info.active_overrides
+                .iter()
+                .any(|path| path == "new/SystemMenus-r489034-NEW.zip"),
+            "{:?}",
+            info.active_overrides
+        );
+        // Žádný override indexu: indexy balíček neuvádějí.
+        assert!(
+            !info
+                .active_overrides
+                .iter()
+                .any(|path| path.contains("DLCIndex")),
+            "{:?}",
+            info.active_overrides
+        );
+        let override_path = manager
+            .override_path(Path::new("new/SystemMenus-r489034-NEW.zip"))
+            .expect("sloučený override se servíruje");
+        let merged = std::fs::read(&override_path).unwrap();
+        assert_ne!(merged, original);
+        let outer = read_zip_entries(&merged).unwrap();
+        assert!(outer.iter().any(|(name, _)| name == "0"));
+        let inner = read_zip_entries(&outer.iter().find(|(n, _)| n == "1").unwrap().1).unwrap();
+        let names: Vec<&str> = inner.iter().map(|(name, _)| name.as_str()).collect();
+        assert!(names.contains(&"welcometoorigin.mnt"), "{names:?}");
+        assert!(names.contains(&"titlescreen.mnt"), "{names:?}");
+        // Potlačení event restore (politika `event` při
+        // aktivním eventu) override schová; po skončení
+        // se zase servíruje.
+        assert!(manager.set_title_screen_suppressed(true));
+        assert!(
+            manager
+                .override_path(Path::new("new/SystemMenus-r489034-NEW.zip"))
+                .is_none()
+        );
+        assert!(manager.set_title_screen_suppressed(false));
+        assert!(
+            manager
+                .override_path(Path::new("new/SystemMenus-r489034-NEW.zip"))
+                .is_some()
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

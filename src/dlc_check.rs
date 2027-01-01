@@ -285,11 +285,16 @@ mod tests {
     use super::*;
 
     fn manifest(packages: &[(&str, &[u8])]) -> String {
+        // Unikátní temp soubor pro každý balíček: testy
+        // běží paralelně ve stejném procesu, sdílený název
+        // jen s PID si navzájem přepisovaly/mazaly (flaky).
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let mut text = String::from("<DlcIndex revision=\"1\">\n");
         for (name, content) in packages {
             let crc = {
+                let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let dir = std::env::temp_dir();
-                let path = dir.join(format!("eden-crc-test-{}", std::process::id()));
+                let path = dir.join(format!("eden-crc-test-{}-{unique}", std::process::id()));
                 std::fs::write(&path, content).unwrap();
                 let crc = crc32_file(&path).unwrap();
                 std::fs::remove_file(&path).ok();

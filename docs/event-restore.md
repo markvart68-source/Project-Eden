@@ -148,7 +148,12 @@ eventu v DLC pro diagnostiku; server ji nepřepisuje ani
 negeneruje, původní balíček servíruje DLC cesta jako dosud.
 Který title screen se očekává (`event` / `eden` / `original`),
 hlásí log při přechodu stavu restore, přehled v dashboardu
-i `event restore`. Je to diagnostika očekávání, ne vizuální
+i `event restore`. Při potlačení log výslovně říká, že se
+Eden title screen mod neservíruje kvůli aktivnímu restore
+s politikou `event` a původní SystemMenus i indexy chodí
+beze změny – neservírování override během eventu tedy
+není chyba modu, ale řízená politika; pro Eden title
+screen i během eventu nastav `title_screen_policy = "eden"`. Je to diagnostika očekávání, ne vizuální
 ověření – to musí proběhnout v reálném klientovi s úplným DLC.
 
 ## Přehled a log
@@ -187,7 +192,11 @@ With the default `title_screen_policy = "event"` the built-in
 Eden title screen mod overrides (package and generated indexes
 together) are not served while the restore is active, so the
 event title screen from the original DLC menu packages can
-show; the expected title screen is logged and shown in the
-overview, but visual verification still needs the real client
+show; the log states this suppression reason explicitly
+(original SystemMenus and indexes are served unchanged),
+so not serving the override during an event is controlled
+policy, not a mod failure. The expected title screen is
+also shown in the overview, but visual verification still
+needs the real client
 with complete DLC. An invalid descriptor never activates and
 reports its issues in the dashboard, CLI and `config validate`.

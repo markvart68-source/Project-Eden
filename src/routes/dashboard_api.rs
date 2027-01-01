@@ -5614,8 +5614,18 @@ fn sprite_image_response(
     source: &str,
     if_none_match: Option<&str>,
 ) -> Response {
-    if if_none_match == Some(etag.as_str()) {
-        return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+    // Stejné slabé porovnání jako statické assety/DLC
+    // (`W/`, seznam i `*`) a 304 nese i Cache-Control,
+    // jinak si prohlížeč platnost uložené kopie neobnoví.
+    if if_none_match.is_some_and(|value| crate::routes::dlc::etag_matches(value, &etag)) {
+        return (
+            StatusCode::NOT_MODIFIED,
+            [
+                (header::ETAG, etag),
+                (header::CACHE_CONTROL, "private, max-age=86400".to_owned()),
+            ],
+        )
+            .into_response();
     }
     (
         StatusCode::OK,
@@ -5861,10 +5871,21 @@ fn sprite_catalog_cached(
     {
         return (std::sync::Arc::clone(entries), status);
     }
-    let entries = std::sync::Arc::new(crate::sprite_catalog::build_catalog(
-        ready.as_ref().map(|(index, _)| index.as_ref()),
+    // Rozměry `.bcell` kandidátů (postavy) se doplní
+    // z prvního rámce kompozice; katalog se cachuje
+    // podle otisku indexu, takže se DLC čte jen při
+    // stavbě katalogu, ne při každém dotazu.
+    let dlc_directory = state.config.dlc_directory.clone();
+    let index_ref = ready.as_ref().map(|(index, _)| index.as_ref());
+    let entries = std::sync::Arc::new(crate::sprite_catalog::build_catalog_with_dimensions(
+        index_ref,
         supplied.catalog.as_deref(),
         status.state == "indexing",
+        &|entry| {
+            index_ref.and_then(|index| {
+                crate::town_viewer_dlc::entry_dimensions(&dlc_directory, index, entry)
+            })
+        },
     ));
     if let Ok(mut guard) = cache.lock() {
         *guard = Some((key, std::sync::Arc::clone(&entries)));
@@ -6076,8 +6097,18 @@ async fn town_viewer_atlas(
     blocking(
         move || match build_sprite_atlas(&state, &sprites, snow, flipped) {
             Ok((manifest, etag, _pages)) => {
-                if if_none_match.as_deref() == Some(etag.as_str()) {
-                    return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+                if if_none_match
+                    .as_deref()
+                    .is_some_and(|value| crate::routes::dlc::etag_matches(value, &etag))
+                {
+                    return (
+                        StatusCode::NOT_MODIFIED,
+                        [
+                            (header::ETAG, etag),
+                            (header::CACHE_CONTROL, "private, max-age=86400".to_owned()),
+                        ],
+                    )
+                        .into_response();
                 }
                 (
                     StatusCode::OK,

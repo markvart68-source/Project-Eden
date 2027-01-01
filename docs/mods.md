@@ -136,7 +136,19 @@ v `IndexFileCRC` a zvýšenou `Version` záznamu, aby si
 klient s cache balíček stáhl znovu a přijal ho.
 Ponechané původní CRC klient odmítl a balíček stahoval
 dokola (živě alpha.27, 31 stažení, klient se nedostal
-do města); `IndexFileSig` zůstává původní. Pojistka:
+do města); `IndexFileSig` zůstává původní. Zapisuje se
+CRC32 **celého sloučeného souboru**, i když původní
+`IndexFileCRC` odpovídá CRC32 položky `0` vnějšího zipu:
+whole-file CRC živě zastavilo smyčku stahování
+(alpha.28), takže se konvence bez důkazu z reálného
+klienta nemění. Když žádný DLC index SystemMenus
+neuvádí, ke sloučení se použije nejvyšší revize na
+disku, override indexy nevzniknou (není co přepsat,
+původní indexy chodí beze změny) a sloučený balíček se
+servíruje na své cestě; obojí se jasně zaloguje.
+Samostatné vypnutí modu (opt-out) i potlačení aktivním
+event restore se také logují s důvodem, aby
+neservírování nevypadalo jako tichá chyba instalace. Pojistka:
 když server detekuje smyčku opakovaného stahování
 override balíčku, přestane dočasně servírovat override
 balíček i override indexů a klient dostane původní
@@ -266,7 +278,18 @@ KB, the merged package's real CRC32 in `IndexFileCRC`
 and `Version` +1 (signature kept original) are
 generated so the client accepts the override; keeping
 the original CRC made the client reject the package
-and download it in a loop (live alpha.27). A loop
+and download it in a loop (live alpha.27). The value
+written is the CRC32 of the **whole merged file**, even
+though the original `IndexFileCRC` matches the CRC32 of
+outer-zip entry `0`: the whole-file CRC stopped the
+download loop live (alpha.28), so the convention is not
+changed without evidence from the real client. When no
+DLC index lists SystemMenus at all, the highest revision
+on disk is merged, no index overrides are generated
+(original indexes are served unchanged) and the merged
+package is served at its own path; both facts are logged
+explicitly, as are a separate opt-out disable and
+suppression by an active event restore. A loop
 breaker temporarily stops serving the override package
 and index overrides when a re-download loop is
 detected, so the client falls back to the original DLC

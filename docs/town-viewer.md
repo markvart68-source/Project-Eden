@@ -79,7 +79,11 @@ modů (`GET …/api/town-viewer/catalog?category=&q=&offset=&limit=`,
 stejná práva jako sprite endpoint: admin/moderátor nebo
 přihlášený hráč, rate limit). U každé položky je zdroj
 (dodaná složka / mod / DLC / indexace / schematický),
-varianty snow/flipped, rozměry a balíček. Katalog se staví
+varianty snow/flipped, rozměry a balíček. Rozměry postav
+s `.bcell` kandidátem se počítají z prvního rámce
+kompozice (hlavní obrázek + subcelly), takže katalog
+hlásí stejné rozměry, jaké vrací sprite endpoint jako PNG,
+ne `null`. Katalog se staví
 z generovaných slovníků a indexu DLC provozovatele, žádný
 katalog jiného serveru se nekopíruje; bez DLC ukazuje
 slovníkové položky schematicky. Skiny se berou z dodaného
@@ -99,7 +103,11 @@ v `missing`. Stránky i manifest se cachují do
 patří dekódovatelné `.rgb`/`.bcell` sprity z DLC a modů;
 rastrový sprite modu (png/jpg/webp) se servíruje jednotlivě
 beze změny. Jednotlivé sprity dál fungují líně s ETag/304
-a diskovou cache jako dřív.
+a diskovou cache jako dřív. `If-None-Match` se u spritů,
+atlas manifestu i stránek atlasu porovnává slabě jako
+u statických assetů a DLC (prefix `W/`, seznam hodnot
+i `*` dají 304) a 304 odpověď nese `ETag`
+i `Cache-Control: private, max-age=86400`.
 
 **Sprity z modů:** zapnuté mody mají ve vieweru stejnou
 prioritu jako při DLC override. Vítězný override balíček

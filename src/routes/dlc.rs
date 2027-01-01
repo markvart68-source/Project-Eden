@@ -276,8 +276,10 @@ fn modified_parts(time: std::time::SystemTime) -> Option<(i64, u32)> {
 }
 
 /// Slabé porovnání ETagů podle RFC 9110: `*`, seznam hodnot
-/// i prefix `W/` na kterékoli straně.
-fn etag_matches(if_none_match: &str, etag: &str) -> bool {
+/// i prefix `W/` na kterékoli straně. Sdílí ho DLC cesta,
+/// statické assety dashboardu i sprite/atlas odpovědi,
+/// aby se `If-None-Match` všude choval stejně.
+pub(crate) fn etag_matches(if_none_match: &str, etag: &str) -> bool {
     let etag = etag.strip_prefix("W/").unwrap_or(etag);
     if_none_match.split(',').any(|candidate| {
         let candidate = candidate.trim();

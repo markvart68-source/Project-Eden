@@ -3336,12 +3336,7 @@ fn asset(headers: &HeaderMap, content_type: &'static str, body: &[u8]) -> Respon
     let not_modified = headers
         .get(header::IF_NONE_MATCH)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value.split(',').any(|candidate| {
-                let candidate = candidate.trim().trim_start_matches("W/");
-                candidate == "*" || candidate == etag
-            })
-        });
+        .is_some_and(|value| crate::routes::dlc::etag_matches(value, &etag));
     if not_modified {
         return (
             StatusCode::NOT_MODIFIED,

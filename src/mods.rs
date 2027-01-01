@@ -643,6 +643,11 @@ fn ensure_title_screen_mod(directory: &Path, dlc_directory: &Path) {
         .join(crate::title_screen_mod::OPT_OUT_MARKER)
         .exists()
     {
+        // Bez logu vypadá samostatné vypnutí jako mod,
+        // který se tiše nenainstaloval/nesloučil.
+        tracing::info!(
+            "vestavěný title screen mod je samostatně vypnutý (opt-out marker), při zapnutých modech se nenainstaluje ani neservíruje; zapnout jde v dashboardu Mods"
+        );
         return;
     }
     if let Err(err) = ensure_mods_directory(directory) {

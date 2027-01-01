@@ -140,13 +140,26 @@ pub fn reconcile(state: &AppState, now: i64) {
     let restore_active = restore.is_active(now);
     let suppressed = restore.suppress_eden_title_screen(now);
     if state.mods.set_title_screen_suppressed(suppressed) {
-        tracing::info!(
-            suppressed,
-            expected_title_screen = restore
-                .expected_title_screen(now, state.mods.eden_title_screen_active()),
-            title_screen_package = %restore.title_screen_package,
-            "title screen politika event restore"
-        );
+        // Jasný důvod, proč se Eden title screen mod
+        // (ne)servíruje: bez něj vypadá potlačení při
+        // aktivním eventu jako rozbitý mod, protože
+        // původní SystemMenus i indexy chodí beze změny.
+        if suppressed {
+            tracing::info!(
+                event_key = %restore.event_key,
+                expected_title_screen = "event",
+                title_screen_package = %restore.title_screen_package,
+                "Eden title screen mod se neservíruje: aktivní event restore s politikou title_screen_policy=event, přednost má eventový title screen z DLC; původní SystemMenus balíček i DLC indexy se servírují beze změny (pro Eden title screen i během eventu nastav title_screen_policy=eden)"
+            );
+        } else {
+            tracing::info!(
+                event_key = %restore.event_key,
+                expected_title_screen = restore
+                    .expected_title_screen(now, state.mods.eden_title_screen_active()),
+                title_screen_package = %restore.title_screen_package,
+                "potlačení Eden title screen modu skončilo, mod se zase servíruje (pokud jsou mody zapnuté a mod není samostatně vypnutý)"
+            );
+        }
     }
     if state.restore_active.swap(restore_active, Ordering::Relaxed) != restore_active {
         if restore_active {

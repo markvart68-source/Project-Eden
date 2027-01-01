@@ -2499,6 +2499,63 @@ async fn dashboards_send_security_headers_game_api_does_not() {
 }
 
 #[tokio::test]
+async fn dashboard_fallback_404_has_security_headers_and_trailing_slash_redirects() {
+    // Neznámé cesty pod dashboardy neobslouží vnořený
+    // router, takže CSP a spol. musí doplnit fallback;
+    // dřív chodily jako plain-text 404 bez hlaviček.
+    let fx = fixture();
+    for uri in [
+        "/dashboard/neexistuje",
+        "/dashboard/assets/neexistuje.css",
+        "/userdash/neexistuje",
+        "/public/neexistuje",
+    ] {
+        let response = call(&fx.app, "GET", uri, &[], Body::empty()).await;
+        assert_eq!(response.status, StatusCode::NOT_FOUND, "{uri}");
+        let csp = response
+            .headers
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        assert!(csp.contains("default-src 'self'"), "{uri}: {csp}");
+        assert_eq!(
+            response.headers.get("x-content-type-options").unwrap(),
+            "nosniff",
+            "{uri}"
+        );
+        assert_eq!(
+            response.headers.get("x-frame-options").unwrap(),
+            "DENY",
+            "{uri}"
+        );
+    }
+    // Holé /dashboard/ přesměruje na /dashboard (query
+    // se zachová), stejně userdash/public.
+    for (uri, location) in [
+        ("/dashboard/", "/dashboard"),
+        ("/dashboard/?lang=en", "/dashboard?lang=en"),
+        ("/userdash/", "/userdash"),
+        ("/public/", "/public"),
+    ] {
+        let response = call(&fx.app, "GET", uri, &[], Body::empty()).await;
+        assert_eq!(response.status, StatusCode::PERMANENT_REDIRECT, "{uri}");
+        assert_eq!(
+            response.headers.get(header::LOCATION).unwrap(),
+            location,
+            "{uri}"
+        );
+        assert!(
+            response.headers.contains_key("content-security-policy"),
+            "{uri}"
+        );
+    }
+    // Neznámá herní cesta zůstává bez CSP jako dosud.
+    let response = call(&fx.app, "GET", "/neexistuje", &[], Body::empty()).await;
+    assert_eq!(response.status, StatusCode::NOT_FOUND);
+    assert!(response.headers.get("content-security-policy").is_none());
+}
+
+#[tokio::test]
 async fn town_analysis_api_requires_admin_and_reports_states() {
     use prost::Message;
     let fx = fixture();
@@ -4214,9 +4271,38 @@ async fn sprite_catalog_atlas_and_mod_sprites() {
         }
         bytes
     };
-    // DLC balíček se Simpsonovým domem 4x2.
+    // DLC balíček se Simpsonovým domem 4x2 a Homerem
+    // jako .bcell kompozicí (hlavní obrázek 6x3, stín
+    // 4x1 posunutý o (-1, 2) -> plátno 7x3).
     let dlc_house = rgb(4, 2, 0xfe2f);
-    let nested = zip_bytes(&[("simpsonshouse.rgb", &dlc_house)]);
+    let bcell = {
+        let mut bytes = b"bcell13".to_vec();
+        bytes.push(1);
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        let name = |bytes: &mut Vec<u8>, value: &str| {
+            bytes.push((value.len() + 1) as u8);
+            bytes.extend_from_slice(value.as_bytes());
+            bytes.push(0);
+        };
+        name(&mut bytes, "homer_idle_image_1.rgb");
+        bytes.extend_from_slice(&41.666f32.to_le_bytes());
+        bytes.extend_from_slice(&[0xf5, 0xff, 0xce, 0xff, 0x00]);
+        bytes.push(1);
+        name(&mut bytes, "SHADOW");
+        name(&mut bytes, "SHADOW.rgb");
+        for value in [-1.0f32, 2.0, 1.0, 0.0, 0.0, 0.5, 1.0] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes
+    };
+    let homer_main = rgb(6, 3, 0xfe2f);
+    let shadow = rgb(4, 1, 0x000f);
+    let nested = zip_bytes(&[
+        ("simpsonshouse.rgb", &dlc_house),
+        ("homer_idle.bcell", &bcell),
+        ("homer_idle_image_1.rgb", &homer_main),
+        ("SHADOW.rgb", &shadow),
+    ]);
     let package = zip_bytes(&[("0", b"BGrm"), ("1", &nested)]);
     let dlc_dir = fx.state.config.dlc_directory.join("4.69");
     std::fs::create_dir_all(&dlc_dir).unwrap();
@@ -4287,6 +4373,39 @@ async fn sprite_catalog_atlas_and_mod_sprites() {
         .clone();
     assert_eq!(home["source"], "dlc", "{home}");
     assert_eq!(home["width"], 4);
+    // Postava s .bcell kandidátem: katalog hlásí rozměry
+    // složeného rámce (7x3), ne null, a sprite endpoint
+    // vrací PNG o stejných rozměrech.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/town-viewer/catalog?category=characters&q=homer&limit=200",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    let homer = response.json()["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == 3)
+        .unwrap()
+        .clone();
+    assert_eq!(homer["hasSprite"], true, "{homer}");
+    assert_eq!(homer["width"], 7, "{homer}");
+    assert_eq!(homer["height"], 3, "{homer}");
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/gamedata/sprite?category=characters&id=3",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert!(response.body.starts_with(b"\x89PNG"));
+    assert_eq!(&response.body[16..20], &7u32.to_be_bytes());
+    assert_eq!(&response.body[20..24], &3u32.to_be_bytes());
     assert!(json["summary"]["buildings"].as_u64().unwrap() > 100);
     assert!(json["summary"]["decorations"].as_u64().unwrap() > 100);
     assert!(json["summary"]["characters"].as_u64().unwrap() > 100);
@@ -4350,18 +4469,33 @@ async fn sprite_catalog_atlas_and_mod_sprites() {
         .unwrap()
         .to_owned();
     assert!(etag.contains("mod-"), "{etag}");
-    let response = call(
-        &fx.app,
-        "GET",
-        sprite_uri,
-        &[
-            ("cookie", cookie.as_str()),
-            ("if-none-match", etag.as_str()),
-        ],
-        Body::empty(),
-    )
-    .await;
-    assert_eq!(response.status, StatusCode::NOT_MODIFIED);
+    // 304 i pro slabý W/ ETag, seznam a `*` (jako
+    // statické assety) a vždy s Cache-Control.
+    for value in [
+        etag.clone(),
+        format!("W/{etag}"),
+        format!("\"other\", {etag}"),
+        "*".to_owned(),
+    ] {
+        let response = call(
+            &fx.app,
+            "GET",
+            sprite_uri,
+            &[
+                ("cookie", cookie.as_str()),
+                ("if-none-match", value.as_str()),
+            ],
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::NOT_MODIFIED, "{value}");
+        assert_eq!(
+            response.headers.get(header::CACHE_CONTROL).unwrap(),
+            "private, max-age=86400",
+            "{value}"
+        );
+        assert_eq!(response.headers.get(header::ETAG).unwrap(), etag.as_str());
+    }
     // Game-data prohlížeč: zdroj mod.
     let response = call(
         &fx.app,
@@ -4397,18 +4531,30 @@ async fn sprite_catalog_atlas_and_mod_sprites() {
         .to_str()
         .unwrap()
         .to_owned();
-    let response = call(
-        &fx.app,
-        "GET",
-        atlas_uri,
-        &[
-            ("cookie", cookie.as_str()),
-            ("if-none-match", atlas_etag.as_str()),
-        ],
-        Body::empty(),
-    )
-    .await;
-    assert_eq!(response.status, StatusCode::NOT_MODIFIED);
+    for value in [
+        atlas_etag.clone(),
+        format!("W/{atlas_etag}"),
+        format!("\"other\", {atlas_etag}"),
+        "*".to_owned(),
+    ] {
+        let response = call(
+            &fx.app,
+            "GET",
+            atlas_uri,
+            &[
+                ("cookie", cookie.as_str()),
+                ("if-none-match", value.as_str()),
+            ],
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::NOT_MODIFIED, "{value}");
+        assert_eq!(
+            response.headers.get(header::CACHE_CONTROL).unwrap(),
+            "private, max-age=86400",
+            "{value}"
+        );
+    }
     let page_uri =
         "/dashboard/api/town-viewer/atlas/page?sprites=simpsonshouse,novy_sprite_modu,chybi&page=0";
     let response = call(&fx.app, "GET", page_uri, &player, Body::empty()).await;
@@ -4418,6 +4564,33 @@ async fn sprite_catalog_atlas_and_mod_sprites() {
         response.headers.get("x-town-viewer-source").unwrap(),
         "atlas"
     );
+    // Stránka atlasu: stejné 304 chování jako sprite.
+    let page_etag = response
+        .headers
+        .get(header::ETAG)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    for value in [format!("W/{page_etag}"), "*".to_owned()] {
+        let response = call(
+            &fx.app,
+            "GET",
+            page_uri,
+            &[
+                ("cookie", cookie.as_str()),
+                ("if-none-match", value.as_str()),
+            ],
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::NOT_MODIFIED, "{value}");
+        assert_eq!(
+            response.headers.get(header::CACHE_CONTROL).unwrap(),
+            "private, max-age=86400",
+            "{value}"
+        );
+    }
     let response = call(
         &fx.app,
         "GET",

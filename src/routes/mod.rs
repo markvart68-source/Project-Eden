@@ -261,7 +261,16 @@ mod tests_security;
 /// souborů, půjde `'unsafe-inline'` ze `script-src` odebrat.
 async fn security_headers(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
-    let headers = response.headers_mut();
+    apply_security_headers(response.headers_mut());
+    response
+}
+
+/// Nastaví bezpečnostní hlavičky dashboardů. Používá je
+/// middleware nad vnořenými routery i fallback v `app`
+/// pro neznámé cesty pod `/dashboard/` apod.: ty vnořený
+/// router neobslouží, takže by jinak odešly jako plain-text
+/// 404 bez CSP.
+pub(crate) fn apply_security_headers(headers: &mut axum::http::HeaderMap) {
     let values: [(&str, &str); 5] = [
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "no-referrer"),
@@ -285,5 +294,4 @@ async fn security_headers(request: Request, next: Next) -> Response {
             HeaderValue::from_static(value),
         );
     }
-    response
 }

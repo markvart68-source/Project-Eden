@@ -829,7 +829,29 @@ async fn root() -> &'static str {
 }
 
 /// Kompatibilní s originálem: neznámá cesta → `Do'h! Error 404`.
-async fn not_found() -> Response {
+/// Neznámé cesty pod dashboardy (`/dashboard/…`,
+/// `/userdash/…`, `/public/…`) vnořené routery neobslouží,
+/// takže bezpečnostní hlavičky (CSP apod.) musí doplnit
+/// fallback; holé `/dashboard/` přesměruje na `/dashboard`
+/// (stejně userdash/public, query se zachová).
+async fn not_found(uri: Uri) -> Response {
+    let path = uri.path();
+    for mount in ["/dashboard", "/userdash", "/public"] {
+        if path == format!("{mount}/") {
+            let target = match uri.query() {
+                Some(query) => format!("{mount}?{query}"),
+                None => mount.to_owned(),
+            };
+            let mut response = axum::response::Redirect::permanent(&target).into_response();
+            crate::routes::apply_security_headers(response.headers_mut());
+            return response;
+        }
+        if path.starts_with(&format!("{mount}/")) {
+            let mut response = (StatusCode::NOT_FOUND, "Do'h! Error 404").into_response();
+            crate::routes::apply_security_headers(response.headers_mut());
+            return response;
+        }
+    }
     (StatusCode::NOT_FOUND, "Do'h! Error 404").into_response()
 }
 
