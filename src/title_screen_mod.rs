@@ -525,6 +525,75 @@ fn is_replaced_component(name: &str) -> bool {
         || base.starts_with("BSE_EDEN_Title")
 }
 
+/// Ověření sestaveného title screen balíčku před
+/// servírováním: struktura `0`/`1`, title komponenty,
+/// grafika pozadí/loga se sidecary a (u sloučeného
+/// balíčku) zachované login menu. Vrací seznam chyb;
+/// prázdný = balíček je konzistentní. Vizuální zobrazení
+/// v klientovi tím potvrzené není, jen že server
+/// servíruje úplný a čitelný balíček.
+pub fn verify_title_screen_package(package: &[u8], expect_merged: bool) -> Vec<String> {
+    let mut errors = Vec::new();
+    let outer = match read_zip_entry_list(package) {
+        Ok(outer) => outer,
+        Err(err) => return vec![format!("vnější zip nelze přečíst: {err}")],
+    };
+    if let Err(err) = validate_bgrm_entry(&outer) {
+        // Fallback bez původního balíčku položku 0 nemá;
+        // u sloučeného je to chyba.
+        if expect_merged {
+            errors.push(err);
+        }
+    }
+    let Some(inner) = outer.iter().find(|entry| entry.name == "1") else {
+        errors.push("balíček nemá položku 1 (vnořený zip)".to_owned());
+        return errors;
+    };
+    let entries = match read_zip_entry_list(&inner.bytes) {
+        Ok(entries) => entries,
+        Err(err) => {
+            errors.push(format!("vnořený zip nelze přečíst: {err}"));
+            return errors;
+        }
+    };
+    let names: std::collections::HashSet<String> = entries
+        .iter()
+        .map(|entry| {
+            entry
+                .name
+                .rsplit('/')
+                .next()
+                .unwrap_or(&entry.name)
+                .to_ascii_lowercase()
+        })
+        .collect();
+    for required in title_package_entry_names() {
+        if !names.contains(&required) {
+            errors.push(format!("chybí title komponenta {required}"));
+        }
+    }
+    // Layout odkazuje na grafiku modu; odkazy musí
+    // odpovídat přítomným .rgb souborům.
+    if let Some(mnt) = entries.iter().find(|entry| {
+        entry
+            .name
+            .rsplit('/')
+            .next()
+            .is_some_and(|base| base.eq_ignore_ascii_case("titlescreen.mnt"))
+    }) {
+        let text = String::from_utf8_lossy(&mnt.bytes);
+        for graphic in ["BSE_EDEN_TitleBackground", "BSE_EDEN_TitleLogo"] {
+            if !text.contains(graphic) {
+                errors.push(format!("titlescreen.mnt neodkazuje na {graphic}"));
+            }
+        }
+    }
+    if expect_merged && package_is_merged(package) != Some(true) {
+        errors.push("sloučený balíček neobsahuje login menu původního SystemMenus".to_owned());
+    }
+    errors
+}
+
 /// Sestaví override balíček SystemMenus: sloučí původní
 /// balíček z DLC (ostatní menu, položka `0` bajt po
 /// bajtu) s title screen komponentami modu. Změny jsou
@@ -644,17 +713,19 @@ pub fn build_index_overrides(
     package_basenames: &[String],
     package: &[u8],
 ) -> Vec<ModFile> {
-    crate::dlc_tools::build_index_overrides_for_packages(dlc_dir, package_basenames, package)
+    let overrides =
+        crate::dlc_tools::build_index_overrides_for_packages(dlc_dir, package_basenames, package);
+    if !overrides.is_empty() {
+        tracing::info!(
+            indexes = overrides.len(),
+            "title screen mod přepisuje DLC indexy (nová velikost/CRC SystemMenus)"
+        );
+    }
+    overrides
         .into_iter()
-        .map(|index_override| {
-            tracing::info!(
-                index = %index_override.relative_path,
-                "title screen mod přepisuje DLC index (nová velikost/CRC SystemMenus)"
-            );
-            ModFile {
-                path: PathBuf::from("dlc").join(&index_override.relative_path),
-                bytes: index_override.bytes,
-            }
+        .map(|index_override| ModFile {
+            path: PathBuf::from("dlc").join(&index_override.relative_path),
+            bytes: index_override.bytes,
         })
         .collect()
 }
@@ -700,7 +771,11 @@ pub fn build_title_screen_mod_from_dlc(dlc_dir: Option<&Path>) -> Result<Vec<Mod
                     );
                 }
                 if !missing_index_paths.is_empty() {
-                    tracing::warn!(
+                    // Ošetřený stav (sloučený balíček se
+                    // servíruje i na chybějící cestě a
+                    // override indexy se generují), proto
+                    // info, ne varování při každém startu.
+                    tracing::info!(
                         missing = %missing_index_paths.join(", "),
                         package = %relative_path,
                         "nejnovější DLC index odkazuje na SystemMenus balíček, který v DLC chybí; ke sloučení se použije nejnovější existující revize a sloučený balíček se bude servírovat i na chybějící cestě z indexu"
@@ -751,6 +826,19 @@ pub fn build_title_screen_mod_from_dlc(dlc_dir: Option<&Path>) -> Result<Vec<Mod
     if merged {
         tracing::info!(
             "title screen mod sloučen s původním SystemMenus balíčkem (ostatní menu zachována)"
+        );
+    }
+    let verify_errors = verify_title_screen_package(&package, merged);
+    if verify_errors.is_empty() {
+        tracing::info!(
+            merged,
+            package_bytes = package.len(),
+            "title screen balíček ověřen (struktura 0/1, title komponenty, grafika se sidecary)"
+        );
+    } else {
+        tracing::warn!(
+            errors = %verify_errors.join("; "),
+            "title screen balíček neprošel ověřením, klient ho nemusí zobrazit"
         );
     }
     // Sloučený balíček na cestě existující revize i na
@@ -874,6 +962,16 @@ pub fn install_title_screen_mod(mods_dir: &Path) -> Result<(PathBuf, usize), Str
 mod tests {
     use super::*;
     use crate::town_viewer_dlc::encode_png;
+
+    #[test]
+    fn verify_title_screen_package_checks_structure() {
+        let (package, _len, merged) = build_override_package(None).unwrap();
+        assert!(!merged);
+        assert!(verify_title_screen_package(&package, false).is_empty());
+        // Sloučený balíček bez login menu ověřením neprojde.
+        assert!(!verify_title_screen_package(&package, true).is_empty());
+        assert!(!verify_title_screen_package(b"not a zip", false).is_empty());
+    }
 
     #[test]
     fn png_decoder_round_trips_own_encoder() {

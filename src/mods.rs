@@ -1240,8 +1240,16 @@ fn scan_one_mod(canonical_root: &Path, folder: &str) -> ScannedMod {
     // Varovný linter menu definic a validace .rgb sidecarů:
     // nikdy mod nezneplatní, jen se ohlásí v dashboardu/logu.
     info.warnings = collect_mod_warnings(&files);
-    for warning in &info.warnings {
-        tracing::warn!(folder, warning = %warning, "varování modu (linter/validace)");
+    if !info.warnings.is_empty() {
+        // Jeden souhrnný řádek místo varování na řádek:
+        // úplný seznam zůstává v dashboardu, log se
+        // nezaplaví stovkami linter hlášek původních menu.
+        tracing::warn!(
+            folder,
+            warnings = info.warnings.len(),
+            first = %info.warnings[0],
+            "varování modu (linter/validace; úplný seznam v dashboardu Mody)"
+        );
     }
     // Skutečně nejednoznačný SystemMenus (shoda verze
     // indexu i revize na víc cestách): vestavěný mod se
@@ -1653,7 +1661,17 @@ fn collect_mod_warnings(files: &BTreeMap<String, PathBuf>) -> Vec<String> {
             warnings.push(format!("{name}: {warning}"));
         }
     }
-    warnings.truncate(100);
+    // Deduplikace při zachování pořadí a souhrn místo
+    // tichého oříznutí na 100 varování.
+    let mut seen = std::collections::HashSet::new();
+    warnings.retain(|warning| seen.insert(warning.clone()));
+    if warnings.len() > 100 {
+        let hidden = warnings.len() - 99;
+        warnings.truncate(99);
+        warnings.push(format!(
+            "… a dalších {hidden} varování (souhrn linteru/validace)"
+        ));
+    }
     warnings
 }
 

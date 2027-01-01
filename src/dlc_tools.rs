@@ -578,10 +578,25 @@ pub fn discover_system_menus(dlc_dir: &Path) -> SystemMenusDiscovery {
             // balíček: klient podle nejnovějšího indexu
             // stahuje je, ne vybranou starší revizi.
             let found_from_index = candidates.contains_key(&relative_path);
+            // Jen chybějící cesty s nejvyšší prioritou:
+            // klient jede podle nejnovějšího indexu, takže
+            // servírovat sloučený balíček i na starších
+            // chybějících cestách (a generovat pro ně
+            // override indexy) je zbytečné a mátlo
+            // discovery varování i počet override.
+            let missing_best = candidates
+                .iter()
+                .filter(|(path, key)| {
+                    **key >= best && *path != &relative_path && !on_disk_set.contains(path.as_str())
+                })
+                .map(|(_, key)| *key)
+                .max();
             let missing_index_paths: Vec<String> = candidates
                 .into_iter()
                 .filter(|(path, key)| {
-                    *key >= best && path != &relative_path && !on_disk_set.contains(path.as_str())
+                    Some(*key) == missing_best
+                        && path != &relative_path
+                        && !on_disk_set.contains(path.as_str())
                 })
                 .map(|(path, _)| path)
                 .collect();
@@ -1146,6 +1161,17 @@ pub fn lint_menu_definition(
     known_graphics: &HashSet<String>,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
+    // Chybějící grafika se agreguje do jednoho souhrnu
+    // na definici: původní menu odkazují na stovky
+    // grafik z jiných DLC balíčků a řádek na každý
+    // odkaz zaplavil log i dashboard (~200 varování
+    // u vestavěného title screen modu na VPS).
+    let mut missing_graphics: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
+    let mut missing_graphic_refs = 0usize;
+    let mut unknown_keywords: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    let mut unknown_fonts: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut depth: i64 = 0;
     for (line_index, raw_line) in text.lines().enumerate() {
         let line = raw_line.trim();
@@ -1161,9 +1187,7 @@ pub fn lint_menu_definition(
             .iter()
             .any(|known| known.eq_ignore_ascii_case(keyword))
         {
-            warnings.push(format!(
-                "{name}:{line_no}: neznámé klíčové slovo {keyword:?} (překlep, nebo novější formát?)"
-            ));
+            *unknown_keywords.entry(keyword.to_owned()).or_default() += 1;
         }
         if keyword.eq_ignore_ascii_case("StartGroup") {
             depth += 1;
@@ -1187,9 +1211,8 @@ pub fn lint_menu_definition(
                 .unwrap_or(file)
                 .to_ascii_lowercase();
             if !stem.is_empty() && !known_graphics.contains(&stem) {
-                warnings.push(format!(
-                    "{name}:{line_no}: grafika {file} není v modu (může být v původním DLC)"
-                ));
+                missing_graphics.insert(file.to_owned());
+                missing_graphic_refs += 1;
             }
         }
         if keyword.eq_ignore_ascii_case("StdLayer")
@@ -1200,10 +1223,8 @@ pub fn lint_menu_definition(
                 if pair[0] == "g" {
                     let stem = pair[1].to_ascii_lowercase();
                     if !known_graphics.contains(&stem) {
-                        warnings.push(format!(
-                            "{name}:{line_no}: grafika {} není v modu (může být v původním DLC)",
-                            pair[1]
-                        ));
+                        missing_graphics.insert(pair[1].to_owned());
+                        missing_graphic_refs += 1;
                     }
                 }
             }
@@ -1217,14 +1238,36 @@ pub fn lint_menu_definition(
                 .iter()
                 .any(|known| known.eq_ignore_ascii_case(font))
         {
-            warnings.push(format!(
-                "{name}:{line_no}: neznámý font {font:?} (klient používá eFont_*)"
-            ));
+            unknown_fonts.insert(font.to_owned());
         }
     }
     if depth > 0 {
         warnings.push(format!(
             "{name}: nevyvážené skupiny, chybí {depth}× EndGroup"
+        ));
+    }
+    if !missing_graphics.is_empty() {
+        let examples: Vec<&str> = missing_graphics
+            .iter()
+            .take(5)
+            .map(String::as_str)
+            .collect();
+        warnings.push(format!(
+            "{name}: grafika {} není v modu ({missing_graphic_refs} odkazů na {} grafik; může být v původním DLC)",
+            examples.join(", "),
+            missing_graphics.len()
+        ));
+    }
+    for (keyword, count) in unknown_keywords {
+        warnings.push(format!(
+            "{name}: neznámé klíčové slovo {keyword:?} ({count}×; překlep, nebo novější formát?)"
+        ));
+    }
+    if !unknown_fonts.is_empty() {
+        let fonts: Vec<&str> = unknown_fonts.iter().map(String::as_str).collect();
+        warnings.push(format!(
+            "{name}: neznámý font {} (klient používá eFont_*)",
+            fonts.join(", ")
         ));
     }
     warnings
@@ -2224,6 +2267,28 @@ mod tests {
                 .join("\n")
                 .contains("bez odpovídajícího")
         );
+    }
+
+    #[test]
+    fn menu_linter_aggregates_missing_graphics() {
+        let known: HashSet<String> = HashSet::new();
+        let mut text = String::from("StartGroup \"A\"\n");
+        for i in 0..50 {
+            text.push_str(&format!(
+                "\tStdLayer \"L g Missing{i} center\", {{0,0,1,1}}\n"
+            ));
+            text.push_str("\tBogusKeyword x\n");
+        }
+        text.push_str("EndGroup\n");
+        let warnings = lint_menu_definition("big.mnt", &text, &known);
+        // Jeden souhrn grafik + jeden souhrn klíčového
+        // slova místo 100 řádků.
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(
+            warnings[0].contains("50 odkazů na 50 grafik"),
+            "{warnings:?}"
+        );
+        assert!(warnings[1].contains("50×"), "{warnings:?}");
     }
 
     #[test]

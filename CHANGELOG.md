@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+## v0.1.0-alpha.35 — 2027-01-01
+
+### Fixed
+
+- Mods: SystemMenus discovery now serves the merged
+  title screen package only on the highest-priority
+  missing index path, handled missing-package state is
+  logged as info, the menu linter aggregates missing
+  graphics/keywords/fonts into summaries (one log line
+  per mod), and the built title screen package is
+  verified before serving.
+
 ## v0.1.0-alpha.34 — 2027-01-01
 
 ### Fixed
