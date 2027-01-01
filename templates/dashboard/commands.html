@@ -4,7 +4,7 @@
 <h1>{{ ui.t.commands_title }}</h1>
 <p>{{ ui.t.commands_intro }}</p>
 <div class="dash-row">
-  <input id="command-search" type="search" placeholder="{{ ui.t.commands_search_ph }}" oninput="filterCommands()" style="min-width:280px">
+  <input id="command-search" class="command-search" type="search" placeholder="{{ ui.t.commands_search_ph }}" oninput="filterCommands()">
   <span class="dash-msg" id="copy-msg"></span>
 </div>
 {% for group in groups %}

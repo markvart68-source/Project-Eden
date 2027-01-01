@@ -1757,7 +1757,30 @@ mod tests {
             assert!(css.contains("min-height: 48px"), "{name}");
             assert!(css.contains("env(safe-area-inset-bottom)"), "{name}");
             assert!(css.contains("prefers-reduced-motion"), "{name}");
+            assert!(
+                css.contains("label:has(> input[type=\"checkbox\"])"),
+                "{name}"
+            );
+            assert!(css.contains(".currency-table"), "{name}");
+            assert!(css.contains("overflow-x: hidden"), "{name}");
         }
+        let userdash_css =
+            std::fs::read_to_string(root.join("assets/userdash.css")).expect("read userdash css");
+        assert!(userdash_css.contains(".dash-row {"), "{userdash_css}");
+        assert!(
+            userdash_css.contains(".ud-row > input, .ud-row > select, .ud-row > .btn,"),
+            "{userdash_css}"
+        );
+        let town_viewer = std::fs::read_to_string(root.join("templates/town_viewer_fragment.html"))
+            .expect("read town viewer fragment");
+        assert!(
+            town_viewer.contains(".tv-bar button{min-height:48px"),
+            "{town_viewer}"
+        );
+        assert!(town_viewer.contains("62dvh"), "{town_viewer}");
+        let commands = std::fs::read_to_string(root.join("templates/dashboard/commands.html"))
+            .expect("read commands template");
+        assert!(!commands.contains("min-width:280px"), "{commands}");
         let base = std::fs::read_to_string(root.join("templates/dashboard/base.html"))
             .expect("read dashboard base");
         assert!(base.contains("menu-toggle"), "{base}");

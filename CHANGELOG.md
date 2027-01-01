@@ -15,6 +15,15 @@
   so dashboards use the system font and need no CDN.
   User dashboard inputs also declare autocomplete,
   input modes and enter-key hints for mobile keyboards.
+  A follow-up audit of every admin and user dashboard page
+  at 390 px and 320 px in Czech/English and light/dark
+  fixed form fields overflowing their card (APK patcher,
+  config), checkbox rows, the commands table, SQL
+  completion touch targets, currency editor column
+  crushing, game-data thumbnails and the town viewer
+  controls in the user dashboard. Wide data tables still
+  scroll inside their card; the page itself no longer
+  overflows horizontally.
 
 ## v0.1.0-alpha.32 — 2026-12-31
 

@@ -127,3 +127,12 @@ telefonů s výřezem. Animace respektují
 a čeština/angličtina zůstávají beze změny. V user dashboardu
 mají vstupy pro uživatelské jméno, e-mail, hledání a měny
 odpovídající mobilní klávesnice a autocomplete.
+Všechny stránky obou dashboardů byly zkontrolované na
+šířkách 390 a 320 px v češtině i angličtině a ve světlém
+i tmavém režimu. Formulářová pole v popiscích (včetně APK
+patcheru a konfigurace) se vejdou do karty, checkboxy mají
+48px řádek, příkazy se na mobilu skládají do bloků, SQL
+našeptávání má 48px položky, editor měn drží akce viditelné
+bez drcení textu a ovládání town vieweru má 48px tlačítka
+i v user dashboardu. Široké datové tabulky se dál posouvají
+uvnitř své karty, stránka samotná vodorovně nepřetéká.

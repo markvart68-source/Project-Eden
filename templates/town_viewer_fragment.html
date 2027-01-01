@@ -4,8 +4,20 @@
   .tv-bar label{display:inline-flex;gap:.25rem;align-items:center}
   .tv-canvas{display:block;width:100%;height:min(70vh,720px);min-height:340px;touch-action:none;cursor:grab;background:#7fae56}
   .tv-canvas:active{cursor:grabbing}
-  .tv-info{padding:.5rem;min-height:1.4em}
-  .tv-detail{padding:0 .5rem .5rem;white-space:pre-wrap}
+  .tv-info{padding:.5rem;min-height:1.4em;overflow-wrap:anywhere}
+  .tv-detail{padding:0 .5rem .5rem;white-space:pre-wrap;overflow-wrap:anywhere}
+  .tv-bar input[type=search]{flex:1 1 12rem;min-width:0}
+  .tv-bar button{min-height:48px;min-width:48px;flex:0 1 auto}
+  .tv-bar label{min-height:48px}
+  @media (max-width:768px){
+    .tv-canvas{height:min(62dvh,720px);min-height:280px}
+    .tv-bar button{flex:1 1 7rem}
+    .tv-bar label{flex:1 1 8rem}
+  }
+  @media (max-width:380px){
+    .tv-bar button{flex-basis:calc(50% - .5rem)}
+    .tv-bar label{flex-basis:calc(50% - .5rem)}
+  }
 </style>
 <div class="tv-wrap" id="tv-wrap">
   <div class="tv-bar">

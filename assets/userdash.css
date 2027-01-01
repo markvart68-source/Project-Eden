@@ -747,3 +747,124 @@ body { min-height: 100dvh; }
   .ud-field .ud-row .btn { width: 100%; flex: none; }
   .dash-table .ud-actions .btn { width: 100%; margin-inline: 0; }
 }
+
+/* Mobilní audit všech stránek: sdílené fragmenty editoru,
+   historie a town vieweru musí fungovat i v user dashboardu. */
+html, body { max-width: 100%; overflow-x: hidden; }
+img, canvas, pre, textarea { max-width: 100%; }
+.dash-row {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 0.5rem 0;
+}
+.dash-row > input, .dash-row > select, .dash-row > textarea {
+  flex: 1 1 11rem;
+  min-width: 0;
+}
+.dash-row > label { flex: 1 1 16rem; min-width: 0; overflow-wrap: anywhere; }
+.dash-row > label > input:not([type="checkbox"]):not([type="radio"]),
+.dash-row > label > select,
+.dash-row > label > textarea { width: 100%; min-width: 0; }
+button, select, textarea,
+input[type="password"], input[type="search"], input[type="date"],
+input[type="datetime-local"] {
+  min-height: 48px;
+  font-family: inherit;
+  font-size: 1rem;
+  touch-action: manipulation;
+}
+button {
+  min-width: 48px;
+  padding: 0.65rem 1rem;
+  border: 1px solid transparent;
+  border-radius: var(--border-radius);
+  background-color: var(--primary);
+  color: #fff;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: normal;
+}
+select, textarea,
+input[type="password"], input[type="search"], input[type="date"],
+input[type="datetime-local"] {
+  padding: 0.65rem 0.8rem;
+  background-color: var(--input-bg);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--border-radius);
+  max-width: 100%;
+}
+label:has(> input[type="checkbox"]),
+label:has(> input[type="radio"]) {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 48px;
+  flex: 0 1 auto;
+}
+input[type="checkbox"], input[type="radio"] {
+  width: 1.5rem;
+  height: 1.5rem;
+  min-height: 1.5rem;
+  flex: none;
+  accent-color: var(--primary);
+}
+input[type="file"] { width: 100%; min-width: 0; }
+.ud-auth { width: min(440px, 100%); }
+.ud-card { min-width: 0; }
+.ud-search-result > * { min-width: 0; overflow-wrap: anywhere; }
+.dash-table td > input[type="number"],
+.dash-table td > input[type="text"] {
+  width: min(8rem, 100%);
+  min-width: 0;
+}
+.dash-table td > button, .dash-table td > .btn { margin: 0.15rem; }
+.dash-pre { overflow-wrap: anywhere; }
+@media (max-width: 768px) {
+  .dash-row > button, .dash-row > .btn { flex: 1 1 10rem; }
+  .gd-thumb { width: 56px; height: 56px; }
+  .gd-thumb-missing { width: 56px; min-height: 56px; }
+  .gd-thumb-large {
+    width: min(180px, 100%);
+    height: auto;
+    min-height: 0;
+    aspect-ratio: 1;
+  }
+}
+@media (max-width: 480px) {
+  .ud-main { padding-inline: 0.5rem; }
+  .ud-card { padding: 0.9rem; }
+  .ud-topbar { padding-inline: 0.75rem; }
+  .dash-prefs label { flex-basis: 7.5rem; }
+  .dash-row > button, .dash-row > .btn { flex-basis: 100%; }
+  .dash-table td > button, .dash-table td > .btn {
+    width: 100%;
+    margin-inline: 0;
+  }
+  .ud-avatar-preview { flex: none; }
+}
+.dash-table th, .dash-table td { overflow-wrap: normal; word-break: normal; }
+.dash-table th { min-width: 4.5rem; }
+.dash-table td:first-child { min-width: 6rem; }
+.ud-row > select { align-self: center; height: 48px; }
+@media (max-width: 768px) {
+  .currency-table { table-layout: fixed; width: 100%; }
+  .currency-table th:first-child, .currency-table td:first-child { width: 24%; min-width: 0; }
+  .currency-table th:nth-child(2), .currency-table td:nth-child(2) { width: 18%; min-width: 0; }
+  .currency-table th:nth-child(3), .currency-table td:nth-child(3) { width: 26%; min-width: 0; }
+  .currency-table th:nth-child(4), .currency-table td:nth-child(4) { width: 32%; min-width: 0; }
+  .currency-table td > input { width: 100%; }
+}
+
+@media (max-width: 768px) { .spendable-table { min-width: 36rem; } }
+@media (max-width: 480px) {
+  /* .ud-row je na mobilu sloupec: flex-basis z řádkového
+     rozložení by se jinak stala výškou prvku (town select
+     a tlačítko přidání měny byly přes 150 px vysoké). */
+  .ud-row > input, .ud-row > select, .ud-row > .btn,
+  .ud-row > label.btn { flex: none; }
+  .ud-row > select { width: 100%; height: 48px; }
+  .ud-row > .btn { min-height: 48px; }
+}

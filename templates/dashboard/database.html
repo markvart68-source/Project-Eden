@@ -43,7 +43,7 @@
 </div>
 <style>
 .db-sql-completions{position:absolute;left:0;right:0;top:100%;z-index:20;background:var(--surface);color:var(--text);border:1px solid var(--border-strong);box-shadow:0 8px 24px rgba(0,0,0,.35);max-height:240px;overflow:auto}
-.db-sql-completions div{padding:.35rem .6rem;cursor:pointer;font-family:monospace}
+.db-sql-completions div{display:flex;align-items:center;min-height:48px;padding:.35rem .6rem;cursor:pointer;font-family:monospace;overflow-wrap:anywhere}
 .db-sql-completions div:hover{background:var(--row-hover)}
 .db-sql-completions div.active{background:var(--primary);color:#fff}
 </style>
