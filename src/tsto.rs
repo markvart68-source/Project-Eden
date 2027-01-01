@@ -21,11 +21,16 @@
 //! přijímá parametry jen v query (`apikey`,
 //! `emailAddress`, `teamName`, `username`); JSON i
 //! form-urlencoded tělo vrací 400 Missing emailAddress.
-//! Dokumentace uvádí query parametry i pro generateCode
-//! (`apikey`, `email`, `username`, `teamName`,
-//! `skipCooldown`) a validateCode (`apikey`, `email`,
-//! `code`). Branding e-mailu (Kind regards, …) určuje
-//! šablona TSTO a partner schválení klíče, ne formát.
+//! Dokumentace uvádí query parametry i pro generateCode,
+//! živý test po restartu 2027-01-01 ale vrátil pro query
+//! formát 400 a vývojáři API i Postman příklad potvrzují:
+//! generateCode bere `apikey` v query a `email`,
+//! `username`, `teamName`, `skipCooldown` jako JSON body.
+//! validateCode zůstává podle dokumentace v query
+//! (`apikey`, `email`, `code`); příklady na
+//! https://tsto.app/docs/examples generate/validate
+//! neukazují. Branding e-mailu (Kind regards, …) určuje
+//! šablona TSTO a partner schválení klíče.
 
 use serde_json::Value;
 
@@ -108,23 +113,75 @@ pub fn send_code_params<'a>(
     ]
 }
 
-/// Query parametry generateCode podle dokumentace.
-/// `teamName` je vždy z konfigurace provozovatele,
-/// nikdy hardcoded; prázdný tým volající zablokuje.
-pub fn generate_code_params<'a>(
-    api_key: &'a str,
-    email: &'a str,
-    username: &'a str,
-    team: &'a str,
-    skip_cooldown: bool,
-) -> [(&'static str, String); 5] {
-    [
-        ("apikey", api_key.to_owned()),
-        ("email", email.to_owned()),
-        ("username", username.to_owned()),
-        ("teamName", team.to_owned()),
-        ("skipCooldown", skip_cooldown.to_string()),
-    ]
+/// JSON body generateCode. `apikey` jde samostatně
+/// v query; ostatní pole jsou body data podle vývojářů
+/// API a Postman příkladu. `teamName` je vždy
+/// z konfigurace provozovatele, nikdy hardcoded;
+/// prázdný tým volající zablokuje.
+pub fn generate_code_body(email: &str, username: &str, team: &str, skip_cooldown: bool) -> Value {
+    serde_json::json!({
+        "email": email,
+        "username": username,
+        "teamName": team,
+        "skipCooldown": skip_cooldown,
+    })
+}
+
+/// Redigované tělo chybové odpovědi TSTO pro log:
+/// odstraní hodnoty citlivých klíčů i známé tajné
+/// hodnoty (klíč, e-mail, kód, tým, username), ořízne
+/// délku a odstraní řídicí znaky. Nikdy nelogovat
+/// původní tělo bez této úpravy.
+pub fn redacted_error_body(body: &str, secrets: &[&str]) -> String {
+    fn redact_value(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                for (key, item) in map.iter_mut() {
+                    let normalized = key.to_ascii_lowercase().replace(['_', '-'], "");
+                    if matches!(
+                        normalized.as_str(),
+                        "apikey"
+                            | "key"
+                            | "code"
+                            | "email"
+                            | "emailaddress"
+                            | "username"
+                            | "teamname"
+                            | "team"
+                    ) {
+                        *item = Value::String("[redacted]".to_owned());
+                    } else {
+                        redact_value(item);
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    redact_value(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut text = if let Ok(mut value) = serde_json::from_str::<Value>(body) {
+        redact_value(&mut value);
+        value.to_string()
+    } else {
+        body.to_owned()
+    };
+    for secret in secrets.iter().copied().filter(|secret| !secret.is_empty()) {
+        text = text.replace(secret, "[redacted]");
+    }
+    text = text
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    const MAX_CHARS: usize = 500;
+    if text.chars().count() > MAX_CHARS {
+        text = text.chars().take(MAX_CHARS).collect::<String>() + "…";
+    }
+    text
 }
 
 /// Query parametry validateCode podle dokumentace.
@@ -297,13 +354,8 @@ pub async fn generate_code(state: &AppState, email: &str) -> Result<GenerateCode
     let skip_cooldown = state.config.tsto_generate_skip_cooldown;
     let response = client()
         .post(format!("{base}/api/auth/generateCode"))
-        .query(&generate_code_params(
-            key,
-            email,
-            &username,
-            team,
-            skip_cooldown,
-        ))
+        .query(&[("apikey", key)])
+        .json(&generate_code_body(email, &username, team, skip_cooldown))
         .timeout(std::time::Duration::from_secs(TIMEOUT_SECS))
         .send()
         .await
@@ -317,29 +369,32 @@ pub async fn generate_code(state: &AppState, email: &str) -> Result<GenerateCode
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse::<u64>().ok());
-    let data: Value = response.json().await.unwrap_or(Value::Null);
+    let body_text = response.text().await.unwrap_or_default();
+    let data: Value = serde_json::from_str(&body_text).unwrap_or(Value::Null);
+    let error_body = redacted_error_body(&body_text, &[key, email, &username, team]);
     let inner = inner_status(&data);
     if status.as_u16() == 429 || inner == Some(429) {
         let retry_after_secs = parse_retry_after(&data).or(retry_after_header);
         tracing::warn!(
             ?retry_after_secs,
             skip_cooldown,
+            error_body = %error_body,
             "TSTO API generateCode vrátila 429 (cooldown náhrady kódu)"
         );
         return Err(TstoError::RateLimited { retry_after_secs });
     }
     if !status.is_success() {
-        tracing::error!(%status, "TSTO API generateCode odmítla");
+        tracing::error!(%status, error_body = %error_body, "TSTO API generateCode odmítla");
         return Err(TstoError::Http(status.as_u16()));
     }
     if let Some(inner) = inner
         && !(200..300).contains(&inner)
     {
-        tracing::error!(inner, "TSTO API generateCode odmítla v těle odpovědi");
+        tracing::error!(inner, error_body = %error_body, "TSTO API generateCode odmítla v těle odpovědi");
         return Err(TstoError::Http(inner));
     }
     let result = parse_generate_code_response(&data).ok_or_else(|| {
-        tracing::error!(%status, "TSTO API generateCode odpověď nehlásí aktivní kód");
+        tracing::error!(%status, error_body = %error_body, "TSTO API generateCode odpověď nehlásí aktivní kód");
         TstoError::MissingCode
     })?;
     if result.partner {
@@ -386,7 +441,9 @@ pub async fn validate_code(state: &AppState, email: &str, code: &str) -> Result<
             TstoError::Network
         })?;
     let status = response.status();
-    let data: Value = response.json().await.unwrap_or(Value::Null);
+    let body_text = response.text().await.unwrap_or_default();
+    let data: Value = serde_json::from_str(&body_text).unwrap_or(Value::Null);
+    let error_body = redacted_error_body(&body_text, &[key, email, code.trim()]);
     if let Some(valid) = parse_validate_code_response(&data) {
         // I neúspěšné HTTP s explicitním valid=false je
         // odpověď „kód neplatí“, ne chyba sítě.
@@ -395,16 +452,16 @@ pub async fn validate_code(state: &AppState, email: &str, code: &str) -> Result<
         }
     }
     if !status.is_success() {
-        tracing::error!(%status, "TSTO API validateCode odmítla");
+        tracing::error!(%status, error_body = %error_body, "TSTO API validateCode odmítla");
         return Err(TstoError::Http(status.as_u16()));
     }
     if let Some(inner) = inner_status(&data)
         && !(200..300).contains(&inner)
     {
-        tracing::error!(inner, "TSTO API validateCode odmítla v těle odpovědi");
+        tracing::error!(inner, error_body = %error_body, "TSTO API validateCode odmítla v těle odpovědi");
         return Err(TstoError::Http(inner));
     }
-    tracing::error!(%status, "TSTO API validateCode odpověď neobsahuje valid");
+    tracing::error!(%status, error_body = %error_body, "TSTO API validateCode odpověď neobsahuje valid");
     Err(TstoError::Network)
 }
 
@@ -515,27 +572,41 @@ mod tests {
     }
 
     #[test]
-    fn generate_and_validate_params_team_from_config() {
+    fn generate_body_and_validate_params_team_from_config() {
+        // generateCode: apikey v query, ostatní JSON body.
         // teamName je vždy hodnota z konfigurace, kterou
         // sem volající předá; žádný hardcoded fallback.
         assert_eq!(
-            generate_code_params("key", "a@b.cz", "homer", "Projekt Eden", true),
-            [
-                ("apikey", "key".to_owned()),
-                ("email", "a@b.cz".to_owned()),
-                ("username", "homer".to_owned()),
-                ("teamName", "Projekt Eden".to_owned()),
-                ("skipCooldown", "true".to_owned()),
-            ]
+            generate_code_body("a@b.cz", "homer", "Projekt Eden", true),
+            json!({
+                "email": "a@b.cz",
+                "username": "homer",
+                "teamName": "Projekt Eden",
+                "skipCooldown": true,
+            })
         );
         assert_eq!(
-            generate_code_params("key", "a@b.cz", "homer", "Jiny Tym", false)[3],
-            ("teamName", "Jiny Tym".to_owned())
+            generate_code_body("a@b.cz", "homer", "Jiny Tym", false)["teamName"],
+            json!("Jiny Tym")
         );
+        // validateCode zůstává podle dokumentace v query.
         assert_eq!(
             validate_code_params("key", "a@b.cz", "12345"),
             [("apikey", "key"), ("email", "a@b.cz"), ("code", "12345")]
         );
+    }
+
+    #[test]
+    fn redacted_error_body_hides_key_code_and_identity() {
+        let body = r#"{"status":400,"message":"Missing email for a@b.cz","apikey":"secret-key","code":"12345","teamName":"Projekt Eden","nested":{"emailAddress":"a@b.cz"}}"#;
+        let redacted =
+            redacted_error_body(body, &["secret-key", "a@b.cz", "12345", "Projekt Eden"]);
+        assert!(redacted.contains("Missing email"), "{redacted}");
+        for secret in ["secret-key", "a@b.cz", "12345", "Projekt Eden"] {
+            assert!(!redacted.contains(secret), "{redacted}");
+        }
+        let plain = redacted_error_body("bad secret-key code 12345", &["secret-key", "12345"]);
+        assert_eq!(plain, "bad [redacted] code [redacted]");
     }
 
     #[test]

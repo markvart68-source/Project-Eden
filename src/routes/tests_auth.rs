@@ -1386,13 +1386,24 @@ async fn tsto_generate_mode_partner_code_validates_once() {
         generate_request.contains("/api/auth/generateCode?apikey="),
         "{generate_request}"
     );
+    // Jen apikey je v query; email/username/teamName/
+    // skipCooldown jdou jako JSON body.
+    let request_line = generate_request.lines().next().unwrap_or_default();
+    assert!(!request_line.contains("email="), "{generate_request}");
+    assert!(!request_line.contains("teamName="), "{generate_request}");
     assert!(
-        generate_request.contains("email=homer%40example.cz"),
+        generate_request
+            .to_ascii_lowercase()
+            .contains("content-type: application/json"),
+        "{generate_request}"
+    );
+    assert!(
+        generate_request.contains(r#""email":"homer@example.cz""#),
         "{generate_request}"
     );
     // teamName přesně z konfigurace, žádný hardcoded název.
     assert!(
-        generate_request.contains("teamName=Projekt+Eden"),
+        generate_request.contains(r#""teamName":"Projekt Eden""#),
         "{generate_request}"
     );
     assert!(
@@ -1400,7 +1411,7 @@ async fn tsto_generate_mode_partner_code_validates_once() {
         "{generate_request}"
     );
     assert!(
-        generate_request.contains("skipCooldown=false"),
+        generate_request.contains(r#""skipCooldown":false"#),
         "{generate_request}"
     );
 

@@ -32,6 +32,21 @@
   dev build on the dev branch, not an alpha release; main
   and the alpha version are unchanged.
 
+### Fixed
+
+- TSTO `generateCode` now sends only `apikey` in query
+  parameters and `email`, `username`, `teamName` (only
+  from `tsto_api_team` config) and `skipCooldown` as a
+  JSON body, matching the API developers and the
+  Postman example; the documented query format returned
+  live HTTP 400 after restart with no `partner=true` in
+  the log. `sendCode` stays all-query (JSON/form bodies
+  return 400 Missing emailAddress) and `validateCode`
+  stays query per https://tsto.app/docs (the examples
+  page has no generate/validate example). Generate and
+  validate error bodies are logged only redacted,
+  without the API key, e-mail or code.
+
 ### Added
 
 - Optional TSTO partner code mode

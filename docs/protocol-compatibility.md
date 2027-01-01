@@ -185,9 +185,13 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
     formát požadavku.
   - `POST /api/auth/generateCode` + `POST /api/auth/validateCode`
     – partner režim (`tsto_code_mode = "generate"`, výchozí
-    je `"send"`): query parametry `apikey`, `email`,
-    `username`, `teamName`, `skipCooldown`
-    (`tsto_generate_skip_cooldown`, výchozí false).
+    je `"send"`): generateCode bere jen `apikey` v query a
+    `email`, `username`, `teamName`, `skipCooldown`
+    (`tsto_generate_skip_cooldown`, výchozí false) jako
+    JSON body. Dokumentace sice uvádí query parametry,
+    živý test po restartu 2027-01-01 ale pro query formát
+    vrátil 400 bez `partner=true`; body data potvrzují
+    vývojáři API i Postman příklad.
     `teamName` se bere výhradně z konfigurace
     (`tsto_api_team` / `GSR_TSTO_API_TEAM`), žádný
     hardcoded fallback; prázdný tým odeslání blokuje.
@@ -198,10 +202,12 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
     omezená na jednou za 10 minut na příjemce, nový kód
     platí 5 minut). Lokálně je jen značka poskytovatele
     `tsto_generate`, expirace podle `lasts` a limit
-    pokusů; ověření jde přes `validateCode` (query
-    `apikey`, `email`, `code`), správný kód značku
-    spotřebuje. SMTP a fallback kód se nemění, fallback
-    se na 429 nepoužije.
+    pokusů; ověření jde přes `validateCode` (podle
+    dokumentace query `apikey`, `email`, `code`; příklady
+    generate/validate neukazují), správný kód značku
+    spotřebuje. Chybové tělo generate/validate se loguje
+    jen redigované, bez klíče, e-mailu a kódu. SMTP a
+    fallback kód se nemění, fallback se na 429 nepoužije.
   - `POST /api/account/wipeNotice` – upozornění na smazání
     účtu (`tsto_wipe_notice_enabled`); konzervativně
     query parametry `emailAddress`, `wipedBy`, `source`
@@ -209,9 +215,9 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
 - Ostatní endpointy z dokumentace (quotes, sprites,
   town upload e-maily) Project Eden nepoužívá. Poznámka
   k body data: vývojáři TSTO API uvádějí apikey
-  v parametrech a email/username/teamName v body data;
-  živý test ale ukázal, že to pro `sendCode` neplatí
-  (JSON i form body 400 Missing emailAddress, query
-  funguje) a dokumentace uvádí query parametry
-  i pro `generateCode`/`validateCode`, takže oba režimy
-  posílají parametry v query.
+  v parametrech a email/username/teamName v body data.
+  Pro `sendCode` to živě neplatí (JSON i form body 400
+  Missing emailAddress, query funguje), pro
+  `generateCode` naopak query formát živě vrátil 400,
+  takže generateCode posílá JSON body a validateCode
+  zůstává v query podle dokumentace.
