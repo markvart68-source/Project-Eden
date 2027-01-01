@@ -4,6 +4,14 @@
 
 ### Added
 
+- TSTO API env overrides `GSR_USE_TSTO_API`,
+  `GSR_TSTO_API_KEY` and `GSR_TSTO_API_TEAM` (the team
+  name from `tsto_api_team` is sent as `teamName` in
+  `sendCode`, trimmed and URL-encoded; the handshake
+  endpoint takes only the API key per the TSTO docs).
+  The dashboard TSTO check now also reports a missing
+  `tsto_api_team` instead of only validating the key.
+
 - Simple/full mode switch for the user dashboard: the top
   bar switch (Czech/English, light/dark/auto unchanged)
   keeps account, town, avatar, friends, basic town viewer,

@@ -1335,6 +1335,15 @@ impl Config {
         if let Ok(v) = std::env::var("GSR_USE_SMTP") {
             self.use_smtp = parse_env("GSR_USE_SMTP", &v)?;
         }
+        if let Ok(v) = std::env::var("GSR_USE_TSTO_API") {
+            self.use_tsto_api = parse_env("GSR_USE_TSTO_API", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TSTO_API_KEY") {
+            self.tsto_api_key = v;
+        }
+        if let Ok(v) = std::env::var("GSR_TSTO_API_TEAM") {
+            self.tsto_api_team = v;
+        }
         if let Ok(v) = std::env::var("GSR_TSTO_API_BASE_URL") {
             self.tsto_api_base_url = v;
         }

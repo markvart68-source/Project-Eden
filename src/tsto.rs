@@ -115,9 +115,9 @@ pub async fn send_code(state: &AppState, email: &str) -> Result<i64, TstoError> 
     let response = client()
         .post(format!("{base}/api/auth/sendCode"))
         .query(&send_code_params(
-            &state.config.tsto_api_key,
+            state.config.tsto_api_key.trim(),
             email,
-            &state.config.tsto_api_team,
+            state.config.tsto_api_team.trim(),
             &username,
         ))
         .timeout(std::time::Duration::from_secs(TIMEOUT_SECS))

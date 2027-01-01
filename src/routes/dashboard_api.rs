@@ -67,6 +67,11 @@ async fn tsto_handshake(State(state): State<AppState>, headers: HeaderMap) -> Re
             "message": "Chybí tsto_api_key v config.toml."}))
         .into_response();
     }
+    if state.config.tsto_api_team.trim().is_empty() {
+        return axum::Json(json!({"enabled": true, "valid": false,
+            "message": "Chybí tsto_api_team v config.toml – ověřovací kódy se bez názvu týmu neodešlou."}))
+        .into_response();
+    }
     use std::sync::{Mutex, OnceLock};
     static CACHE: OnceLock<Mutex<Option<(Instant, bool)>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(None));

@@ -665,6 +665,13 @@ async fn game_registration_dedupes_converts_anonymous_and_code_is_one_time() {
     assert_eq!(requests.lock().unwrap().len(), 1);
     assert!(requests.lock().unwrap()[0].contains("/api/auth/sendCode?"));
     assert!(requests.lock().unwrap()[0].contains("emailAddress=homer%40example.cz"));
+    // Název týmu z konfigurace jde jako teamName, mezery
+    // v názvu se URL-kódují.
+    assert!(
+        requests.lock().unwrap()[0].contains("teamName=Project+Eden+Test"),
+        "{}",
+        requests.lock().unwrap()[0]
+    );
 
     // Opakovaná registrace se stejnou vazbou nevytvoří účet,
     // bez vazby tokeny existujícího účtu nevydá.
