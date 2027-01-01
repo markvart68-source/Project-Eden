@@ -128,13 +128,21 @@ pub async fn send_code(state: &AppState, email: &str) -> Result<i64, TstoError> 
             TstoError::Network
         })?;
     let status = response.status();
+    if !status.is_success() {
+        tracing::error!(%status, "TSTO API sendCode odmítla");
+        return Err(TstoError::Http(status.as_u16()));
+    }
     let data: Value = response.json().await.map_err(|err| {
         log_err(err, "TSTO API vrátila neplatnou odpověď");
         TstoError::Network
     })?;
-    if !status.is_success() {
-        tracing::error!(%status, "TSTO API sendCode odmítla");
-        return Err(TstoError::Http(status.as_u16()));
+    // Dokumentace vrací i `status` v těle; nesouhlas s HTTP
+    // úspěchem znamená, že kód nebyl odeslán.
+    if let Some(inner) = data.get("status").and_then(Value::as_u64)
+        && !(200..300).contains(&inner)
+    {
+        tracing::error!(inner, "TSTO API sendCode odmítla v těle odpovědi");
+        return Err(TstoError::Http(u16::try_from(inner).unwrap_or(502)));
     }
     parse_send_code_response(&data).ok_or_else(|| {
         tracing::error!(%status, "TSTO API odpověď neobsahuje kód");
@@ -152,7 +160,7 @@ pub async fn handshake_at(base: &str, api_key: &str) -> Result<bool, String> {
     let base = base_url(base).ok_or_else(|| "neplatná tsto_api_base_url".to_owned())?;
     let response = client()
         .get(format!("{base}/api/handshake"))
-        .query(&[("apikey", api_key)])
+        .query(&[("apikey", api_key.trim())])
         .timeout(std::time::Duration::from_secs(TIMEOUT_SECS))
         .send()
         .await
@@ -162,6 +170,9 @@ pub async fn handshake_at(base: &str, api_key: &str) -> Result<bool, String> {
         .json()
         .await
         .map_err(|err| err.without_url().to_string())?;
+    if !status.is_success() && parse_handshake_response(&data) != Some(false) {
+        return Err(format!("handshake vrátil HTTP {status}"));
+    }
     parse_handshake_response(&data)
         .ok_or_else(|| format!("neočekávaná odpověď handshake (HTTP {status})"))
 }
@@ -176,10 +187,11 @@ pub async fn wipe_notice(state: &AppState, email: &str, wiped_by: &str) {
         tracing::warn!("neplatná tsto_api_base_url, wipeNotice se neposílá");
         return;
     };
-    let source = if state.config.tsto_api_team.trim().is_empty() {
-        state.config.server_name.clone()
+    let team = state.config.tsto_api_team.trim();
+    let source = if team.is_empty() {
+        state.config.server_name.trim().to_owned()
     } else {
-        state.config.tsto_api_team.clone()
+        team.to_owned()
     };
     let result = client()
         .post(format!("{base}/api/account/wipeNotice"))

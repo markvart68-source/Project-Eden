@@ -151,3 +151,26 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
   varování s časy a velikostmi bez obsahu města a snímek
   historie verzí po herním uložení běží na pozadí, aby
   druhý atomický zápis s fsync nezdržoval odpověď klientovi.
+
+## Reference: TSTO API
+
+- Dokumentace TSTO API: <https://tsto.app/docs> (uloženo jako
+  reference 2027-01-01; obsah se sem nekopíruje, platí vždy
+  aktuální znění na webu).
+- Project Eden z ní používá jen tři volání:
+  - `GET /api/handshake` – ověření platnosti API klíče,
+    posílá se jen `apikey` (tlačítko „Ověřit TSTO klíč“
+    v dashboardu).
+  - `POST /api/auth/sendCode` – odeslání ověřovacího kódu;
+    query `apikey`, `emailAddress`, `teamName` a `username`.
+    `teamName` se bere vždy z konfigurace provozovatele
+    (`tsto_api_team`, případně `GSR_TSTO_API_TEAM`), nikdy
+    není natvrdo „Project Springfield“; prázdný název týmu
+    odeslání zablokuje. Z odpovědi se ukládá jen hash kódu.
+  - `POST /api/account/wipeNotice` – upozornění na smazání
+    účtu (`tsto_wipe_notice_enabled`); query
+    `emailAddress`, `wipedBy`, `source` (název týmu
+    z `tsto_api_team`) a `deletedItems`.
+- Ostatní endpointy z dokumentace (`generateCode`,
+  `validateCode`, quotes, sprites, town upload e-maily)
+  Project Eden nepoužívá.

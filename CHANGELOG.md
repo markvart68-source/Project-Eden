@@ -4,6 +4,18 @@
 
 ### Added
 
+- TSTO integration rechecked against https://tsto.app/docs:
+  `handshake` (GET, only `apikey`), `sendCode` (POST query
+  `apikey`, `emailAddress`, `teamName` from `tsto_api_team`,
+  `username`) and `wipeNotice` (POST query `emailAddress`,
+  `wipedBy`, `source` from `tsto_api_team`, `deletedItems`)
+  match the docs; `generateCode`/`validateCode`, quotes,
+  sprites and town upload e-mails are not used. Hardening:
+  the handshake key and wipeNotice source are trimmed like
+  `sendCode`, a non-success HTTP status is no longer masked
+  by a JSON parse error, and an inner non-2xx `status` in a
+  `sendCode` body is treated as rejection.
+
 - TSTO API env overrides `GSR_USE_TSTO_API`,
   `GSR_TSTO_API_KEY` and `GSR_TSTO_API_TEAM` (the team
   name from `tsto_api_team` is sent as `teamName` in
