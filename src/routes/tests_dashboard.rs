@@ -749,6 +749,24 @@ async fn admin_api_users_savefiles_config_and_logs() {
     assert!(saved.contains(&format!("admin_key = \"{ADMIN_KEY}\"")));
     assert!(!saved.contains("unknown_field"));
 
+    // Po uložení ukazuje formulář uložené hodnoty ze souboru,
+    // ne startovní účinnou konfiguraci (dřív se po uložení
+    // znovu zobrazila stará hodnota).
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/config/get",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let body = response.json();
+    assert_eq!(body["starting_donuts"], 77);
+    assert!(body["_env_overrides"].is_array());
+    assert!(body["_live_mods_enabled"].is_boolean());
+    assert!(body["event_restore"]["title_screen_policy"].is_string());
+
     // Restart se v testu nikdy nevolá úspěšně, jen bez auth.
     let response = call_json(
         &fx.app,

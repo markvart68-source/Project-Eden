@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Fixed
+
+- Dashboard configuration form now shows the saved
+  `config.toml` values it edits instead of the startup
+  effective configuration: after saving, the form no
+  longer redisplays the old values, and manual edits of
+  `config.toml` while the server runs are visible.
+  Environment overrides and the live mods state are
+  reported separately, and nested `event_restore`
+  values (including `title_screen_policy`) are shown
+  read-only instead of being hidden.
+
 ### Added
 
 - Event restore checklist in the admin dashboard Event

@@ -4085,11 +4085,35 @@ async fn config_get(State(state): State<AppState>, headers: HeaderMap) -> Respon
         return response;
     }
     blocking(move || {
-        let mut value = serde_json::to_value(&*state.config).unwrap_or_else(|_| json!({}));
+        // Formulář edituje uložený soubor, takže ukazuje jeho
+        // hodnoty (platí po restartu), ne startovní účinnou
+        // konfiguraci s env přepisy. Dřív se po uložení znovu
+        // zobrazily staré hodnoty a ruční editace config.toml
+        // za běhu nebyla vidět. Rozdíly účinné konfigurace
+        // (env přepisy, živý stav modů) jdou zvlášť v meta
+        // klíčích s podtržítkem, formulář je needituje.
+        let file_config =
+            Config::load_file(&state.config_path).unwrap_or_else(|_| (*state.config).clone());
+        let mut value = serde_json::to_value(&file_config).unwrap_or_else(|_| json!({}));
+        let effective = serde_json::to_value(&*state.config).unwrap_or_else(|_| json!({}));
         if let Some(object) = value.as_object_mut() {
-            // mods_enabled jde přepnout živě v sekci Mody;
-            // config stránka ukazuje aktuální stav, ne startovní.
-            object.insert("mods_enabled".to_owned(), json!(state.mods.is_enabled()));
+            let mut env_overrides: Vec<String> = Vec::new();
+            if let Some(effective_object) = effective.as_object() {
+                for (key, effective_value) in effective_object {
+                    if SECRET_CONFIG_FIELDS.contains(&key.as_str()) {
+                        continue;
+                    }
+                    if object.get(key) != Some(effective_value) {
+                        env_overrides.push(key.clone());
+                    }
+                }
+            }
+            env_overrides.sort();
+            object.insert("_env_overrides".to_owned(), json!(env_overrides));
+            object.insert(
+                "_live_mods_enabled".to_owned(),
+                json!(state.mods.is_enabled()),
+            );
             for field in SECRET_CONFIG_FIELDS {
                 if object.contains_key(field) {
                     object.insert(field.to_owned(), json!(""));

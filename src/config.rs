@@ -1056,7 +1056,9 @@ impl Config {
         Ok(config)
     }
 
-    fn load_file(path: &Path) -> Result<Self, ConfigError> {
+    /// Načte jen souborovou konfiguraci bez env přepisů
+    /// (dashboard ji ukazuje jako uložený stav po restartu).
+    pub fn load_file(path: &Path) -> Result<Self, ConfigError> {
         if path.exists() {
             let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
                 path: path.to_owned(),
