@@ -21,17 +21,17 @@
 </style>
 <div class="tv-wrap" id="tv-wrap">
   <div class="tv-bar">
-    <input id="tv-search" type="search" list="tv-names">
+    <input id="tv-search" type="search" list="tv-names" data-tv-advanced>
     <datalist id="tv-names"></datalist>
-    <button type="button" id="tv-find"></button>
+    <button type="button" id="tv-find" data-tv-advanced></button>
     <button type="button" id="tv-zoom-in">+</button>
     <button type="button" id="tv-zoom-out">−</button>
     <button type="button" id="tv-reset"></button>
     <button type="button" id="tv-refresh"></button>
-    <label><input type="checkbox" id="tv-labels"> <span id="tv-labels-t"></span></label>
-    <label><input type="checkbox" id="tv-roads" checked> <span id="tv-roads-t"></span></label>
-    <label><input type="checkbox" id="tv-decor" checked> <span id="tv-decor-t"></span></label>
-    <label><input type="checkbox" id="tv-snow"> <span id="tv-snow-t"></span></label>
+    <label data-tv-advanced><input type="checkbox" id="tv-labels"> <span id="tv-labels-t"></span></label>
+    <label data-tv-advanced><input type="checkbox" id="tv-roads" checked> <span id="tv-roads-t"></span></label>
+    <label data-tv-advanced><input type="checkbox" id="tv-decor" checked> <span id="tv-decor-t"></span></label>
+    <label data-tv-advanced><input type="checkbox" id="tv-snow"> <span id="tv-snow-t"></span></label>
   </div>
   <canvas class="tv-canvas" id="tv-canvas"></canvas>
   <div class="tv-info" id="tv-info"></div>
@@ -64,6 +64,11 @@ const L = en ? {
   notFound:'Budova nenalezena.', empty:'Město je prázdné nebo chybí.', corrupt:'Soubor města je poškozený.'
 };
 const $ = id => document.getElementById(id);
+if (cfg.simple) {
+  // Zjednodušený režim user dashboardu: základní prohlížeč
+  // bez hledání a přepínačů vrstev (ty jsou jen v plném).
+  document.querySelectorAll('[data-tv-advanced]').forEach(el => { el.hidden = true; });
+}
 $('tv-search').placeholder = L.search;
 $('tv-find').textContent = L.find;
 $('tv-reset').textContent = L.reset;

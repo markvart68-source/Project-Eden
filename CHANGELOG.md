@@ -2,26 +2,33 @@
 
 ## Unreleased
 
-Dev build 2027-01-01 (2a16ebf) z větve dev: módy
-discovery/linter/title screen ověření.
+### Changed
+
+- Town viewer is now a subpage behind a button in both
+  dashboards: the admin dashboard keeps its
+  `/dashboard/townviewer` page from the menu, and the
+  user dashboard main page only shows an
+  "Open town viewer" button leading to the new
+  `/userdash/townviewer` subpage (with a back button and
+  the simple/full mode switch). In simple mode the
+  subpage shows only the basic viewer controls
+  (zoom/reset/refresh); building search and layer
+  toggles stay in full mode. The main user dashboard no
+  longer loads the town layout or sprites.
 
 ### Fixed
 
 - Mods: SystemMenus discovery now serves the merged
   title screen package only on the highest-priority
-  missing index path instead of every older missing
-  path, and the handled missing-package state is logged
-  as info instead of a warning on every start. The menu
-  linter aggregates missing graphics, unknown keywords
-  and fonts into one summary per definition and the log
-  reports one summary line per mod (full list stays in
-  the Mods dashboard), so original menus no longer flood
-  the log with hundreds of warnings. The built title
-  screen package is verified before serving (0/1
-  structure, title components, background/logo artwork
-  with sidecars, preserved login menu when merged) and
-  the result is logged; visual display in the client
-  still needs a live screenshot check.
+  missing index path, handled missing-package state is
+  logged as info, the menu linter aggregates missing
+  graphics/keywords/fonts into summaries (one log line
+  per mod), and the built title screen package is
+  verified before serving.
+
+## v0.1.0-alpha.34 — 2027-01-01
+
+### Fixed
 
 - Town viewer sprites no longer stay schematic in the
   admin and user dashboards while the DLC sprite index

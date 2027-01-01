@@ -1012,8 +1012,18 @@ async fn user_dashboard_simple_mode_toggle() {
     assert!(text.contains("/public/terms"));
     assert!(text.contains("/public/privacy"));
     assert!(text.contains("Nebezpečná zóna"));
+    // Prohlížeč měst je pod tlačítkem jako podstránka;
+    // v simple režimu má jen základní ovládání.
+    assert!(text.contains(r#"href="/userdash/townviewer""#));
+    assert!(!text.contains("tv-canvas"));
     // Pokročilé API se v simple režimu nenačítá.
     assert!(text.contains("if (!UD_SIMPLE)"));
+    let response = call(&fx.app, "GET", "/userdash/townviewer", &auth, Body::empty()).await;
+    let text = response.text();
+    assert!(text.contains(r#"<body data-ud-mode="simple">"#), "{text}");
+    assert!(text.contains("tv-canvas"));
+    assert!(text.contains("simple: true"));
+    assert!(text.contains("data-tv-advanced"));
 
     let response = call(
         &fx.app,
@@ -1076,6 +1086,10 @@ async fn user_dashboard_simple_mode_toggle() {
     )
     .await;
     assert!(response.text().contains(r#"<body data-ud-mode="full">"#));
+    let response = call(&fx.app, "GET", "/userdash/townviewer", &auth, Body::empty()).await;
+    let text = response.text();
+    assert!(text.contains(r#"<body data-ud-mode="full">"#), "{text}");
+    assert!(text.contains("simple: false"));
 
     // Zpět na simple a neplatný režim / bez přihlášení.
     let response = call_json(
@@ -4137,9 +4151,27 @@ async fn town_viewer_layout_sprite_and_permissions() {
     .await;
     assert_eq!(response.status, StatusCode::OK);
     assert!(response.text().contains("tv-canvas"));
+    // User dashboard: na hlavní stránce je jen tlačítko,
+    // prohlížeč měst je samostatná podstránka.
     let response = call(&fx.app, "GET", "/userdash", &user_auth, Body::empty()).await;
     assert_eq!(response.status, StatusCode::OK);
+    assert!(response.text().contains(r#"href="/userdash/townviewer""#));
+    assert!(!response.text().contains("tv-canvas"));
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash/townviewer",
+        &user_auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
     assert!(response.text().contains("tv-canvas"));
+    assert!(response.text().contains(r#"href="/userdash""#));
+    // Bez přihlášení podstránka viewer neukáže.
+    let response = call(&fx.app, "GET", "/userdash/townviewer", &[], Body::empty()).await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert!(!response.text().contains("tv-canvas"));
 }
 
 #[tokio::test]
@@ -4262,8 +4294,15 @@ async fn town_viewer_friend_towns_permissions() {
         fx.state.db.friend_visitors("222", 10).unwrap().is_empty(),
         "town viewer nesmí zapisovat FriendVisits"
     );
-    // UI výběr města se renderuje.
-    let response = call(&fx.app, "GET", "/userdash", &user_auth, Body::empty()).await;
+    // UI výběr města se renderuje na podstránce vieweru.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash/townviewer",
+        &user_auth,
+        Body::empty(),
+    )
+    .await;
     assert_eq!(response.status, StatusCode::OK);
     assert!(response.text().contains("tv-town-select"));
 }

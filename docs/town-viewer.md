@@ -4,8 +4,10 @@ Indexace DLC balíčků, dekódování `.rgb`/`.bcell`, cache, pojistky pro akti
 
 ### Town viewer
 
-Admin dashboard má stránku *Town viewer* (výběr hráče),
-user dashboard sekci *Prohlížeč měst*: hráč si vybere
+Admin dashboard má podstránku *Town viewer*
+(`/dashboard/townviewer`, výběr hráče) a user dashboard
+podstránku *Prohlížeč měst* (`/userdash/townviewer`,
+na hlavní stránce jen tlačítko): hráč si vybere
 vlastní město (výchozí) nebo město přijatého přítele
 (accepted přátelství v obou směrech; čekající pozvánky
 města neukazují). Práva kontroluje server na každém

@@ -1,0 +1,80 @@
+{% extends "userdash/base.html" %}
+{% block title %}{{ ui.t.ud_town_viewer }}{% endblock %}
+{% block ud_mode %}{{ mode }}{% endblock %}
+{% block mode_switch %}
+  <div class="dash-prefs ud-mode-switch">
+    <label>{{ ui.t.ud_mode }}
+      <select id="ud-mode" onchange="setUdMode(this.value)">
+        <option value="simple"{% if mode == "simple" %} selected{% endif %}>{{ ui.t.ud_mode_simple }}</option>
+        <option value="full"{% if mode == "full" %} selected{% endif %}>{{ ui.t.ud_mode_full }}</option>
+      </select>
+    </label>
+  </div>
+{% endblock %}
+{% block content %}
+<section class="ud-card ud-card-wide">
+  <div class="ud-row">
+    <a class="btn btn-secondary" href="/userdash">{{ ui.t.ud_back_to_dashboard }}</a>
+  </div>
+  <h1 id="tv-heading">{{ ui.t.ud_town_viewer }}</h1>
+  <p class="ud-muted">{{ ui.t.townviewer_intro }}</p>
+  <p class="dash-msg" id="msg" role="alert"></p>
+  <div class="ud-row">
+    <label for="tv-town-select">{{ ui.t.ud_town_select }}</label>
+    <select id="tv-town-select" onchange="tvSelectTown(this)"></select>
+  </div>
+  <script>
+    window.TV_CONFIG = {
+      layoutUrl: '/userdash/api/town-layout',
+      simple: {% if mode == "simple" %}true{% else %}false{% endif %},
+      spriteUrl: '/userdash/api/town-viewer/sprite?path='
+    };
+  </script>
+  {% include "town_viewer_fragment.html" %}
+</section>
+{% endblock %}
+{% block scripts %}
+<script>
+function msg(t){ document.getElementById('msg').textContent = t; }
+const UD_SIMPLE = document.body.dataset.udMode === 'simple';
+async function setUdMode(mode){
+  const r = await api('/userdash/api/mode', {method:'POST', body: JSON.stringify({mode})});
+  if (r.ok) { location.reload(); return; }
+  msg((r.data && r.data.error) || r.text);
+  document.getElementById('ud-mode').value = UD_SIMPLE ? 'simple' : 'full';
+}
+const TV_TEXT = document.documentElement.lang === 'en' ? {
+  mine: 'My town', of: 'Town of', level: 'level', missing: 'town missing', corrupt: 'town corrupt'
+} : {
+  mine: 'Moje město', of: 'Město hráče', level: 'úroveň', missing: 'město chybí', corrupt: 'město poškozené'
+};
+let tvTowns = [];
+async function loadTownViewerTowns(){
+  const r = await api('/userdash/api/town-viewer/towns');
+  if (!r.ok || !r.data) { msg((r.data && r.data.error) || r.text); return; }
+  tvTowns = r.data.towns || [];
+  const select = document.getElementById('tv-town-select');
+  select.innerHTML = tvTowns.map(t => {
+    let label = t.isSelf ? TV_TEXT.mine : (t.username || t.mayhemId);
+    if (t.level != null) label += ' · ' + TV_TEXT.level + ' ' + t.level;
+    if (t.townStatus === 'missing') label += ' · ' + TV_TEXT.missing;
+    if (t.townStatus === 'corrupt') label += ' · ' + TV_TEXT.corrupt;
+    return `<option value="${esc(t.mayhemId)}">${esc(label)}</option>`;
+  }).join('');
+  const mine = tvTowns.find(t => t.isSelf);
+  if (mine) { select.value = mine.mayhemId; tvHeading(mine); }
+}
+function tvHeading(town){
+  document.getElementById('tv-heading').textContent = town.isSelf
+    ? TV_TEXT.mine
+    : TV_TEXT.of + ' ' + (town.username || town.mayhemId);
+}
+function tvSelectTown(select){
+  const town = tvTowns.find(t => String(t.mayhemId) === String(select.value));
+  if (!town) return;
+  tvHeading(town);
+  window.tvLoad('/userdash/api/town-layout?mayhemId=' + encodeURIComponent(town.mayhemId));
+}
+loadTownViewerTowns();
+</script>
+{% endblock %}
