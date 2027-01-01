@@ -542,6 +542,13 @@ pub fn config_warnings(config: &Config) -> Vec<ConfigWarning> {
             en: "The TSTO API is enabled but the team name (tsto_api_team) is missing – verification codes via TSTO will not be sent.",
         });
     }
+    if config.use_tsto_api && config.tsto_code_mode == crate::config::TstoCodeMode::Generate {
+        warnings.push(ConfigWarning {
+            code: "tsto_generate_mode",
+            cs: "TSTO ověřovací kódy jedou v partner režimu generateCode/validateCode (tsto_code_mode = \"generate\"): kód se serveru nevrací, platnost i ověření drží TSTO a partner e-mail šablona s teamName z tsto_api_team vyžaduje schválený partner klíč. V logu sleduj partner/lasts/replaced a případné 429 retryAfter.",
+            en: "TSTO verification codes use the generateCode/validateCode partner mode (tsto_code_mode = \"generate\"): the code is not returned to the server, TSTO holds validity and validation, and the partner e-mail template with teamName from tsto_api_team requires an approved partner key. Watch partner/lasts/replaced and any 429 retryAfter in the log.",
+        });
+    }
     if !config.https_enabled {
         warnings.push(ConfigWarning {
             code: "dashboard_http",

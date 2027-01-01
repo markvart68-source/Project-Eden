@@ -590,9 +590,19 @@ async fn tsto_mock(code: i64) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
                     .lock()
                     .unwrap()
                     .push(String::from_utf8_lossy(&buf[..read]).into_owned());
-                let body = format!(
-                    "{{\"status\":200,\"message\":\"Authentication code sent successfully\",\"target\":\"email\",\"code\":\"{code}\"}}"
-                );
+                let request_text = captured.lock().unwrap().last().cloned().unwrap_or_default();
+                let body = if request_text.contains("/api/auth/generateCode") {
+                    "{\"status\":200,\"generated\":true,\"active\":true,\"replaced\":false,\"partner\":true,\"message\":\"Authentication code generated\",\"target\":\"email\",\"lasts\":120,\"delivery\":{\"requested\":\"email\",\"actual\":\"email\",\"sent\":true,\"attempts\":1,\"fallback\":false}}".to_owned()
+                } else if request_text.contains("/api/auth/validateCode") {
+                    let valid = request_text.contains(&format!("code={code}"));
+                    format!(
+                        "{{\"status\":200,\"valid\":{valid},\"active\":false,\"message\":\"Authentication code validated\"}}"
+                    )
+                } else {
+                    format!(
+                        "{{\"status\":200,\"message\":\"Authentication code sent successfully\",\"target\":\"email\",\"code\":\"{code}\"}}"
+                    )
+                };
                 let response = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
                     body.len(),
@@ -1341,4 +1351,88 @@ async fn fallback_code_used_when_tsto_delivery_fails() {
             .any(|e| e.action == "verification_code_send" && e.detail.contains("sent_fallback"))
     );
     assert!(audit.iter().all(|e| !e.detail.contains("97531")));
+}
+
+#[tokio::test]
+async fn tsto_generate_mode_partner_code_validates_once() {
+    // Partner režim: generateCode kód nevrací, teamName
+    // jde výhradně z konfigurace, validateCode ověří.
+    let (base_url, requests) = tsto_mock(24680).await;
+    let fx = fixture_with(move |config| {
+        config.use_tsto_api = true;
+        config.tsto_api_key = "test-key".to_owned();
+        config.tsto_api_team = "Projekt Eden".to_owned();
+        config.tsto_api_base_url = base_url;
+        config.tsto_code_mode = crate::config::TstoCodeMode::Generate;
+    });
+    let (status, body) = call(
+        &fx.app,
+        "POST",
+        "/userdash/api/signup",
+        &[("content-type", "application/json")],
+        Body::from(r#"{"email":"homer@example.cz"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let state = fx
+        .state
+        .db
+        .verification_code_state("homer@example.cz")
+        .unwrap()
+        .unwrap();
+    assert_eq!(state.2, "tsto_generate");
+    let generate_request = requests.lock().unwrap()[0].clone();
+    assert!(
+        generate_request.contains("/api/auth/generateCode?apikey="),
+        "{generate_request}"
+    );
+    assert!(
+        generate_request.contains("email=homer%40example.cz"),
+        "{generate_request}"
+    );
+    // teamName přesně z konfigurace, žádný hardcoded název.
+    assert!(
+        generate_request.contains("teamName=Projekt+Eden"),
+        "{generate_request}"
+    );
+    assert!(
+        !generate_request.contains("Springfield"),
+        "{generate_request}"
+    );
+    assert!(
+        generate_request.contains("skipCooldown=false"),
+        "{generate_request}"
+    );
+
+    // Špatný kód neprojde, správný jen jednou (značka se
+    // spotřebuje, i když TSTO kód drží dál).
+    for (code, expected) in [
+        ("11111", StatusCode::BAD_REQUEST),
+        ("24680", StatusCode::OK),
+        ("24680", StatusCode::BAD_REQUEST),
+    ] {
+        let (status, _) = call(
+            &fx.app,
+            "POST",
+            "/userdash/api/login",
+            &[("content-type", "application/json")],
+            Body::from(format!(r#"{{"email":"homer@example.cz","code":"{code}"}}"#)),
+        )
+        .await;
+        assert_eq!(status, expected, "code={code}");
+    }
+    assert!(
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.contains("/api/auth/validateCode?apikey="))
+    );
+    let audit = fx.state.db.list_audit_log(20).unwrap();
+    assert!(
+        audit.iter().any(
+            |e| e.action == "verification_code_send" && e.detail.contains("sent_tsto_generate")
+        )
+    );
+    assert!(audit.iter().all(|e| !e.detail.contains("24680")));
 }

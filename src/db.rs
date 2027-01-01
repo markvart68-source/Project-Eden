@@ -67,6 +67,16 @@ pub enum VerificationCodeResult {
     TooManyAttempts,
 }
 
+/// Výsledek externího ověření kódu (TSTO `validateCode`)
+/// pro dokončení rezervovaného pokusu v DB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalVerificationOutcome {
+    Valid,
+    Invalid,
+    /// Volání selhalo (síť/odpověď) – pokus se vrátí.
+    Rollback,
+}
+
 /// Escapuje LIKE vzor pro `ESCAPE '\\'`: `%`, `_` i `\\`
 /// ze vstupu ztrácí zástupný význam.
 pub fn escape_like_pattern(value: &str) -> String {
@@ -337,6 +347,15 @@ impl Database {
                 "PlayerAccess",
                 "userdash_mode",
                 "ALTER TABLE PlayerAccess ADD COLUMN userdash_mode TEXT",
+            ),
+            // Poskytovatel ověřovacího kódu: `local` (hash
+            // kódu v DB, sendCode/SMTP/fallback) nebo
+            // `tsto_generate` (kód drží TSTO, lokálně je
+            // jen značka, expirace a limit pokusů).
+            (
+                "VerificationCodes",
+                "provider",
+                "ALTER TABLE VerificationCodes ADD COLUMN provider TEXT NOT NULL DEFAULT 'local'",
             ),
         ] {
             let exists: bool = conn.query_row(
@@ -1656,23 +1675,28 @@ impl Database {
     /// Uloží hash ověřovacího kódu (nikdy kód samotný) a smaže
     /// starý plaintext cred z původního schématu, aby nešel
     /// použít bez expirace. Nový kód nahradí předchozí.
+    /// `provider` je `local` (hash kódu v DB) nebo
+    /// `tsto_generate` (kód drží TSTO, hash je jen značka
+    /// neodpovídající žádnému kódu hráče).
     pub fn store_verification_code(
         &self,
         email: &str,
         code_hash: &str,
         expires_at: i64,
         created_at: i64,
+        provider: &str,
     ) -> Result<(), DbError> {
         let conn = self.lock();
         conn.execute(
-            "INSERT INTO VerificationCodes (email, code_hash, expires_at, attempts, created_at)
-             VALUES (?1, ?2, ?3, 0, ?4)
+            "INSERT INTO VerificationCodes (email, code_hash, expires_at, attempts, created_at, provider)
+             VALUES (?1, ?2, ?3, 0, ?4, ?5)
              ON CONFLICT(email) DO UPDATE SET
                 code_hash = excluded.code_hash,
                 expires_at = excluded.expires_at,
                 attempts = 0,
-                created_at = excluded.created_at",
-            params![email, code_hash, expires_at, created_at],
+                created_at = excluded.created_at,
+                provider = excluded.provider",
+            params![email, code_hash, expires_at, created_at, provider],
         )?;
         conn.execute(
             "UPDATE UserData SET UserCred = NULL WHERE LOWER(UserEmail) = LOWER(?1)",
@@ -1749,6 +1773,123 @@ impl Database {
         Ok(VerificationCodeResult::Invalid)
     }
 
+    /// Poskytovatel čekajícího kódu (`local` /
+    /// `tsto_generate`), pokud nějaký čeká.
+    pub fn verification_code_provider(&self, email: &str) -> Result<Option<String>, DbError> {
+        let conn = self.read_lock();
+        let row = conn
+            .query_row(
+                "SELECT provider FROM VerificationCodes WHERE email = ?1",
+                params![email],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Rezervuje jeden pokus o externí ověření kódu
+    /// (TSTO `validateCode`) atomicky pod zámkem DB:
+    /// expirovaný kód se smaže, po limitu pokusů se
+    /// zneplatní, jinak se počet pokusů zvýší ještě před
+    /// voláním TSTO, aby souběžné pokusy limit neobešly.
+    /// `Valid` tu znamená jen „pokus je povolený“;
+    /// skutečnou platnost rozhodne až externí ověření a
+    /// [`Self::finish_external_verification`].
+    pub fn reserve_external_verification_attempt(
+        &self,
+        email: &str,
+        now: i64,
+        max_attempts: u32,
+    ) -> Result<VerificationCodeResult, DbError> {
+        let conn = self.lock();
+        let row = conn
+            .query_row(
+                "SELECT expires_at, attempts FROM VerificationCodes \
+                 WHERE email = ?1 AND provider = 'tsto_generate'",
+                params![email],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .optional()?;
+        let Some((expires_at, attempts)) = row else {
+            return Ok(VerificationCodeResult::Missing);
+        };
+        if expires_at <= now {
+            conn.execute(
+                "DELETE FROM VerificationCodes WHERE email = ?1",
+                params![email],
+            )?;
+            return Ok(VerificationCodeResult::Expired);
+        }
+        if attempts >= i64::from(max_attempts.max(1)) {
+            conn.execute(
+                "DELETE FROM VerificationCodes WHERE email = ?1",
+                params![email],
+            )?;
+            return Ok(VerificationCodeResult::TooManyAttempts);
+        }
+        conn.execute(
+            "UPDATE VerificationCodes SET attempts = attempts + 1 WHERE email = ?1",
+            params![email],
+        )?;
+        Ok(VerificationCodeResult::Valid)
+    }
+
+    /// Dokončí rezervovaný externí pokus: platný kód se
+    /// spotřebuje (smaže značku), neplatný po dosažení
+    /// limitu značku zneplatní, jinak zůstává `Invalid`.
+    /// Při chybě sítě (`rollback`) se rezervovaný pokus
+    /// vrátí, aby výpadek TSTO hráči pokusy neubíral.
+    pub fn finish_external_verification(
+        &self,
+        email: &str,
+        outcome: ExternalVerificationOutcome,
+        max_attempts: u32,
+    ) -> Result<VerificationCodeResult, DbError> {
+        let conn = self.lock();
+        match outcome {
+            ExternalVerificationOutcome::Valid => {
+                conn.execute(
+                    "DELETE FROM VerificationCodes WHERE email = ?1 AND provider = 'tsto_generate'",
+                    params![email],
+                )?;
+                conn.execute(
+                    "UPDATE UserData SET UserCred = NULL WHERE LOWER(UserEmail) = LOWER(?1)",
+                    params![email],
+                )?;
+                Ok(VerificationCodeResult::Valid)
+            }
+            ExternalVerificationOutcome::Invalid => {
+                let attempts: Option<i64> = conn
+                    .query_row(
+                        "SELECT attempts FROM VerificationCodes \
+                         WHERE email = ?1 AND provider = 'tsto_generate'",
+                        params![email],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let Some(attempts) = attempts else {
+                    return Ok(VerificationCodeResult::Missing);
+                };
+                if attempts >= i64::from(max_attempts.max(1)) {
+                    conn.execute(
+                        "DELETE FROM VerificationCodes WHERE email = ?1",
+                        params![email],
+                    )?;
+                    return Ok(VerificationCodeResult::TooManyAttempts);
+                }
+                Ok(VerificationCodeResult::Invalid)
+            }
+            ExternalVerificationOutcome::Rollback => {
+                conn.execute(
+                    "UPDATE VerificationCodes SET attempts = MAX(attempts - 1, 0) \
+                     WHERE email = ?1 AND provider = 'tsto_generate'",
+                    params![email],
+                )?;
+                Ok(VerificationCodeResult::Missing)
+            }
+        }
+    }
+
     pub fn clear_verification_code(&self, email: &str) -> Result<(), DbError> {
         self.lock().execute(
             "DELETE FROM VerificationCodes WHERE email = ?1",
@@ -1757,14 +1898,24 @@ impl Database {
         Ok(())
     }
 
-    /// Stav čekajícího kódu pro testy/diagnostiku bez hashe.
-    pub fn verification_code_state(&self, email: &str) -> Result<Option<(i64, i64)>, DbError> {
+    /// Stav čekajícího kódu pro testy/diagnostiku bez hashe:
+    /// (expirace, pokusy, poskytovatel).
+    pub fn verification_code_state(
+        &self,
+        email: &str,
+    ) -> Result<Option<(i64, i64, String)>, DbError> {
         let conn = self.read_lock();
         let row = conn
             .query_row(
-                "SELECT expires_at, attempts FROM VerificationCodes WHERE email = ?1",
+                "SELECT expires_at, attempts, provider FROM VerificationCodes WHERE email = ?1",
                 params![email],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
             )
             .optional()?;
         Ok(row)
@@ -3786,7 +3937,8 @@ CREATE TABLE IF NOT EXISTS VerificationCodes (
     code_hash TEXT NOT NULL,
     expires_at INTEGER NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    provider TEXT NOT NULL DEFAULT 'local'
 );
 CREATE TABLE IF NOT EXISTS PlayerRewards (
     mayhem_id TEXT PRIMARY KEY,

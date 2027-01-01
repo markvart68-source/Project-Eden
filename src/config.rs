@@ -106,6 +106,42 @@ impl BackupRemoteType {
     }
 }
 
+/// Režim ověřovacích kódů přes TSTO API (viz `tsto`):
+/// `send` (výchozí) používá `sendCode`, kód se vrátí
+/// serveru a ukládá se jen jeho hash s lokální expirací
+/// a limitem pokusů. `generate` používá partner režim
+/// `generateCode` + `validateCode`: kód se serveru
+/// nevrací, schválený partner klíč použije partner
+/// e-mail šablonu s `teamName` z konfigurace a platnost
+/// i ověření drží TSTO (lokálně zůstává jen značka
+/// poskytovatele, expirace a limit pokusů).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TstoCodeMode {
+    Send,
+    Generate,
+}
+
+impl std::str::FromStr for TstoCodeMode {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "send" => Ok(Self::Send),
+            "generate" => Ok(Self::Generate),
+            other => Err(format!("neznámý tsto_code_mode {other:?}")),
+        }
+    }
+}
+
+impl TstoCodeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Send => "send",
+            Self::Generate => "generate",
+        }
+    }
+}
+
 /// Režim user dashboardu: `simple` (zjednodušený, výchozí
 /// pro nové hráče) nechá účet, město, avatar, přátele,
 /// základní prohlížeč měst, žebříček a právní odkazy;
@@ -297,6 +333,17 @@ pub struct Config {
     pub tsto_api_base_url: String,
     pub tsto_api_key: String,
     pub tsto_api_team: String,
+    /// Režim ověřovacích kódů přes TSTO API: `send`
+    /// (výchozí, `sendCode`) nebo `generate` (partner
+    /// režim `generateCode` + `validateCode`, vyžaduje
+    /// schválený partner klíč pro partner e-mail šablonu).
+    pub tsto_code_mode: TstoCodeMode,
+    /// Jen pro `tsto_code_mode = "generate"`: posílat
+    /// `skipCooldown=true`, tedy aktivní kód nahradit
+    /// novým pětiminutovým. Výchozí false; náhrada je
+    /// u TSTO omezená na jednou za 10 minut na příjemce
+    /// (jinak 429 s `retryAfter`).
+    pub tsto_generate_skip_cooldown: bool,
     /// Při smazání hráčského účtu poslat přes TSTO API
     /// wipeNotice e-mail (jen když je use_tsto_api zapnuté).
     pub tsto_wipe_notice_enabled: bool,
@@ -902,6 +949,8 @@ impl Default for Config {
             tsto_api_base_url: "https://tsto.app".to_owned(),
             tsto_api_key: String::new(),
             tsto_api_team: String::new(),
+            tsto_code_mode: TstoCodeMode::Send,
+            tsto_generate_skip_cooldown: false,
             tsto_wipe_notice_enabled: true,
             use_smtp: false,
             smtp_host: "mail.example.com".to_owned(),
@@ -1347,6 +1396,12 @@ impl Config {
         if let Ok(v) = std::env::var("GSR_TSTO_API_BASE_URL") {
             self.tsto_api_base_url = v;
         }
+        if let Ok(v) = std::env::var("GSR_TSTO_CODE_MODE") {
+            self.tsto_code_mode = parse_env("GSR_TSTO_CODE_MODE", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TSTO_GENERATE_SKIP_COOLDOWN") {
+            self.tsto_generate_skip_cooldown = parse_env("GSR_TSTO_GENERATE_SKIP_COOLDOWN", &v)?;
+        }
         if let Ok(v) = std::env::var("GSR_VERIFICATION_CODE_TTL_SECS") {
             self.verification_code_ttl_secs = parse_env("GSR_VERIFICATION_CODE_TTL_SECS", &v)?;
         }
@@ -1745,6 +1800,8 @@ mod tests {
         assert_eq!(c.daily_reward_donuts, 0);
         assert!(c.leaderboard_enabled);
         assert_eq!(c.userdash_default_mode, UserdashMode::Simple);
+        assert_eq!(c.tsto_code_mode, TstoCodeMode::Send);
+        assert!(!c.tsto_generate_skip_cooldown);
         assert!(c.avatars_enabled);
         assert_eq!(c.backup_remote_type, BackupRemoteType::Off);
         assert!(c.backup_remote_url.is_empty());

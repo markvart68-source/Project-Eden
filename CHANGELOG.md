@@ -17,6 +17,26 @@
 
 ### Added
 
+- Optional TSTO partner code mode
+  (`tsto_code_mode = "send"|"generate"`, default
+  `"send"`, env `GSR_TSTO_CODE_MODE`): `generate` uses
+  `POST /api/auth/generateCode` + `validateCode` per
+  https://tsto.app/docs, the code is not returned to
+  the server and an approved partner key uses the
+  partner e-mail template. `teamName` is taken only
+  from `tsto_api_team` config (no hardcoded fallback,
+  empty team blocks sending). Diagnostics log
+  `partner`/`lasts`/`replaced`/`delivery`, 429 surfaces
+  `retryAfter`, and `tsto_generate_skip_cooldown`
+  (default false) controls `skipCooldown`. Locally only
+  a `tsto_generate` provider marker, expiry from
+  `lasts` and the attempt limit are kept; a correct
+  code consumes the marker. SMTP and the fallback code
+  are unchanged (fallback is not used on 429). The
+  dashboard TSTO check reports the code mode and team,
+  and config diagnostics warn about the generate mode.
+
+
 - TSTO integration rechecked against https://tsto.app/docs
   and live: `handshake` (GET, only `apikey`), `sendCode`
   (POST, all parameters in query: `apikey`, `emailAddress`,

@@ -56,9 +56,12 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
   takže anonymní přihlášení zařízení vrátí registrovaný
   účet; anonymní účet i soubory zůstávají jako záloha.
   Ověřovací kód z `progreg/code` se odesílá přes TSTO API
-  (`use_tsto_api`, reqwest, `POST https://tsto.app/api/auth/sendCode`
-  dle dokumentace https://tsto.app/docs; z odpovědi se ukládá
-  jen hash kódu s expirací a limitem pokusů) nebo SMTP
+  (`use_tsto_api`, reqwest, dle dokumentace
+  https://tsto.app/docs; režim `tsto_code_mode = "send"`
+  výchozí používá `sendCode` a z odpovědi ukládá jen hash
+  kódu, partner režim `"generate"` používá
+  `generateCode`/`validateCode` bez vrácení kódu serveru)
+  nebo SMTP
   (`use_smtp`, lettre). Token progreg smí být anonymní token zařízení
   (klient 4.69.5 ho posílá při registraci, kód jde jen
   vlastníkovi schránky) nebo token účtu se stejným
@@ -157,7 +160,7 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
 - Dokumentace TSTO API: <https://tsto.app/docs> (uloženo jako
   reference 2027-01-01; obsah se sem nekopíruje, platí vždy
   aktuální znění na webu).
-- Project Eden z ní používá jen tři volání:
+- Project Eden z ní používá tato volání:
   - `GET /api/handshake` – ověření platnosti API klíče,
     posílá se jen `apikey` (tlačítko „Ověřit TSTO klíč“
     v dashboardu).
@@ -173,18 +176,35 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
     Branding e-mailu (podpis Kind regards, …) určuje
     šablona TSTO a partner schválení klíče u TSTO, ne
     formát požadavku.
+  - `POST /api/auth/generateCode` + `POST /api/auth/validateCode`
+    – partner režim (`tsto_code_mode = "generate"`, výchozí
+    je `"send"`): query parametry `apikey`, `email`,
+    `username`, `teamName`, `skipCooldown`
+    (`tsto_generate_skip_cooldown`, výchozí false).
+    `teamName` se bere výhradně z konfigurace
+    (`tsto_api_team` / `GSR_TSTO_API_TEAM`), žádný
+    hardcoded fallback; prázdný tým odeslání blokuje.
+    Kód se serveru nevrací, schválený partner klíč použije
+    partner e-mail šablonu s názvem týmu; diagnostika
+    `partner`/`lasts`/`replaced`/`delivery` se loguje a
+    429 vrací `retryAfter` (náhrada přes skipCooldown je
+    omezená na jednou za 10 minut na příjemce, nový kód
+    platí 5 minut). Lokálně je jen značka poskytovatele
+    `tsto_generate`, expirace podle `lasts` a limit
+    pokusů; ověření jde přes `validateCode` (query
+    `apikey`, `email`, `code`), správný kód značku
+    spotřebuje. SMTP a fallback kód se nemění, fallback
+    se na 429 nepoužije.
   - `POST /api/account/wipeNotice` – upozornění na smazání
     účtu (`tsto_wipe_notice_enabled`); konzervativně
     query parametry `emailAddress`, `wipedBy`, `source`
     (název týmu z `tsto_api_team`) a `deletedItems`.
-- Ostatní endpointy z dokumentace (`generateCode`,
-  `validateCode`, quotes, sprites, town upload e-maily)
-  Project Eden nepoužívá. Poznámka k body data: vývojáři
-  TSTO API uvádějí apikey v parametrech a
-  email/username/teamName v body data; živý test ale
-  ukázal, že to pro `sendCode` neplatí (JSON i form body
-  400 Missing emailAddress, query funguje). Body data
-  možná platí pro `generateCode`, který Eden nepoužívá;
-  generateCode režim se bez rozhodnutí provozovatele
-  neimplementuje, sendCode zůstává na query, aby kódy
-  fungovaly.
+- Ostatní endpointy z dokumentace (quotes, sprites,
+  town upload e-maily) Project Eden nepoužívá. Poznámka
+  k body data: vývojáři TSTO API uvádějí apikey
+  v parametrech a email/username/teamName v body data;
+  živý test ale ukázal, že to pro `sendCode` neplatí
+  (JSON i form body 400 Missing emailAddress, query
+  funguje) a dokumentace uvádí query parametry
+  i pro `generateCode`/`validateCode`, takže oba režimy
+  posílají parametry v query.

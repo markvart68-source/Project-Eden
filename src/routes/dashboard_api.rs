@@ -80,6 +80,8 @@ async fn tsto_handshake(State(state): State<AppState>, headers: HeaderMap) -> Re
         && at.elapsed() < std::time::Duration::from_secs(300)
     {
         return axum::Json(json!({"enabled": true, "valid": valid, "cached": true,
+            "codeMode": state.config.tsto_code_mode.as_str(),
+            "team": state.config.tsto_api_team.trim(),
             "message": if valid { "TSTO API klíč je platný." } else { "TSTO API klíč není platný." }})).into_response();
     }
     match crate::tsto::handshake_at(&state.config.tsto_api_base_url, &state.config.tsto_api_key)
@@ -96,6 +98,8 @@ async fn tsto_handshake(State(state): State<AppState>, headers: HeaderMap) -> Re
                 if valid { "valid" } else { "invalid" },
             );
             axum::Json(json!({"enabled": true, "valid": valid, "cached": false,
+                "codeMode": state.config.tsto_code_mode.as_str(),
+                "team": state.config.tsto_api_team.trim(),
                 "message": if valid { "TSTO API klíč je platný." } else { "TSTO API klíč není platný." }})).into_response()
         }
         Err(err) => axum::Json(json!({"enabled": true, "valid": false,
