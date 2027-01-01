@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Added
+
+- Safe town load/save speedups: phase timing for town
+  loading and saving including client body upload
+  (`town_phase_duration_ms` by operation/phase, slow
+  load/save logs from 1 s with phase times, no town
+  content or tokens), town cache warm-up in the
+  background after successful game login
+  (`town_cache_warm_total`, disk stays the source of
+  truth), a 60-second expiry for the decoded friendData
+  summary cache on top of invalidation on town save,
+  and single-decode validation on game town save (the
+  write of an already validated town no longer decodes
+  it a second time). Raw protoland stays opt-in
+  (`protoland_raw_enabled`, default off) with fallback
+  to the decoding path on malformed wire format and
+  unknown-field preservation covered by tests. No gzip
+  town response, delta save, range-resume upload,
+  HTTP/2 for the game, zstd or write-behind queue.
+
 ### Fixed
 
 - Dashboard configuration form now shows the saved

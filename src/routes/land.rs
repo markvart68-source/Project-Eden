@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use axum::Router;
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -57,6 +57,22 @@ pub fn router() -> Router<AppState> {
             "/bg_gameserver_plugin/protoland/{land_id}/",
             get(get_land).post(save_land).put(save_land),
         )
+}
+
+/// Limit těla protoland požadavku: stejný jako
+/// `DefaultBodyLimit` herních rout (50 MiB originálu).
+/// Tělo se čte ručně kvůli měření času nahrávání, takže
+/// limit musí vynutit handler sám.
+const PROTOLAND_BODY_LIMIT: usize = 52_428_800;
+
+/// Zaznamená fázi načtení/uložení města do histogramu
+/// `town_phase_duration_ms` a vrátí její délku v ms
+/// pro pomalý log. Jen časy; obsah města ani tokeny se
+/// nikdy nelogují ani neměří jako labely.
+fn record_phase(operation: &'static str, phase: &'static str, started: Instant) -> u128 {
+    let elapsed = started.elapsed();
+    crate::metrics::record_town_phase(operation, phase, elapsed.as_secs_f64() * 1000.0);
+    elapsed.as_millis()
 }
 
 /// POST protoWholeLandToken – vygeneruje nový WholeLandToken.
@@ -165,7 +181,13 @@ async fn get_land(
     AxumPath(land_id): AxumPath<String>,
     headers: HeaderMap,
 ) -> Response {
+    // Měření fází načtení města: auth, čtení z cache/
+    // disku, souhrn akcí přátel, dekódování (nebo raw
+    // patch) a enkódování odpovědi. Jen časy a velikosti,
+    // nikdy obsah města ani token.
+    let handler_started = Instant::now();
     blocking(move || {
+        let auth_started = Instant::now();
         let Some(token) = request_token(&headers) else {
             return missing_token();
         };
@@ -221,9 +243,11 @@ async fn get_land(
             return super::common::bad_token_typo();
         }
 
+        let auth_ms = record_phase("load", "auth", auth_started);
         let Some(save_path) = owner.land_save_path.filter(|p| !p.is_empty()) else {
             return land_not_found();
         };
+        let read_started = Instant::now();
         let bytes = match state
             .town_cache
             .read(&owner_mayhem_id, Path::new(&save_path))
@@ -231,9 +255,12 @@ async fn get_land(
             Ok(bytes) if !bytes.is_empty() => bytes,
             _ => return land_not_found(),
         };
+        let read_ms = record_phase("load", "read", read_started);
+        let town_size = bytes.len();
         // Souhrn akcí přátel z DB/.events (allFriendActionsCount)
         // se plní i vlastníkovi při načtení vlastního města,
         // ne jen návštěvě přítele.
+        let summary_started = Instant::now();
         let summary = crate::friend_visits::get_friend_actions_summary(
             &state.db,
             &state.config.data_directory,
@@ -244,6 +271,7 @@ async fn get_land(
             count: Some(summary.total_actions as i32),
             ..Default::default()
         };
+        let summary_ms = record_phase("load", "summary", summary_started);
         // Dávka 5: vlastní město bez dekódování a re-enkódování
         // (protoland_raw_enabled, výchozí vypnuté). Uložené
         // bajty se pošlou jak jsou, jen se na úrovni drátů
@@ -253,9 +281,22 @@ async fn get_land(
         // odmítne jako dosud. Návštěva přítele raw cestu
         // nepoužívá (doplňuje se seznam návštěvníků).
         if is_own_land && state.config.protoland_raw_enabled {
+            let encode_started = Instant::now();
             match crate::land_wire::patch_own_land(&bytes, &land_id, &friend_actions) {
                 Some(patched) => {
                     crate::metrics::record_protoland_raw("hit");
+                    let encode_ms = record_phase("load", "encode", encode_started);
+                    log_slow_load(
+                        &land_id,
+                        town_size,
+                        auth_ms,
+                        read_ms,
+                        summary_ms,
+                        0,
+                        encode_ms,
+                        true,
+                        handler_started,
+                    );
                     return protobuf_bytes(patched);
                 }
                 None => {
@@ -267,6 +308,7 @@ async fn get_land(
                 }
             }
         }
+        let decode_started = Instant::now();
         let mut land = match data::LandMessage::decode(&bytes[..]) {
             Ok(land) => land,
             Err(err) => {
@@ -274,7 +316,8 @@ async fn get_land(
                 return (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response();
             }
         };
-        land.id = Some(land_id);
+        land.id = Some(land_id.clone());
+        let decode_ms = record_phase("load", "decode", decode_started);
 
         // Návštěva přítele: zaznamenej ji (modul 20) a doplň seznam
         // návštěvníků z .events souboru a FriendVisits tabulky.
@@ -292,9 +335,59 @@ async fn get_land(
             land.friend_list_data = visitor_friend_list(&state, &owner_mayhem_id);
         }
         land.all_friend_actions_count = Some(friend_actions);
-        protobuf_response(&land)
+        let encode_started = Instant::now();
+        let response = protobuf_response(&land);
+        let encode_ms = record_phase("load", "encode", encode_started);
+        log_slow_load(
+            &land_id,
+            town_size,
+            auth_ms,
+            read_ms,
+            summary_ms,
+            decode_ms,
+            encode_ms,
+            false,
+            handler_started,
+        );
+        response
     })
     .await
+}
+
+/// Pomalé načtení města (fáze handleru >= 1 s) do logu
+/// a metrik. Jen časy a velikost, nikdy obsah města
+/// ani token. Odeslání odpovědi klientovi v měření
+/// není (handler končí předáním odpovědi frameworku);
+/// když access log ukáže dlouhý požadavek a fáze tady
+/// budou rychlé, čas vznikl na síti ke klientovi.
+#[allow(clippy::too_many_arguments)]
+fn log_slow_load(
+    land_id: &str,
+    town_size: usize,
+    auth_ms: u128,
+    read_ms: u128,
+    summary_ms: u128,
+    decode_ms: u128,
+    encode_ms: u128,
+    raw: bool,
+    handler_started: Instant,
+) {
+    let handler_ms = record_phase("load", "total", handler_started);
+    if handler_ms >= 1_000 {
+        tracing::warn!(
+            mayhem_id = land_id,
+            size = town_size,
+            auth_ms,
+            read_ms,
+            summary_ms,
+            decode_ms,
+            encode_ms,
+            raw,
+            handler_ms,
+            "pomalé načtení města (fáze handleru; odeslání odpovědi klientovi v měření není)"
+        );
+        metrics::counter!("town_load_slow_total").increment(1);
+    }
 }
 
 fn land_not_found() -> Response {
@@ -353,16 +446,27 @@ async fn save_land(
     State(state): State<AppState>,
     AxumPath(land_id): AxumPath<String>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
+    // Měření fází uložení (2026-12-31: POST protoland
+    // na VPS trval 4,9 s, jednou 120 s do 504 a 14,3 s).
+    // Tělo se čte ručně, aby šel změřit i čas nahrávání
+    // těla klientem/sítí (upload), ne jen fáze handleru
+    // po přečtení těla jako dosud. Limit je stejný jako
+    // DefaultBodyLimit herních rout; obsah města ani
+    // tokeny se nikdy nelogují.
+    let handler_started = Instant::now();
+    let upload_started = Instant::now();
+    let body: Bytes = match axum::body::to_bytes(body, PROTOLAND_BODY_LIMIT).await {
+        Ok(body) => body,
+        Err(err) => {
+            tracing::warn!(%err, mayhem_id = land_id, "tělo města nelze přečíst (limit/chyba nahrávání)");
+            return (StatusCode::PAYLOAD_TOO_LARGE, "Payload Too Large").into_response();
+        }
+    };
+    let upload_ms = record_phase("save", "upload", upload_started);
     blocking(move || {
-        // Měření fází uložení (2026-12-31: POST protoland
-        // na VPS trval 4,9 s, jednou 120 s do 504 a 14,3 s).
-        // Tělo už je v tuhle chvíli celé přečtené axumem,
-        // takže čas nahrávání těla klientem v měření není;
-        // když access log ukáže dlouhý požadavek a fáze
-        // tady budou rychlé, čas vznikl při nahrávání.
-        let handler_started = Instant::now();
+        let auth_started = Instant::now();
         let compressed_size = body.len();
         let Some(token) = request_token(&headers) else {
             return missing_token();
@@ -413,7 +517,7 @@ async fn save_land(
             );
         }
 
-        let auth_ms = handler_started.elapsed().as_millis();
+        let auth_ms = record_phase("save", "auth", auth_started);
         let save_path: PathBuf = match user.land_save_path.filter(|p| !p.is_empty()) {
             Some(path) => PathBuf::from(path),
             None => {
@@ -452,7 +556,7 @@ async fn save_land(
         // Klient 4.69.5 posílá město gzipované; rozbalit před
         // validací a uložením, limit = limit města. Při chybě
         // dekomprese původní město zůstává nedotčené.
-        let decode_started = Instant::now();
+        let decompress_started = Instant::now();
         let body = match decode_request_body(&headers, &body, crate::town_store::MAX_TOWN_BYTES) {
             Ok(body) => body,
             Err(err) => {
@@ -471,7 +575,7 @@ async fn save_land(
                 );
             }
         };
-        let decode_ms = decode_started.elapsed().as_millis();
+        let decompress_ms = record_phase("save", "decompress", decompress_started);
         // Dávka 6: konfliktní herní uložení do pending
         // fronty (jen při zapnuté konfiguraci). Konflikt =
         // klient poslal nesouhlasící WholeLandToken, nebo
@@ -481,8 +585,13 @@ async fn save_land(
         // a kopie jde i do karantény (`conflict`). Klient
         // dostane běžnou odpověď uložení. Neplatné tělo
         // spadne do běžného odmítnutí níže.
+        // Jediné dekódování města při uložení: výsledek
+        // slouží konfliktům, karanténě i samotnému zápisu
+        // (save_town_prevalidated už znovu nedekóduje).
+        let validate_started = Instant::now();
         let body_valid =
             !body.is_empty() && crate::town_store::validate_town(&body).is_ok();
+        let validate_ms = record_phase("save", "decode", validate_started);
         if state.config.town_pending_game_conflict_enabled && body_valid {
             let conflict_reason = if whole_land_token.is_some() && !whole_land_ok {
                 Some("whole_land_token_mismatch")
@@ -596,7 +705,12 @@ async fn save_land(
             return internal_error();
         }
         let save_started = Instant::now();
-        if let Err(err) = crate::town_store::save_town(&save_path, &body) {
+        let save_result = if body_valid {
+            crate::town_store::save_town_prevalidated(&save_path, &body)
+        } else {
+            crate::town_store::save_town(&save_path, &body)
+        };
+        if let Err(err) = save_result {
             // Jen velikost a důvod, nikdy obsah města.
             tracing::warn!(
                 %err,
@@ -615,11 +729,11 @@ async fn save_land(
                 ),
             };
         }
-        let save_ms = save_started.elapsed().as_millis();
+        let save_ms = record_phase("save", "write", save_started);
         // Write-through: disk je zapsaný, cache drží stejné bajty.
         let cache_started = Instant::now();
         state.town_cache.store(&land_id, &save_path, &body);
-        let cache_ms = cache_started.elapsed().as_millis();
+        let cache_ms = record_phase("save", "cache", cache_started);
         // Snímek verze do historie (s minimálním rozestupem
         // z konfigurace) běží na pozadí: je to druhý atomický
         // zápis s fsync a úklid adresáře historie, který
@@ -642,19 +756,23 @@ async fn save_land(
             });
         }
         clear_events_file(&state.config.data_directory, &land_id);
-        let handler_ms = handler_started.elapsed().as_millis();
+        let handler_ms = record_phase("save", "total", handler_started);
         if handler_ms >= 1_000 {
             // Jen časy a velikosti, nikdy obsah města ani token.
+            // upload_ms odděluje nahrávání těla klientem/sítí
+            // od serverových fází.
             tracing::warn!(
                 mayhem_id = land_id,
                 compressed_size,
                 size = body.len(),
+                upload_ms,
                 auth_ms,
-                decode_ms,
+                decompress_ms,
+                validate_ms,
                 save_ms,
                 cache_ms,
                 handler_ms,
-                "pomalé uložení města (fáze handleru; nahrávání těla klientem v měření není)"
+                "pomalé uložení města (včetně nahrávání těla klientem)"
             );
             metrics::counter!("town_save_slow_total").increment(1);
         }

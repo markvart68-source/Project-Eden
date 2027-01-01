@@ -320,3 +320,103 @@ async fn friend_data_list_still_works_with_summary_cache() {
         assert_eq!(friend_data.level, Some(5));
     }
 }
+
+#[tokio::test]
+async fn protoland_raw_malformed_town_falls_back_to_decode_error() {
+    // Zapnutý raw režim + poškozený drátový formát:
+    // patch odmítne, dekódovací cesta vrátí 500 jako
+    // dosud a poškozené bajty se klientovi nepošlou.
+    let fixture = fixture(|config| config.protoland_raw_enabled = true);
+    let land_path = fixture.data_dir.join("111").join("111.land");
+    std::fs::write(&land_path, [0x12, 0xff, 0xff, 0x03, 0x01]).unwrap();
+    let (status, bytes) = call(
+        &fixture.app,
+        "GET",
+        "/mh/games/bg_gameserver_plugin/protoland/111",
+        &[("nucleus_token", "token-a")],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_ne!(bytes, vec![0x12, 0xff, 0xff, 0x03, 0x01]);
+}
+
+#[tokio::test]
+async fn town_load_save_phases_are_measured() {
+    let fixture = fixture(|_| {});
+    // Uložení (včetně nahrávání těla) a načtení města
+    // zaznamenají fáze do histogramu bez ID a obsahu.
+    let town = data::LandMessage {
+        id: Some("111".to_owned()),
+        friend_data: Some(data::land_message::FriendData {
+            name: Some("Homer".to_owned()),
+            level: Some(6),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+    .encode_to_vec();
+    let (status, _) = call(
+        &fixture.app,
+        "POST",
+        "/mh/games/bg_gameserver_plugin/protoland/111",
+        &[("nucleus_token", "token-a")],
+        Body::from(town),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(
+        &fixture.app,
+        "GET",
+        "/mh/games/bg_gameserver_plugin/protoland/111",
+        &[("nucleus_token", "token-a")],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let rendered = crate::metrics::render(0);
+    for label in [
+        "town_phase_duration_ms",
+        r#"operation="save""#,
+        r#"phase="upload""#,
+        r#"phase="decompress""#,
+        r#"phase="write""#,
+        r#"operation="load""#,
+        r#"phase="read""#,
+        r#"phase="encode""#,
+    ] {
+        assert!(rendered.contains(label), "chybí {label}");
+    }
+}
+
+#[tokio::test]
+async fn login_warms_town_cache_in_background() {
+    use base64::Engine;
+    let fixture = fixture(|_| {});
+    assert!(fixture.state.town_cache.is_empty());
+    let sig = format!(
+        "{}.podpis",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(r#"{"advertisingId":"device-warm"}"#)
+    );
+    let (status, _) = call(
+        &fixture.app,
+        "GET",
+        &format!(
+            "/connect/auth?response_type=code%20lnglv_token&authenticator_login_type=mobile_anonymous&sig={sig}"
+        ),
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    // Zahřátí běží na pozadí; město nového hráče se
+    // objeví v cache bez GET protoland.
+    for _ in 0..100 {
+        if !fixture.state.town_cache.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(!fixture.state.town_cache.is_empty());
+}

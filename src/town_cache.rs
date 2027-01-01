@@ -31,13 +31,19 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 /// Dekódovaný souhrn města pro friendData odpovědi:
 /// `friendData` z landu a úroveň z `userData` (záloha,
 /// když friendData úroveň nemá). Doplnění jména/úrovně/
 /// posledního hraní z účtu dělá dál volající, protože
 /// závisí na aktuálním záznamu uživatele, ne na městě.
+/// Expirace dekódovaného souhrnu pro friendData.
+/// Krátká, aby souhrn nemohl zastarat ani při změně
+/// souboru, kterou stat nepozná; přepočet je jedno
+/// dekódování města, ne celé seznamy přátel naráz.
+pub const FRIEND_SUMMARY_TTL: Duration = Duration::from_secs(60);
+
 pub struct FriendSummary {
     pub friend_data: Option<crate::proto::data::land_message::FriendData>,
     pub land_level: Option<i32>,
@@ -49,9 +55,10 @@ struct Entry {
     modified: Option<SystemTime>,
     len: u64,
     last_used: u64,
-    /// Souhrn pro friendData spočítaný z `bytes`; nové
-    /// bajty položky ho vždy vynulují.
-    friend_summary: Option<Arc<FriendSummary>>,
+    /// Souhrn pro friendData spočítaný z `bytes` a čas
+    /// jeho výpočtu (expirace [`FRIEND_SUMMARY_TTL`]);
+    /// nové bajty položky ho vždy vynulují.
+    friend_summary: Option<(Arc<FriendSummary>, Instant)>,
 }
 
 struct Inner {
@@ -151,6 +158,52 @@ impl TownCache {
         }
     }
 
+    /// Zahřeje město hráče do cache po přihlášení:
+    /// přečte ho z disku stejnou cestou jako běžné čtení
+    /// (stat kontrola mtime/velikosti), takže disk
+    /// zůstává zdrojem pravdy a ruční editace se pozná
+    /// stejně jako dosud. Už cachované čerstvé město se
+    /// znovu nečte. Vrací `true`, když je město po
+    /// zahřátí v cache. Při vypnuté cache, chybějícím
+    /// nebo prázdném městě nic nedělá a vrací `false`;
+    /// přihlášení zahřátí nikdy neblokuje chybou.
+    pub fn warm(&self, mayhem_id: &str, path: &Path) -> bool {
+        if !self.enabled() {
+            crate::metrics::record_town_cache_warm("disabled");
+            return false;
+        }
+        if self.is_cached_fresh(mayhem_id, path) {
+            crate::metrics::record_town_cache_warm("already_cached");
+            return true;
+        }
+        match self.read(mayhem_id, path) {
+            Ok(bytes) if !bytes.is_empty() => {
+                crate::metrics::record_town_cache_warm("warmed");
+                true
+            }
+            _ => {
+                crate::metrics::record_town_cache_warm("missing");
+                false
+            }
+        }
+    }
+
+    /// Je město v cache a stat souboru sedí s položkou?
+    /// Jen stat, bez čtení souboru; používá zahřátí,
+    /// aby opakované přihlášení nečetlo disk znovu.
+    fn is_cached_fresh(&self, mayhem_id: &str, path: &Path) -> bool {
+        let Ok(metadata) = std::fs::metadata(path) else {
+            return false;
+        };
+        let inner = self.lock();
+        inner.entries.get(mayhem_id).is_some_and(|entry| {
+            entry.path == path
+                && entry.modified == metadata.modified().ok()
+                && entry.len == metadata.len()
+                && entry.len > 0
+        })
+    }
+
     fn store_inner(
         &self,
         mayhem_id: &str,
@@ -205,6 +258,17 @@ impl TownCache {
     /// dekódovat (volající pak použije minimální záznam
     /// jako dosud). Při vypnuté cache se dekóduje pokaždé.
     pub fn friend_summary(&self, mayhem_id: &str, path: &Path) -> Option<Arc<FriendSummary>> {
+        self.friend_summary_at(mayhem_id, path, Instant::now())
+    }
+
+    /// [`Self::friend_summary`] s explicitním časem
+    /// (test expirace souhrnu).
+    fn friend_summary_at(
+        &self,
+        mayhem_id: &str,
+        path: &Path,
+        now: Instant,
+    ) -> Option<Arc<FriendSummary>> {
         use prost::Message;
         let bytes = self.read(mayhem_id, path).ok()?;
         if bytes.is_empty() {
@@ -214,7 +278,8 @@ impl TownCache {
             let inner = self.lock();
             if let Some(entry) = inner.entries.get(mayhem_id)
                 && Arc::ptr_eq(&entry.bytes, &bytes)
-                && let Some(summary) = &entry.friend_summary
+                && let Some((summary, computed_at)) = &entry.friend_summary
+                && now.duration_since(*computed_at) < FRIEND_SUMMARY_TTL
             {
                 metrics::counter!("friend_data_cache_hits_total").increment(1);
                 return Some(Arc::clone(summary));
@@ -240,7 +305,7 @@ impl TownCache {
             if let Some(entry) = inner.entries.get_mut(mayhem_id)
                 && Arc::ptr_eq(&entry.bytes, &bytes)
             {
-                entry.friend_summary = Some(Arc::clone(&summary));
+                entry.friend_summary = Some((Arc::clone(&summary), now));
             }
         }
         Some(summary)
@@ -449,6 +514,72 @@ mod tests {
         let bad = dir.join("222.land");
         std::fs::write(&bad, [0x12, 0xff, 0xff, 0x03]).unwrap();
         assert!(cache.friend_summary("222", &bad).is_none());
+        std::fs::remove_dir_all(dir).ok();
+    }
+    #[test]
+    fn friend_summary_expires_after_ttl() {
+        use prost::Message;
+        let dir = temp_dir();
+        let path = dir.join("111.land");
+        let bytes = crate::proto::data::LandMessage {
+            id: Some("111".to_owned()),
+            friend_data: Some(crate::proto::data::land_message::FriendData {
+                name: Some("Homer".to_owned()),
+                level: Some(5),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+        .encode_to_vec();
+        std::fs::write(&path, &bytes).unwrap();
+        let cache = TownCache::new(1);
+        let start = Instant::now();
+        let first = cache.friend_summary_at("111", &path, start).unwrap();
+        // Před expirací zásah cache, po expiraci přepočet
+        // (nová Arc, stejné hodnoty z téhož města).
+        let hit = cache
+            .friend_summary_at("111", &path, start + FRIEND_SUMMARY_TTL / 2)
+            .unwrap();
+        assert!(Arc::ptr_eq(&first, &hit));
+        let recomputed = cache
+            .friend_summary_at(
+                "111",
+                &path,
+                start + FRIEND_SUMMARY_TTL + Duration::from_secs(1),
+            )
+            .unwrap();
+        assert!(!Arc::ptr_eq(&first, &recomputed));
+        assert_eq!(recomputed.friend_data.as_ref().unwrap().level, Some(5));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn warm_loads_town_once_and_respects_disk() {
+        let dir = temp_dir();
+        let path = dir.join("111.land");
+        std::fs::write(&path, b"town-v1").unwrap();
+        let cache = TownCache::new(1);
+        assert!(cache.is_empty());
+        assert!(cache.warm("111", &path));
+        assert_eq!(cache.len(), 1);
+        // Druhé zahřátí čerstvé položky disk znovu nečte,
+        // ale město v cache zůstává.
+        assert!(cache.warm("111", &path));
+        assert_eq!(&*cache.read("111", &path).unwrap(), b"town-v1");
+        // Ruční editace na disku: zahřátí ji pozná podle
+        // statu a cache drží nová data (disk je zdroj pravdy).
+        std::fs::write(&path, b"town-v2-delsi").unwrap();
+        assert!(cache.warm("111", &path));
+        assert_eq!(&*cache.read("111", &path).unwrap(), b"town-v2-delsi");
+        // Chybějící a prázdné město zahřátí neuloží.
+        assert!(!cache.warm("999", &dir.join("999.land")));
+        let empty = dir.join("222.land");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(!cache.warm("222", &empty));
+        // Vypnutá cache nezahřívá.
+        let disabled = TownCache::new(0);
+        assert!(!disabled.warm("111", &path));
+        assert!(disabled.is_empty());
         std::fs::remove_dir_all(dir).ok();
     }
 }

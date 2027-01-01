@@ -256,6 +256,31 @@ fn track_session(state: &AppState, headers: &HeaderMap, user: &UserRecord) {
     }
 }
 
+/// Zahřeje město hráče do town cache na pozadí po
+/// úspěšném přihlášení, aby první GET protoland nemusel
+/// na disk. Běží v samostatném vlákně, přihlášení
+/// nezdržuje a jeho selhání (chybějící/prázdné město,
+/// vypnutá cache) nic nemění; disk zůstává zdrojem
+/// pravdy, čte se stejná cesta jako při běžném čtení.
+fn warm_town_cache(state: &AppState, user: &UserRecord) {
+    let Some(mayhem_id) = user.mayhem_id.clone() else {
+        return;
+    };
+    let path = match user.land_save_path.as_deref().filter(|p| !p.is_empty()) {
+        Some(path) => PathBuf::from(path),
+        None => {
+            match crate::mayhem_id::player_file(&state.config.data_directory, &mayhem_id, "land") {
+                Some(path) => path,
+                None => return,
+            }
+        }
+    };
+    let town_cache = std::sync::Arc::clone(&state.town_cache);
+    std::thread::spawn(move || {
+        town_cache.warm(&mayhem_id, &path);
+    });
+}
+
 /// IP klienta pro přehled přihlášení: `x-forwarded-for` za
 /// proxy, jinak adresa spojení (stejně jako rate limiting).
 /// Neznámá IP (testy bez spojení) = prázdný řetězec.
@@ -408,6 +433,7 @@ fn login_gate(
         None => {
             track_session(state, headers, user);
             record_login(state, ip, user, method, "ok");
+            warm_town_cache(state, user);
             // Evidence zařízení + session conflict
             // (best effort, přihlášení nikdy neblokuje):
             // jiné zařízení téhož účtu aktivní v okně
