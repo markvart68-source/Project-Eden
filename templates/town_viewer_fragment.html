@@ -80,6 +80,7 @@ let data = null, objects = [], cam = {x:0, y:0, zoom:1}, selected = null;
 let searchIndex = -1;
 const images = new Map();
 let spritesLoaded = 0, spritesFailed = 0;
+let indexingTimer = null, indexingPolls = 0;
 
 function project(x, y){
   return [(x - y) * 16 * cam.zoom + cam.x, (x + y) * 8 * cam.zoom + cam.y];
@@ -131,6 +132,11 @@ function colorFor(type){
 function spritePath(obj){
   const sprite = data.sprites && data.sprites[obj.type];
   if (!sprite || !sprite.paths) return null;
+  // Schematický sprite a sprite čekající na indexaci DLC
+  // nemá obrázek k načtení. Požadavek by skončil 404/503
+  // a selhání by se dřív zapamatovalo i po doběhnutí
+  // indexace, takže viewer zůstal bez spritů.
+  if (!['assets', 'mod', 'dlc'].includes(sprite.source)) return null;
   const snow = $('tv-snow').checked;
   if (obj.flipped && snow && sprite.paths.flippedSnow) return sprite.paths.flippedSnow;
   if (obj.flipped && sprite.paths.flipped) return sprite.paths.flipped;
@@ -160,6 +166,16 @@ function loadImage(path){
   entry.img.src = cfg.spriteUrl + encodeURIComponent(path);
   images.set(path, entry);
   return entry;
+}
+function resetFailedImages(){
+  // Nové rozložení může znamenat doběhnutou indexaci DLC
+  // nebo jiný zdroj spritů; dřív selhané obrázky proto
+  // při každém načtení města zkusíme znovu.
+  for (const [path, entry] of images) {
+    if (entry.failed) images.delete(path);
+  }
+  spritesLoaded = [...images.values()].filter(entry => entry.loaded).length;
+  spritesFailed = 0;
 }
 function drawTerrain(){
   const [vw, vh] = viewSize();
@@ -217,7 +233,7 @@ function drawObject(obj){
   if (center[0] < -margin || center[1] < -margin || center[0] > vw+margin || center[1] > vh+margin) return;
   const path = spritePath(obj);
   let drawn = false;
-  if (path && cam.zoom > 0.08) {
+  if (path) {
     const entry = loadImage(path);
     const sprite = data.sprites[obj.type];
     if (entry.loaded && sprite.frameWidth && sprite.frameHeight) {
@@ -304,9 +320,11 @@ function updateInfo(){
   $('tv-info').textContent = text;
 }
 let currentUrl = null;
-async function load(url, keepCamera){
+async function load(url, keepCamera, indexingPoll){
   const seq = ++loadSeq;
   currentUrl = url;
+  if (indexingTimer) { clearTimeout(indexingTimer); indexingTimer = null; }
+  if (!indexingPoll) indexingPolls = 0;
   $('tv-info').textContent = L.loading;
   const res = await fetch(url);
   const json = await res.json().catch(() => null);
@@ -315,15 +333,27 @@ async function load(url, keepCamera){
   data = json;
   objects = (data.objects || []).slice().sort((a,b) => (a.x+a.y) - (b.x+b.y));
   selected = null;
+  resetFailedImages();
   $('tv-detail').textContent = data.status === 'empty' ? L.empty :
     data.status === 'corrupt' ? L.corrupt : '';
   const names = [...new Set(objects.map(o => o.name).filter(Boolean))].sort();
   $('tv-names').innerHTML = names.map(n =>
     '<option value="' + n.replace(/&/g,'&amp;').replace(/"/g,'&quot;') + '"></option>').join('');
   updateInfo();
-  // Žádné automatické živé překreslování: viewer ukazuje
-  // statický snímek města a nové uložení hráče se projeví
-  // až po ručním Obnovit (i po doběhnutí indexace DLC).
+  // Viewer ukazuje statický snímek města a nové uložení
+  // hráče se projeví až po ručním Obnovit. Jediná výjimka
+  // je indexace DLC: bez dodaného katalogu je první
+  // rozložení schematické a bez sprite cest, takže se
+  // stejné město samo znovu načte, dokud indexace běží.
+  // Jinak admin i user dashboard zůstanou bez spritů,
+  // i když index mezitím doběhne.
+  if (data.dlcIndexStatus === 'indexing' && indexingPolls < 720) {
+    indexingPolls++;
+    indexingTimer = setTimeout(() => {
+      indexingTimer = null;
+      if (seq === loadSeq && currentUrl === url) load(url, true, true);
+    }, 5000);
+  }
   if (keepCamera) draw(); else fit();
 }
 let loadSeq = 0;

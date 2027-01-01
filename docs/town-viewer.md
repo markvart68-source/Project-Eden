@@ -38,7 +38,9 @@ Sprite katalog a obrázky nejsou součástí Project Eden.
 sám přímo z DLC balíčků (Game/Menu/BuildDecoGame apod.):
 balíčky se při prvním otevření vieweru zaindexují na
 pozadí (dashboard na indexaci nečeká, UI stav ukazuje
-a samo se po doběhnutí znovu načte), sprite se najde podle
+a stejné město samo znovu načítá, dokud indexace běží;
+dřív selhané obrázky se při novém rozložení zkusí znovu),
+sprite se najde podle
 BSv2 názvu z gamescriptů včetně snow/flipped variant,
 `.rgb` (RGBA4444 i RGBA8888) a první rámec `.bcell`
 kompozice se dekódují vlastním dekodérem na PNG a výsledek
