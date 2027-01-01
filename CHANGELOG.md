@@ -34,6 +34,16 @@
 
 ### Fixed
 
+- TSTO `validateCode` now sends only `apikey` in query
+  parameters and `email`/`code` as a JSON body, like
+  `generateCode`; the documented query format returned
+  live HTTP 400 Missing email with `valid: false`, so
+  generated codes could not be verified. A non-success
+  HTTP status from `validateCode` is now treated as a
+  request error (the attempt is rolled back) instead
+  of an invalid code; a wrong code is HTTP 200 with
+  `valid: false`.
+
 - TSTO `generateCode` now sends only `apikey` in query
   parameters and `email`, `username`, `teamName` (only
   from `tsto_api_team` config) and `skipCooldown` as a
@@ -41,9 +51,7 @@
   Postman example; the documented query format returned
   live HTTP 400 after restart with no `partner=true` in
   the log. `sendCode` stays all-query (JSON/form bodies
-  return 400 Missing emailAddress) and `validateCode`
-  stays query per https://tsto.app/docs (the examples
-  page has no generate/validate example). Generate and
+  return 400 Missing emailAddress). Generate and
   validate error bodies are logged only redacted,
   without the API key, e-mail or code.
 

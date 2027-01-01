@@ -26,8 +26,12 @@
 //! formát 400 a vývojáři API i Postman příklad potvrzují:
 //! generateCode bere `apikey` v query a `email`,
 //! `username`, `teamName`, `skipCooldown` jako JSON body.
-//! validateCode zůstává podle dokumentace v query
-//! (`apikey`, `email`, `code`); příklady na
+//! Stejně tak validateCode bere jen `apikey` v query
+//! a `email`, `code` jako JSON body; dokumentace
+//! uvádí query, živý test 2027-01-01 ale pro query
+//! formát vrátil 400 Missing email s `valid: false`,
+//! zatímco JSON body odpovědělo 200 Incorrect
+//! authentication code. Příklady na
 //! https://tsto.app/docs/examples generate/validate
 //! neukazují. Branding e-mailu (Kind regards, …) určuje
 //! šablona TSTO a partner schválení klíče.
@@ -184,13 +188,16 @@ pub fn redacted_error_body(body: &str, secrets: &[&str]) -> String {
     text
 }
 
-/// Query parametry validateCode podle dokumentace.
-pub fn validate_code_params<'a>(
-    api_key: &'a str,
-    email: &'a str,
-    code: &'a str,
-) -> [(&'static str, &'a str); 3] {
-    [("apikey", api_key), ("email", email), ("code", code)]
+/// JSON body validateCode. `apikey` jde samostatně
+/// v query; `email` a `code` jsou body data jako u
+/// generateCode. Živý test 2027-01-01: query formát
+/// podle dokumentace vrací 400 Missing email, JSON
+/// body funguje.
+pub fn validate_code_body(email: &str, code: &str) -> Value {
+    serde_json::json!({
+        "email": email,
+        "code": code,
+    })
 }
 
 /// Query parametry wipeNotice (bez apikey, endpoint ho nemá).
@@ -432,7 +439,8 @@ pub async fn validate_code(state: &AppState, email: &str, code: &str) -> Result<
     }
     let response = client()
         .post(format!("{base}/api/auth/validateCode"))
-        .query(&validate_code_params(key, email, code.trim()))
+        .query(&[("apikey", key)])
+        .json(&validate_code_body(email, code.trim()))
         .timeout(std::time::Duration::from_secs(TIMEOUT_SECS))
         .send()
         .await
@@ -444,13 +452,15 @@ pub async fn validate_code(state: &AppState, email: &str, code: &str) -> Result<
     let body_text = response.text().await.unwrap_or_default();
     let data: Value = serde_json::from_str(&body_text).unwrap_or(Value::Null);
     let error_body = redacted_error_body(&body_text, &[key, email, code.trim()]);
-    if let Some(valid) = parse_validate_code_response(&data) {
-        // I neúspěšné HTTP s explicitním valid=false je
-        // odpověď „kód neplatí“, ne chyba sítě.
-        if status.is_success() || !valid {
-            return Ok(valid);
-        }
+    if status.is_success()
+        && let Some(valid) = parse_validate_code_response(&data)
+    {
+        return Ok(valid);
     }
+    // Neúspěšné HTTP je chyba požadavku (např. 400
+    // Missing email u špatného formátu), ne „kód
+    // neplatí“: pokus se volajícímu vrátí a nespálí se.
+    // Špatný kód TSTO vrací jako 200 s valid=false.
     if !status.is_success() {
         tracing::error!(%status, error_body = %error_body, "TSTO API validateCode odmítla");
         return Err(TstoError::Http(status.as_u16()));
@@ -589,10 +599,10 @@ mod tests {
             generate_code_body("a@b.cz", "homer", "Jiny Tym", false)["teamName"],
             json!("Jiny Tym")
         );
-        // validateCode zůstává podle dokumentace v query.
+        // validateCode: apikey v query, email/code JSON body.
         assert_eq!(
-            validate_code_params("key", "a@b.cz", "12345"),
-            [("apikey", "key"), ("email", "a@b.cz"), ("code", "12345")]
+            validate_code_body("a@b.cz", "12345"),
+            json!({"email": "a@b.cz", "code": "12345"})
         );
     }
 

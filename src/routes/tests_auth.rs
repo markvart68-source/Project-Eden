@@ -594,7 +594,7 @@ async fn tsto_mock(code: i64) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
                 let body = if request_text.contains("/api/auth/generateCode") {
                     "{\"status\":200,\"generated\":true,\"active\":true,\"replaced\":false,\"partner\":true,\"message\":\"Authentication code generated\",\"target\":\"email\",\"lasts\":120,\"delivery\":{\"requested\":\"email\",\"actual\":\"email\",\"sent\":true,\"attempts\":1,\"fallback\":false}}".to_owned()
                 } else if request_text.contains("/api/auth/validateCode") {
-                    let valid = request_text.contains(&format!("code={code}"));
+                    let valid = request_text.contains(&format!(r#""code":"{code}""#));
                     format!(
                         "{{\"status\":200,\"valid\":{valid},\"active\":false,\"message\":\"Authentication code validated\"}}"
                     )
@@ -1432,13 +1432,28 @@ async fn tsto_generate_mode_partner_code_validates_once() {
         .await;
         assert_eq!(status, expected, "code={code}");
     }
-    assert!(
-        requests
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|r| r.contains("/api/auth/validateCode?apikey="))
-    );
+    // validateCode: jen apikey v query, email/code JSON body.
+    let validate_requests: Vec<String> = requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.contains("/api/auth/validateCode"))
+        .cloned()
+        .collect();
+    assert!(!validate_requests.is_empty());
+    for request in &validate_requests {
+        let request_line = request.lines().next().unwrap_or_default();
+        assert!(
+            request_line.contains("/api/auth/validateCode?apikey="),
+            "{request}"
+        );
+        assert!(!request_line.contains("email="), "{request}");
+        assert!(!request_line.contains("code="), "{request}");
+        assert!(
+            request.contains(r#""email":"homer@example.cz""#),
+            "{request}"
+        );
+    }
     let audit = fx.state.db.list_audit_log(20).unwrap();
     assert!(
         audit.iter().any(

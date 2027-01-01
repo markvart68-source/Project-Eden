@@ -202,10 +202,16 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
     omezená na jednou za 10 minut na příjemce, nový kód
     platí 5 minut). Lokálně je jen značka poskytovatele
     `tsto_generate`, expirace podle `lasts` a limit
-    pokusů; ověření jde přes `validateCode` (podle
-    dokumentace query `apikey`, `email`, `code`; příklady
+    pokusů; ověření jde přes `validateCode` (jen
+    `apikey` v query, `email` a `code` jako JSON body;
+    dokumentace uvádí query, živý test 2027-01-01 ale
+    pro query formát vrátil 400 Missing email
+    s `valid: false`, JSON body odpovědělo 200
+    Incorrect authentication code; příklady
     generate/validate neukazují), správný kód značku
-    spotřebuje. Chybové tělo generate/validate se loguje
+    spotřebuje. Neúspěšné HTTP z validateCode je chyba
+    požadavku, ne neplatný kód, takže se pokus vrátí
+    a nespálí. Chybové tělo generate/validate se loguje
     jen redigované, bez klíče, e-mailu a kódu. SMTP a
     fallback kód se nemění, fallback se na 429 nepoužije.
   - `POST /api/account/wipeNotice` – upozornění na smazání
@@ -219,5 +225,5 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
   Pro `sendCode` to živě neplatí (JSON i form body 400
   Missing emailAddress, query funguje), pro
   `generateCode` naopak query formát živě vrátil 400,
-  takže generateCode posílá JSON body a validateCode
-  zůstává v query podle dokumentace.
+  takže generateCode i validateCode posílají JSON
+  body (jen `apikey` v query).
