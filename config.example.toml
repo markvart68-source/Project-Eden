@@ -267,6 +267,18 @@ daily_reward_donuts = 0
 # EN: only, no e-mails or MayhemIds; without land/level a player shows as
 # EN: level 1). false = section and API return no data.
 leaderboard_enabled = true
+# Výchozí režim user dashboardu pro hráče bez vlastní volby:
+# "simple" (výchozí, zjednodušený – účet, město, avatar,
+# přátelé, základní prohlížeč měst, žebříček, právní odkazy)
+# nebo "full" (navíc editor měn, editor města, historie
+# verzí a herní data). Hráč si režim přepíná v horní liště
+# user dashboardu; volba se drží v účtu a cookie a má
+# přednost před touhle hodnotou.
+# EN: Default user dashboard mode for players without their
+# EN: own choice: "simple" (default) or "full". Players switch
+# EN: in the user dashboard top bar; the choice is kept in the
+# EN: account and a cookie and wins over this value.
+userdash_default_mode = "simple"
 # Avatary hráčů: hráč si v user dashboardu nahraje vlastní
 # obrázek (PNG/JPEG/WebP, max. 1 MB) do data/<mayhemId>/
 # avatar.<ext>, server ho servíruje na GET /avatar/<mayhemId>

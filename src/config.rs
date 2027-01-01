@@ -106,6 +106,47 @@ impl BackupRemoteType {
     }
 }
 
+/// Režim user dashboardu: `simple` (zjednodušený, výchozí
+/// pro nové hráče) nechá účet, město, avatar, přátele,
+/// základní prohlížeč měst, žebříček a právní odkazy;
+/// `full` navíc ukáže editor měn, editor města, historii
+/// verzí a herní data. Hráč si režim přepíná sám (volba
+/// v účtu a cookie), `userdash_default_mode` v konfiguraci
+/// je jen výchozí hodnota pro hráče bez vlastní volby.
+/// Skrytí je jen vizuální – API oprávnění se nemění.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UserdashMode {
+    Simple,
+    Full,
+}
+
+impl std::str::FromStr for UserdashMode {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "simple" => Ok(Self::Simple),
+            "full" => Ok(Self::Full),
+            other => Err(format!("neznámý userdash režim {other:?}")),
+        }
+    }
+}
+
+impl UserdashMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Simple => "simple",
+            Self::Full => "full",
+        }
+    }
+
+    /// Režim z uložené hodnoty (účet/cookie); neplatná
+    /// hodnota znamená žádnou volbu.
+    pub fn parse_stored(value: Option<&str>) -> Option<Self> {
+        value.and_then(|v| v.parse().ok())
+    }
+}
+
 /// Režim autentizace čtení přátel a pozvánek (dávka 4):
 /// endpointy, které dřív četly seznam přátel/pozvánek jen
 /// podle ID v cestě bez tokenu. `log` (výchozí) = chybějící
@@ -350,6 +391,12 @@ pub struct Config {
     /// z land dat, žádné e-maily ani MayhemId). Výchozí true;
     /// false sekci i API žebříčku skryje (bez dat).
     pub leaderboard_enabled: bool,
+    /// Výchozí režim user dashboardu pro hráče bez vlastní
+    /// volby: `simple` (výchozí) nebo `full`. Hráč si režim
+    /// přepne v horní liště user dashboardu; volba se drží
+    /// v účtu a cookie a má přednost před touhle hodnotou.
+    /// Změna platí po restartu.
+    pub userdash_default_mode: UserdashMode,
     /// Avatary hráčů: true (výchozí) = hráč si v user
     /// dashboardu nahraje vlastní obrázek (`data/<mayhemId>/
     /// avatar.<ext>`), server ho servíruje na
@@ -887,6 +934,7 @@ impl Default for Config {
             welcome_donuts: 0,
             daily_reward_donuts: 0,
             leaderboard_enabled: true,
+            userdash_default_mode: UserdashMode::Simple,
             avatars_enabled: true,
             backup_remote_type: BackupRemoteType::Off,
             backup_remote_url: String::new(),
@@ -1359,6 +1407,9 @@ impl Config {
         if let Ok(v) = std::env::var("GSR_LEADERBOARD_ENABLED") {
             self.leaderboard_enabled = parse_env("GSR_LEADERBOARD_ENABLED", &v)?;
         }
+        if let Ok(v) = std::env::var("GSR_USERDASH_DEFAULT_MODE") {
+            self.userdash_default_mode = parse_env("GSR_USERDASH_DEFAULT_MODE", &v)?;
+        }
         if let Ok(v) = std::env::var("GSR_AVATARS_ENABLED") {
             self.avatars_enabled = parse_env("GSR_AVATARS_ENABLED", &v)?;
         }
@@ -1684,6 +1735,7 @@ mod tests {
         assert_eq!(c.welcome_donuts, 0);
         assert_eq!(c.daily_reward_donuts, 0);
         assert!(c.leaderboard_enabled);
+        assert_eq!(c.userdash_default_mode, UserdashMode::Simple);
         assert!(c.avatars_enabled);
         assert_eq!(c.backup_remote_type, BackupRemoteType::Off);
         assert!(c.backup_remote_url.is_empty());

@@ -4,6 +4,30 @@
 
 ### Added
 
+- Simple/full mode switch for the user dashboard: the top
+  bar switch (Czech/English, light/dark/auto unchanged)
+  keeps account, town, avatar, friends, basic town viewer,
+  leaderboard and legal links in simple mode and hides the
+  currency editor, town editor, town version history, game
+  data and advanced town-viewer controls in full mode only
+  (advanced APIs are not even loaded in simple mode). The
+  choice is stored in the player account
+  (`PlayerAccess.userdash_mode`) and the `dash_ud_mode`
+  cookie, so it carries between phone and computer;
+  account choice wins over the cookie, both win over the
+  new `userdash_default_mode = "simple"|"full"` config
+  (default `simple`, env `GSR_USERDASH_DEFAULT_MODE`).
+  Hiding is visual only: API permissions, rate limits,
+  audit, town backups and moderation are unchanged and
+  legal/safety actions (terms acceptance, avatar
+  moderation status, town import, logout, account
+  deletion) stay visible in both modes. On phones the
+  switch sits in the sticky top bar with at least 48 px
+  touch targets and no horizontal overflow at 390/320 px.
+  Mobile check also fixed the sticky top bar scrolling
+  away on phones (`overflow-x: clip` instead of `hidden`
+  on html/body in both dashboards).
+
 - Safe town load/save speedups: phase timing for town
   loading and saving including client body upload
   (`town_phase_duration_ms` by operation/phase, slow

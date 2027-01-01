@@ -750,7 +750,7 @@ body { min-height: 100dvh; }
 
 /* Mobilní audit všech stránek: sdílené fragmenty editoru,
    historie a town vieweru musí fungovat i v user dashboardu. */
-html, body { max-width: 100%; overflow-x: hidden; }
+html, body { max-width: 100%; overflow-x: clip; }
 img, canvas, pre, textarea { max-width: 100%; }
 .dash-row {
   display: flex;
@@ -867,4 +867,20 @@ input[type="file"] { width: 100%; min-width: 0; }
   .ud-row > label.btn { flex: none; }
   .ud-row > select { width: 100%; height: 48px; }
   .ud-row > .btn { min-height: 48px; }
+}
+
+/* Zjednodušený režim user dashboardu: pokročilé sekce a
+   pokročilé ovládání town vieweru (hledání, vrstvy) se
+   skryjí; účet, město, avatar, přátelé, základní viewer,
+   žebříček, právní odkazy a nebezpečná zóna zůstávají.
+   Skrytí je jen vizuální, API oprávnění se nemění. */
+body[data-ud-mode="simple"] .ud-advanced { display: none; }
+body[data-ud-mode="simple"] .tv-bar #tv-search,
+body[data-ud-mode="simple"] .tv-bar #tv-find,
+body[data-ud-mode="simple"] .tv-bar label { display: none; }
+.ud-mode-switch select { min-height: 48px; font-size: 1rem; }
+@media (max-width: 768px) {
+  .ud-mode-switch { flex: 1 1 100%; }
+  .ud-mode-switch label { flex: 1 1 9rem; }
+  .ud-mode-switch select { width: 100%; }
 }

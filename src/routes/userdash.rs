@@ -22,6 +22,20 @@
 //! pozadí (obrázek jen jako banner s překryvem), čeština/
 //! angličtina a světlý/tmavý režim přes cookies `dash_lang`
 //! a `dash_theme` (viz [`super::dashboard_ui`]).
+//!
+//! Režim dashboardu: zjednodušený (`simple`, výchozí pro
+//! nové hráče) nechá účet, město, avatar, přátele, základní
+//! prohlížeč měst, žebříček a právní odkazy; plný (`full`)
+//! navíc ukáže editor měn, editor města, historii verzí
+//! a herní data. Hráč si režim přepíná v horní liště
+//! (`POST /userdash/api/mode`), volba se drží v účtu
+//! (`PlayerAccess.userdash_mode`) a cookie `dash_ud_mode`;
+//! bez vlastní volby platí `userdash_default_mode`
+//! z konfigurace. Skrytí je jen vizuální – API oprávnění,
+//! rate limity, audit, zálohy města ani moderace se nemění
+//! a právní/bezpečnostní akce (přijetí podmínek, stav
+//! moderace avataru, import města, odhlášení, smazání
+//! účtu) jsou vidět v obou režimech.
 
 use askama::Template;
 use axum::Router;
@@ -43,6 +57,7 @@ use super::dashboard_api::{
 };
 use super::dashboard_ui::Ui;
 use crate::app::AppState;
+use crate::config::UserdashMode;
 use crate::db::UserRecord;
 
 /// Cookie user dashboardu s platností z konfigurace
@@ -75,6 +90,26 @@ fn render<T: Template>(template: T) -> Response {
 #[template(path = "userdash/userdash.html")]
 struct UserdashPage {
     ui: Ui,
+    /// Účinný režim dashboardu (`simple`/`full`).
+    mode: &'static str,
+}
+
+/// Cookie s volbou režimu user dashboardu (stejná životnost
+/// jako jazyk/vzhled; rozhodující je volba v účtu).
+pub const MODE_COOKIE: &str = "dash_ud_mode";
+
+/// Účinný režim hráče: volba v účtu (přenáší se mezi
+/// zařízeními) > cookie tohoto prohlížeče > výchozí režim
+/// z konfigurace provozovatele.
+fn resolve_mode(state: &AppState, headers: &HeaderMap, mayhem_id: &str) -> UserdashMode {
+    let account = state
+        .db
+        .player_access(mayhem_id)
+        .ok()
+        .and_then(|access| UserdashMode::parse_stored(access.userdash_mode.as_deref()));
+    account
+        .or_else(|| UserdashMode::parse_stored(cookie_value(headers, MODE_COOKIE).as_deref()))
+        .unwrap_or(state.config.userdash_default_mode)
 }
 
 #[derive(Template)]
@@ -113,11 +148,76 @@ fn user_from_cookie(state: &AppState, headers: &HeaderMap) -> Option<UserRecord>
 
 async fn index(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let ui = Ui::from_headers(&headers);
+    blocking(move || match user_from_cookie(&state, &headers) {
+        Some(user) => {
+            let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
+            let mode = resolve_mode(&state, &headers, &mayhem_id);
+            render(UserdashPage {
+                ui,
+                mode: mode.as_str(),
+            })
+        }
+        None => render(UnauthedPage { ui }),
+    })
+    .await
+}
+
+/// POST /userdash/api/mode – přepnutí režimu dashboardu
+/// (`{"mode": "simple"|"full"}`). Volba se uloží do účtu
+/// hráče (přenese se mezi telefonem a počítačem) i do
+/// cookie tohoto prohlížeče. Jen přihlášený hráč a vždy
+/// jen vlastní účet; cizí mayhemId v těle se ignoruje.
+async fn set_mode(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    let body = json_body(&body);
+    let Some(mode) = body
+        .get("mode")
+        .and_then(Value::as_str)
+        .and_then(|v| UserdashMode::parse_stored(Some(v)))
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"success": false, "error": "Mode must be simple or full"})),
+        )
+            .into_response();
+    };
     blocking(move || {
-        if user_from_cookie(&state, &headers).is_some() {
-            render(UserdashPage { ui })
-        } else {
-            render(UnauthedPage { ui })
+        let Some(user) = user_from_cookie(&state, &headers) else {
+            return not_logged_in();
+        };
+        let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
+        match state
+            .db
+            .set_userdash_mode(&mayhem_id, mode.as_str(), now_secs())
+        {
+            Ok(Some(_)) => {
+                let actor = format!(
+                    "player:{mayhem_id} ({})",
+                    user.user_name.clone().unwrap_or_default()
+                );
+                if let Err(err) = state.db.insert_audit_log(
+                    &actor,
+                    "player",
+                    "userdash_mode",
+                    &format!("mayhemId={mayhem_id} mode={}", mode.as_str()),
+                    now_secs(),
+                ) {
+                    tracing::error!(%err, "zápis do audit logu selhal");
+                }
+                (
+                    StatusCode::OK,
+                    [(
+                        header::SET_COOKIE,
+                        format!(
+                            "{MODE_COOKIE}={}; Path=/; Max-Age=31536000; SameSite=Lax{}",
+                            mode.as_str(),
+                            cookie_secure_suffix(&state)
+                        ),
+                    )],
+                    axum::Json(json!({"success": true, "mode": mode.as_str()})),
+                )
+                    .into_response()
+            }
+            _ => (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response(),
         }
     })
     .await
@@ -537,6 +637,8 @@ async fn get_account_info(State(state): State<AppState>, headers: HeaderMap) -> 
                 "tosVersion": tos_version,
                 "tosAccepted": tos_version
                     .is_none_or(|version| access.tos_accepted(version)),
+                "dashboardMode": resolve_mode(&state, &headers, &mayhem_id).as_str(),
+                "dashboardModeDefault": state.config.userdash_default_mode.as_str(),
             }))
             .into_response()
         }
@@ -1407,6 +1509,7 @@ pub fn router() -> Router<AppState> {
         .route("/revokeToken", post(logout_all))
         .route("/sendCode", post(send_code))
         .route("/getAccountInfo", get(get_account_info))
+        .route("/mode", post(set_mode))
         .route("/currencies", get(currencies))
         .route("/town-layout", get(town_layout))
         .route("/town-viewer/towns", get(town_viewer_towns))

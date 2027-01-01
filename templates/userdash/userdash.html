@@ -1,5 +1,16 @@
 {% extends "userdash/base.html" %}
 {% block title %}{{ ui.t.ud_account }}{% endblock %}
+{% block ud_mode %}{{ mode }}{% endblock %}
+{% block mode_switch %}
+  <div class="dash-prefs ud-mode-switch">
+    <label>{{ ui.t.ud_mode }}
+      <select id="ud-mode" onchange="setUdMode(this.value)">
+        <option value="simple"{% if mode == "simple" %} selected{% endif %}>{{ ui.t.ud_mode_simple }}</option>
+        <option value="full"{% if mode == "full" %} selected{% endif %}>{{ ui.t.ud_mode_full }}</option>
+      </select>
+    </label>
+  </div>
+{% endblock %}
 {% block content %}
 <section class="ud-hero">
   <img class="ud-avatar ud-avatar-img" id="avatar-img" alt="" hidden>
@@ -58,7 +69,7 @@
     </div>
   </section>
 
-  <section class="ud-card ud-card-wide">
+  <section class="ud-card ud-card-wide ud-advanced">
     <h2>{{ ui.t.ud_currencies }}</h2>
     <p class="ud-muted">{{ ui.t.ud_currencies_intro }}</p>
     <p class="dash-msg" id="ce-warning"></p>
@@ -99,14 +110,14 @@
     </div>
   </section>
 
-  <section class="ud-card ud-card-wide">
+  <section class="ud-card ud-card-wide ud-advanced">
     <h2>{{ ui.t.ud_town_editor }}</h2>
     <p class="ud-muted">{{ ui.t.ud_town_editor_intro }}</p>
     <script>window.TE_CONFIG = {mode: 'user'};</script>
     {% include "town_editor_fragment.html" %}
   </section>
 
-  <section class="ud-card ud-card-wide">
+  <section class="ud-card ud-card-wide ud-advanced">
     <h2>{{ ui.t.ud_town_history }}</h2>
     <p class="ud-muted">{{ ui.t.ud_town_history_intro }}</p>
     <script>window.TH_CONFIG = {mode: 'user'};</script>
@@ -168,7 +179,7 @@
     </div>
   </section>
 
-  <section class="ud-card ud-card-wide">
+  <section class="ud-card ud-card-wide ud-advanced">
     <h2>{{ ui.t.gamedata_title }}</h2>
     <p class="ud-muted">{{ ui.t.gamedata_intro }}</p>
     <div class="ud-row">
@@ -197,6 +208,15 @@
     <pre class="dash-pre" id="gd-detail"></pre>
   </section>
 
+  <section class="ud-card ud-card-wide">
+    <h2>{{ ui.t.ud_terms }}</h2>
+    <p class="ud-muted">
+      <a href="/public/terms{% if ui.lang == "en" %}?lang=en{% endif %}" target="_blank" rel="noopener">{{ ui.t.ud_terms }}</a>
+      ·
+      <a href="/public/privacy{% if ui.lang == "en" %}?lang=en{% endif %}" target="_blank" rel="noopener">{{ ui.t.ud_privacy }}</a>
+    </p>
+  </section>
+
   <section class="ud-card ud-card-wide ud-danger">
     <h2>{{ ui.t.ud_danger_zone }}</h2>
     <p class="ud-muted">{{ ui.t.ud_delete_intro }}</p>
@@ -209,6 +229,13 @@
 {% block scripts %}
 <script>
 function msg(t){ document.getElementById('msg').textContent = t; }
+const UD_SIMPLE = document.body.dataset.udMode === 'simple';
+async function setUdMode(mode){
+  const r = await api('/userdash/api/mode', {method:'POST', body: JSON.stringify({mode})});
+  if (r.ok) { location.reload(); return; }
+  msg((r.data && r.data.error) || r.text);
+  document.getElementById('ud-mode').value = UD_SIMPLE ? 'simple' : 'full';
+}
 function avatarImg(url, cls){
   return url ? `<img class="${cls || 'ud-avatar-small'}" src="${esc(url)}" alt="" loading="lazy">` : '';
 }
@@ -299,7 +326,7 @@ async function uploadTown(input){
   const res = await fetch('/userdash/api/uploadTown', {method:'POST', body: form});
   msg(await res.text());
   input.value = '';
-  if (res.ok) thLoad();
+  if (res.ok && !UD_SIMPLE) thLoad();
 }
 async function logout(){
   await api('/userdash/api/logout', {method:'POST', body:'{}'});
@@ -540,6 +567,9 @@ function tvSelectTown(select){
   tvHeading(town);
   window.tvLoad('/userdash/api/town-layout?mayhemId=' + encodeURIComponent(town.mayhemId));
 }
-loadAccount(); loadFriends(); loadTownViewerTowns(); loadLeaderboard(); loadCurrencies(); teLoad(); thLoad(); gdSearch(0);
+loadAccount(); loadFriends(); loadTownViewerTowns(); loadLeaderboard();
+// Pokročilé sekce (editor měn, editor města, historie,
+// herní data) se ve zjednodušeném režimu ani nenačítají.
+if (!UD_SIMPLE) { loadCurrencies(); teLoad(); thLoad(); gdSearch(0); }
 </script>
 {% endblock %}

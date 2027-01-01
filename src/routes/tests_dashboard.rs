@@ -995,6 +995,131 @@ async fn user_dashboard_account_and_town_flow() {
 }
 
 #[tokio::test]
+async fn user_dashboard_simple_mode_toggle() {
+    let fx = fixture();
+    let cookie = user_cookie(&fx.app, "homer@example.test").await;
+    let auth = [("cookie", cookie.as_str())];
+
+    // Nový hráč bez vlastní volby: výchozí zjednodušený režim
+    // z konfigurace, přepínač v horní liště, pokročilé sekce
+    // označené k skrytí a právní odkazy viditelné.
+    let response = call(&fx.app, "GET", "/userdash", &auth, Body::empty()).await;
+    let text = response.text();
+    assert!(text.contains(r#"<body data-ud-mode="simple">"#), "{text}");
+    assert!(text.contains(r#"id="ud-mode""#));
+    assert!(text.contains("Zjednodušený"));
+    assert!(text.contains("ud-card-wide ud-advanced"));
+    assert!(text.contains("/public/terms"));
+    assert!(text.contains("/public/privacy"));
+    assert!(text.contains("Nebezpečná zóna"));
+    // Pokročilé API se v simple režimu nenačítá.
+    assert!(text.contains("if (!UD_SIMPLE)"));
+
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/getAccountInfo",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.json()["dashboardMode"], "simple");
+    assert_eq!(response.json()["dashboardModeDefault"], "simple");
+
+    // Cookie volba platí, dokud hráč nemá volbu v účtu.
+    let with_cookie = format!("{cookie}; dash_ud_mode=full");
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash",
+        &[("cookie", with_cookie.as_str())],
+        Body::empty(),
+    )
+    .await;
+    assert!(response.text().contains(r#"<body data-ud-mode="full">"#));
+
+    // Přepnutí uloží volbu do účtu i cookie; cizí mayhemId
+    // v těle se ignoruje (mění se jen vlastní účet).
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/userdash/api/mode",
+        &auth,
+        json!({"mode": "full", "mayhemId": "222"}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.json()["mode"], "full");
+    assert!(response.set_cookie().contains("dash_ud_mode=full"));
+    assert_eq!(
+        fx.state
+            .db
+            .player_access("111")
+            .unwrap()
+            .userdash_mode
+            .as_deref(),
+        Some("full")
+    );
+    assert_eq!(
+        fx.state.db.player_access("222").unwrap().userdash_mode,
+        None
+    );
+
+    // Volba v účtu má přednost před cookie (jiné zařízení).
+    let with_cookie = format!("{cookie}; dash_ud_mode=simple");
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash",
+        &[("cookie", with_cookie.as_str())],
+        Body::empty(),
+    )
+    .await;
+    assert!(response.text().contains(r#"<body data-ud-mode="full">"#));
+
+    // Zpět na simple a neplatný režim / bez přihlášení.
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/userdash/api/mode",
+        &auth,
+        json!({"mode": "simple"}),
+    )
+    .await;
+    assert_eq!(response.json()["mode"], "simple");
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/userdash/api/mode",
+        &auth,
+        json!({"mode": "advanced"}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/userdash/api/mode",
+        &[],
+        json!({"mode": "full"}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+
+    // Skrytí je jen vizuální: API pokročilých sekcí dál
+    // funguje pro vlastní účet i ve zjednodušeném režimu.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/currencies",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn user_dashboard_friends_flow() {
     let fx = fixture();
     let homer = user_cookie(&fx.app, "homer@example.test").await;

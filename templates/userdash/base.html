@@ -7,9 +7,10 @@
 <link rel="icon" href="/dashboard/assets/favicon.ico">
 <link rel="stylesheet" href="/dashboard/assets/userdash.css">
 </head>
-<body>
+<body data-ud-mode="{% block ud_mode %}full{% endblock %}">
 <header class="ud-topbar">
   <a class="ud-brand" href="/userdash">Project Eden</a>
+  {% block mode_switch %}{% endblock %}
   {% include "dashboard/prefs.html" %}
 </header>
 <main class="ud-main">

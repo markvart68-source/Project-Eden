@@ -1171,7 +1171,7 @@ input, select, textarea { max-width: 100%; }
 
 /* Mobilní audit všech stránek: formuláře, tabulky a akce
    nesmí přetékat z karty ani zůstat schované za okrajem. */
-html, body { max-width: 100%; overflow-x: hidden; }
+html, body { max-width: 100%; overflow-x: clip; }
 img, canvas, pre, textarea { max-width: 100%; }
 body.sidebar-open { overflow: hidden; }
 .dash-row > label {

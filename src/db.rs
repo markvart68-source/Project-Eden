@@ -331,6 +331,13 @@ impl Database {
                 "avatar_moderated_at",
                 "ALTER TABLE PlayerAccess ADD COLUMN avatar_moderated_at INTEGER",
             ),
+            // Volba režimu user dashboardu hráče
+            // (`simple`/`full`, NULL = bez vlastní volby).
+            (
+                "PlayerAccess",
+                "userdash_mode",
+                "ALTER TABLE PlayerAccess ADD COLUMN userdash_mode TEXT",
+            ),
         ] {
             let exists: bool = conn.query_row(
                 &format!(
@@ -2473,7 +2480,7 @@ impl Database {
                 "SELECT mayhem_id, banned, ban_reason, banned_at, banned_by, whitelisted,
                         approval_status, moderated_by, moderated_at,
                         tos_version, tos_accepted_at, avatar_status,
-                        avatar_updated_at, avatar_moderated_by, avatar_moderated_at
+                        avatar_updated_at, avatar_moderated_by, avatar_moderated_at, userdash_mode
                  FROM PlayerAccess WHERE mayhem_id = ?1",
                 params![mayhem_id],
                 |row| {
@@ -2493,6 +2500,7 @@ impl Database {
                         avatar_updated_at: row.get(12)?,
                         avatar_moderated_by: row.get(13)?,
                         avatar_moderated_at: row.get(14)?,
+                        userdash_mode: row.get(15)?,
                     })
                 },
             )
@@ -2510,7 +2518,7 @@ impl Database {
             "SELECT mayhem_id, banned, ban_reason, banned_at, banned_by, whitelisted,
                     approval_status, moderated_by, moderated_at,
                         tos_version, tos_accepted_at, avatar_status,
-                        avatar_updated_at, avatar_moderated_by, avatar_moderated_at
+                        avatar_updated_at, avatar_moderated_by, avatar_moderated_at, userdash_mode
              FROM PlayerAccess",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -2530,6 +2538,7 @@ impl Database {
                 avatar_updated_at: row.get(12)?,
                 avatar_moderated_by: row.get(13)?,
                 avatar_moderated_at: row.get(14)?,
+                userdash_mode: row.get(15)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -2674,6 +2683,30 @@ impl Database {
                  avatar_status = ?2, avatar_moderated_by = ?3,
                  avatar_moderated_at = ?4, updated_at = ?4",
             params![mayhem_id, status, actor, now],
+        )?;
+        Ok(Some(self.player_access(mayhem_id)?))
+    }
+
+    /// Uloží volbu režimu user dashboardu hráče
+    /// (`simple`/`full`), aby se přenesla mezi zařízeními.
+    /// Neplatný režim vrací `None`. Ban, whitelist,
+    /// schválení, TOS ani avatar se nemění.
+    pub fn set_userdash_mode(
+        &self,
+        mayhem_id: &str,
+        mode: &str,
+        now: i64,
+    ) -> Result<Option<PlayerAccess>, DbError> {
+        if !matches!(mode, "simple" | "full") {
+            return Ok(None);
+        }
+        self.lock().execute(
+            "INSERT INTO PlayerAccess
+                 (mayhem_id, banned, whitelisted, userdash_mode, updated_at)
+             VALUES (?1, 0, 0, ?2, ?3)
+             ON CONFLICT(mayhem_id) DO UPDATE SET
+                 userdash_mode = ?2, updated_at = ?3",
+            params![mayhem_id, mode, now],
         )?;
         Ok(Some(self.player_access(mayhem_id)?))
     }
@@ -3371,6 +3404,10 @@ pub struct PlayerAccess {
     pub avatar_moderated_by: Option<String>,
     /// Unix sekundy poslední moderace avataru.
     pub avatar_moderated_at: Option<i64>,
+    /// Volba režimu user dashboardu hráče (`simple`/`full`);
+    /// `None` = hráč si ještě nevybral, platí cookie nebo
+    /// výchozí režim z konfigurace.
+    pub userdash_mode: Option<String>,
 }
 
 impl Default for PlayerAccess {
@@ -3391,6 +3428,7 @@ impl Default for PlayerAccess {
             avatar_updated_at: None,
             avatar_moderated_by: None,
             avatar_moderated_at: None,
+            userdash_mode: None,
         }
     }
 }
@@ -3713,6 +3751,7 @@ CREATE TABLE IF NOT EXISTS PlayerAccess (
     avatar_updated_at INTEGER,
     avatar_moderated_by TEXT,
     avatar_moderated_at INTEGER,
+    userdash_mode TEXT,
     updated_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS PlayerLogins (

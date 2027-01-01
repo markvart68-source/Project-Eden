@@ -559,6 +559,11 @@ pub struct Texts {
     pub ud_town_history_intro: &'static str,
     pub ud_town_editor: &'static str,
     pub ud_town_editor_intro: &'static str,
+    pub ud_mode: &'static str,
+    pub ud_mode_simple: &'static str,
+    pub ud_mode_full: &'static str,
+    pub ud_terms: &'static str,
+    pub ud_privacy: &'static str,
     pub msg_error: &'static str,
     pub msg_done_affected: &'static str,
     pub msg_of: &'static str,
@@ -1070,6 +1075,11 @@ pub static CS: Texts = Texts {
     ud_town_history_intro: "Dřívější verze tvého města z herních uložení, importů a editorů. Obnovou se vrátíš k vybrané verzi; současné město se před ní zálohuje, takže obnovu jde vrátit zpět. Obnovuj mimo hru – když jsi právě ve hře, klient může obnovené město při dalším uložení přepsat.",
     ud_town_editor: "Inventář a questy",
     ud_town_editor_intro: "Přidávej a odebírej budovy a postavy ve vlastním inventáři, upravuj questy a kolekce. Názvy pocházejí z DLC slovníků; neznámé ID vyžaduje potvrzení navíc. Před každou úpravou se město zálohuje. Když jsi právě ve hře, klient může úpravu při dalším uložení města přepsat, proto úpravy dělej mimo hru.",
+    ud_mode: "Režim",
+    ud_mode_simple: "Zjednodušený",
+    ud_mode_full: "Plný",
+    ud_terms: "Podmínky používání",
+    ud_privacy: "Zásady soukromí",
     msg_error: "Chyba: ",
     msg_done_affected: "Hotovo: dotčeno ",
     msg_of: " z ",
@@ -1581,6 +1591,11 @@ pub static EN: Texts = Texts {
     ud_town_history_intro: "Earlier versions of your town from game saves, imports and editors. Restoring returns to the selected version; your current town is backed up first, so the restore can be undone. Restore while out of the game – if you are in the game right now, the client may overwrite the restored town on the next save.",
     ud_town_editor: "Inventory & quests",
     ud_town_editor_intro: "Add and remove buildings and characters in your own inventory, edit quests and collections. Names come from the DLC dictionaries; an unknown ID needs extra confirmation. The town is backed up before every change. If you are in the game right now, the client may overwrite the change on the next town save, so make changes while out of the game.",
+    ud_mode: "Mode",
+    ud_mode_simple: "Simple",
+    ud_mode_full: "Full",
+    ud_terms: "Terms of Use",
+    ud_privacy: "Privacy Policy",
     msg_error: "Error: ",
     msg_done_affected: "Done: affected ",
     msg_of: " of ",
@@ -1762,11 +1777,17 @@ mod tests {
                 "{name}"
             );
             assert!(css.contains(".currency-table"), "{name}");
-            assert!(css.contains("overflow-x: hidden"), "{name}");
+            // overflow-x: clip (ne hidden) ořízne přetékání,
+            // ale nerozbije sticky horní lištu na telefonu.
+            assert!(css.contains("overflow-x: clip"), "{name}");
         }
         let userdash_css =
             std::fs::read_to_string(root.join("assets/userdash.css")).expect("read userdash css");
         assert!(userdash_css.contains(".dash-row {"), "{userdash_css}");
+        assert!(
+            userdash_css.contains("body[data-ud-mode=\"simple\"] .ud-advanced"),
+            "{userdash_css}"
+        );
         assert!(
             userdash_css.contains(".ud-row > input, .ud-row > select, .ud-row > .btn,"),
             "{userdash_css}"
