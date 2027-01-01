@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Dev build 2027-01-02 (018d3b6) z větve dev: town
+viewer jako podstránka pod tlačítkem v admin
+i user dashboardu.
+
 ### Changed
 
 - Town viewer is now a subpage behind a button in both
