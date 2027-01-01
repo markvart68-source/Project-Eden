@@ -276,7 +276,12 @@ fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             delegated.extend(args.iter().cloned());
             crate::db_cli::handle_cli_args(&delegated).unwrap_or(2)
         }
-        "town" if args.get(1).map(String::as_str) == Some("analyze") => {
+        "town"
+            if matches!(
+                args.get(1).map(String::as_str),
+                Some("analyze" | "softlock")
+            ) =>
+        {
             if args
                 .get(2)
                 .is_some_and(|a| matches!(a.as_str(), "--help" | "-h"))
@@ -284,7 +289,7 @@ fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 let _ = write!(
                     out,
                     "{}",
-                    commands::render_help(&["town", "analyze"], english)
+                    commands::render_help(&["town", args[1].as_str()], english)
                 );
                 return 0;
             }
@@ -1638,6 +1643,16 @@ fn cmd_event_restore(config: &Config, out: &mut dyn Write) -> i32 {
             format!(", balíček {}", restore.title_screen_package)
         }
     );
+    let _ = writeln!(out, "Checklist obnovy eventu:");
+    for item in restore.checklist(now, config.mods_enabled) {
+        let mark = match item.status {
+            "ok" => "✓",
+            "warn" => "!",
+            "missing" => "✗",
+            _ => "○",
+        };
+        let _ = writeln!(out, "  {mark} {}: {}", item.key, item.detail);
+    }
     if restore.issues.is_empty() { 0 } else { 1 }
 }
 

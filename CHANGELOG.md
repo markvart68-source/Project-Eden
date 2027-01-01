@@ -4,6 +4,24 @@
 
 ### Added
 
+- Event restore checklist in the admin dashboard Event
+  section, in `event restore` CLI output and as
+  `checklist` in the dashboard JSON: descriptor
+  validity, catalog window, act data, prize track
+  thresholds, rush/spawn rates, shop cleanup, quest
+  cleanup, Past Event Items and title screen policy.
+  The server only judges the descriptor; `manual`
+  items must be verified by the operator in their DLC
+  data and the real client.
+- Tutorial softlock checks for towns
+  (`town softlock <path>|--player <mayhemId>`,
+  read-only): decode/id, level vs `tutorialComplete`,
+  unique instance IDs, job references to existing
+  characters/buildings, quest objective counts, and
+  in the tutorial Sky Finger/NewHorizons quests and
+  myPad jobs without Homer in town. The minimal
+  new-player template town passes all checks.
+
 - EU legal templates for public mode: Czech and English
   Terms of Use and Privacy Policy in `docs/legal/`, served
   at `/public/terms` and `/public/privacy` (`?lang=en` for

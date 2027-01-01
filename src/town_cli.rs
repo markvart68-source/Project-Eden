@@ -16,10 +16,13 @@ Analyzátor města Project Eden
 Použití:
   project-eden-server town analyze <cesta-k-městu.land>
   project-eden-server town analyze --player <mayhemId> [--config <config.toml>]
+  project-eden-server town softlock <cesta-k-městu.land>
+  project-eden-server town softlock --player <mayhemId> [--config <config.toml>]
   project-eden-server <config.toml> town analyze --player <mayhemId>
 
 Příkazy:
   analyze   Statistiky města a zdravotní kontroly (jen čtení)
+  softlock  Softlock kontroly tutorialu a počátečních questů (jen čtení)
   help      Tato nápověda
 
 Bez --config se použije config.toml v aktuálním adresáři.
@@ -66,14 +69,14 @@ fn run(args: &[String], config_path: PathBuf, out: &mut dyn Write, err: &mut dyn
         let _ = write!(out, "{HELP}");
         return 0;
     }
-    if command != "analyze" {
+    if !matches!(command, "analyze" | "softlock") {
         let _ = writeln!(err, "Neznámý příkaz: {command}\n\n{HELP}");
         return 2;
     }
     let rest = &args[1..];
     let path = if let Some(pos) = rest.iter().position(|arg| arg == "--player") {
         let Some(mayhem_id) = rest.get(pos + 1) else {
-            let _ = writeln!(err, "Použití: town analyze --player <mayhemId>");
+            let _ = writeln!(err, "Použití: town {command} --player <mayhemId>");
             return 2;
         };
         // MayhemId jde do cesty – povol jen bezpečné znaky.
@@ -99,7 +102,7 @@ fn run(args: &[String], config_path: PathBuf, out: &mut dyn Write, err: &mut dyn
     } else if let Some(path) = rest.first() {
         PathBuf::from(path)
     } else {
-        let _ = writeln!(err, "Použití: town analyze <cesta> | --player <mayhemId>");
+        let _ = writeln!(err, "Použití: town {command} <cesta> | --player <mayhemId>");
         return 2;
     };
 
@@ -110,6 +113,22 @@ fn run(args: &[String], config_path: PathBuf, out: &mut dyn Write, err: &mut dyn
             return 1;
         }
     };
+    if command == "softlock" {
+        let checks = crate::tutorial_softlock::softlock_checks(&bytes);
+        for check in &checks {
+            let mark = match check.status {
+                "ok" => "✓",
+                "warn" => "!",
+                _ => "✗",
+            };
+            let _ = writeln!(out, "{mark} {}: {}", check.key, check.detail);
+        }
+        return if crate::tutorial_softlock::has_softlock_error(&checks) {
+            1
+        } else {
+            0
+        };
+    }
     let analysis = analyze_town(&bytes);
     print_analysis(&analysis, out);
     match analysis.status {

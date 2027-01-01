@@ -200,3 +200,48 @@ also shown in the overview, but visual verification still
 needs the real client
 with complete DLC. An invalid descriptor never activates and
 reports its issues in the dashboard, CLI and `config validate`.
+
+## Checklist obnovy eventu
+
+Dashboard Event i `event restore` ukazují checklist
+obnovy eventu podle zkušeností z historických eventů.
+Server hodnotí jen deskriptor; položky `manual` musí
+provozovatel ověřit ve svých DLC datech a v reálném
+klientovi, server gamescript sémantiku nehádá:
+
+- `descriptor` – deskriptor je platný a aktivuje se,
+- `catalog_window` – herní čas leží v katalogovém
+  okně eventu,
+- `acts` – data aktů a jejich gameplay položky,
+- `prize_track` – prahy prize tracku a jejich
+  gameplay položky,
+- `rush_spawn_rates` – rush/spawn rates v gameplay
+  položkách, jinak ruční ověření v DLC datech,
+- `shop_cleanup` – po eventu mají bundle a kategorie
+  eventu zmizet z obchodu (ruční ověření),
+- `quest_cleanup` – po eventu nemají zůstávat
+  nedokončitelné questy eventu (ruční ověření),
+- `past_event_items` – přesun předmětů z minulých
+  eventů do Past Event Items (ruční ověření),
+- `title_screen` – politika title screenu a
+  referenční menu balíček eventu.
+
+Stav položky je `ok`, `warn`, `missing` nebo
+`manual`; checklist je i v JSON přehledu dashboardu
+jako `checklist`.
+
+## Softlock kontroly tutorialu
+
+`project-eden-server town softlock <cesta>` (nebo
+`--player <mayhemId>`) ověří město na softlocky
+tutorialu a počátečních questů, jen ke čtení:
+dekódovatelnost a id, úroveň vůči
+`tutorialComplete`, unikátní instance ID, reference
+jobů na existující postavy a budovy, konzistentní
+počet cílů questů a v tutorialu (level 1, tutorial
+nedokončený) Sky Finger/NewHorizons questy pro
+pozdější level a myPad joby bez Homera ve městě.
+Minimální template město nového hráče všemi
+kontrolami prochází; questy a joby tutorialu si
+klient vytvoří sám z DLC dat. Exit kód 1 znamená
+softlock chybu, varování exit kód nemění.

@@ -267,6 +267,15 @@ pub const COMMANDS: &[CommandSpec] = &[
     cmd!(
         "Města",
         "Towns",
+        ["town", "softlock"],
+        "town softlock <cesta>|--player <mayhemId> [--config <config.toml>]",
+        "Softlock kontroly tutorialu a počátečních questů města, jen čtení.",
+        "Tutorial and early-quest softlock checks for a town, read-only.",
+        "project-eden-server town softlock --player 123"
+    ),
+    cmd!(
+        "Města",
+        "Towns",
         ["town", "export"],
         "town export --player <mayhemId> --output <soubor.land> [--config <config.toml>]",
         "Zkopíruje město hráče do souboru; existující soubor nepřepíše bez --yes.",

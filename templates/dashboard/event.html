@@ -80,6 +80,10 @@ function renderRestore(restore){
       (restore.titleScreen.edenModSuppressed ? ', Eden mod suppressed' : '') + ')',
   ];
   if ((restore.issues || []).length) lines.push('issues: ' + restore.issues.join('; '));
+  const marks = {ok: '✓', warn: '!', missing: '✗', manual: '○'};
+  for (const item of restore.checklist || []) {
+    lines.push((marks[item.status] || '?') + ' ' + item.key + ': ' + item.detail);
+  }
   el.innerHTML = lines.map(line => '<div>' + esc(line) + '</div>').join('');
 }
 async function loadEvents(){
