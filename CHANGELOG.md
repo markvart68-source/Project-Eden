@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+Dev build 2027-01-01 (2a16ebf) z větve dev: módy
+discovery/linter/title screen ověření.
+
 ### Fixed
 
 - Mods: SystemMenus discovery now serves the merged
