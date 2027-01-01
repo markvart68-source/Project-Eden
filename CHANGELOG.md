@@ -46,6 +46,20 @@
 ### Dev build
 
 - Dev build 2027-01-01 from dev commit
+  `303cdbe01631dea93f4dec82d8bec5f8cdabd055`:
+  `Project-Eden-dev-2027-01-01-303cdbe-windows-x64.zip`
+  (SHA256
+  `c823391549d392e96c5627db808af3d7e86430806b0b9d7b959faa43ef39de99`).
+  Server tests 500/500, package content verified.
+  Mods research follow-up: atomic package + index
+  groups, loop breaker only for override downloads,
+  dashboard discovery/merged/last downloads/blocked
+  groups, event suppression for every mod, entry `0`
+  validation and minimal title screen package merge.
+  This is a dev build on the dev branch, not an alpha
+  release; main and the alpha version are unchanged.
+
+- Dev build 2027-01-01 from dev commit
   `249673d0e8481df16bf09b3a889671b706ebbe08`:
   `Project-Eden-dev-2027-01-01-249673d-windows-x64.zip`
   (SHA256
