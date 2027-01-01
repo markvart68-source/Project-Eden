@@ -20,14 +20,14 @@
     <div class="ud-field">
       <label for="new-username">{{ ui.t.col_username }}</label>
       <div class="ud-row">
-        <input id="new-username" type="text" placeholder="{{ ui.t.ud_new_username_ph }}">
+        <input id="new-username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="{{ ui.t.ud_new_username_ph }}">
         <button class="btn" onclick="changeUsername()">{{ ui.t.ud_change_username }}</button>
       </div>
     </div>
     <div class="ud-field">
       <label for="new-email">{{ ui.t.email }}</label>
       <div class="ud-row">
-        <input id="new-email" type="email" placeholder="{{ ui.t.ud_new_email_ph }}">
+        <input id="new-email" type="email" autocomplete="email" inputmode="email" autocapitalize="none" spellcheck="false" placeholder="{{ ui.t.ud_new_email_ph }}">
         <button class="btn" onclick="changeEmail()">{{ ui.t.ud_change_email }}</button>
       </div>
     </div>
@@ -67,14 +67,14 @@
         <th></th><th>{{ ui.t.currency_amount }}</th><th>{{ ui.t.currency_amount }}</th><th></th>
       </tr></thead><tbody>
         <tr><td>{{ ui.t.col_donuts }}</td><td id="ce-donuts">–</td>
-          <td><input id="ce-donuts-amount" type="number" min="0" step="1"></td>
+          <td><input id="ce-donuts-amount" type="number" inputmode="numeric" min="0" step="1"></td>
           <td>
             <button class="btn btn-small" onclick="currencyChange('donuts','set')">{{ ui.t.set }}</button>
             <button class="btn btn-small" onclick="currencyChange('donuts','add')">{{ ui.t.add }}</button>
             <button class="btn btn-secondary btn-small" onclick="currencyChange('donuts','subtract')">{{ ui.t.remove }}</button>
           </td></tr>
         <tr><td>{{ ui.t.money }}</td><td id="ce-money">–</td>
-          <td><input id="ce-money-amount" type="number" min="0" step="1"></td>
+          <td><input id="ce-money-amount" type="number" inputmode="numeric" min="0" step="1"></td>
           <td>
             <button class="btn btn-small" onclick="currencyChange('money','set')">{{ ui.t.set }}</button>
             <button class="btn btn-small" onclick="currencyChange('money','add')">{{ ui.t.add }}</button>
@@ -142,7 +142,7 @@
   <section class="ud-card ud-card-wide">
     <h2>{{ ui.t.ud_friends }}</h2>
     <div class="ud-row">
-      <input id="friend-search" type="text" placeholder="{{ ui.t.ud_friend_search_ph }}">
+      <input id="friend-search" type="search" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="search" placeholder="{{ ui.t.ud_friend_search_ph }}">
       <button class="btn" onclick="searchFriend()">{{ ui.t.search }}</button>
     </div>
     <div class="ud-search-result" id="search-result" hidden></div>
@@ -181,7 +181,7 @@
         <option value="quests">{{ ui.t.gamedata_quests }}</option>
         <option value="currencies">{{ ui.t.gamedata_currencies }}</option>
       </select>
-      <input id="gd-q" type="search" placeholder="{{ ui.t.gamedata_search_ph }}">
+      <input id="gd-q" type="search" autocomplete="off" enterkeyhint="search" placeholder="{{ ui.t.gamedata_search_ph }}">
       <button class="btn btn-small" onclick="gdSearch(0)">{{ ui.t.search }}</button>
       <button class="btn btn-secondary btn-small" onclick="gdSearch(Math.max(0, gdOffset - gdLimit))">{{ ui.t.prev }}</button>
       <button class="btn btn-secondary btn-small" onclick="gdSearch(gdOffset + gdLimit)">{{ ui.t.next }}</button>

@@ -1,5 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Roboto:ital,wght@0,100..900;1,100..900&display=swap');
-
+/* Bez externích fontů/CDN: systémový font drží CSP i offline provoz. */
 * {
   margin: 0;
   padding: 0;
@@ -7,7 +6,7 @@
 }
 
 :root {
-  font-family: "Roboto", sans-serif;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   font-size: 16px;
   line-height: 1.5;
   font-weight: 400;
@@ -1066,4 +1065,106 @@ textarea:disabled {
 .gd-sprite-source {
   color: var(--muted);
   font-size: 0.75rem;
+}
+
+
+/* Mobilní responzivita 2026: mobile-first dotykové cíle,
+   container queries, fluidní typografie, safe-area a dvh.
+   Bez externích CDN; vše zůstává v jednom lokálním CSS. */
+html { scroll-behavior: smooth; }
+body { min-height: 100dvh; }
+.sidebar { height: 100dvh; }
+.content-container { container-type: inline-size; }
+.content-wrapper {
+  padding: clamp(0.75rem, 2.5vw, 2rem);
+  padding-bottom: calc(clamp(0.75rem, 2.5vw, 2rem) + env(safe-area-inset-bottom));
+}
+.content-wrapper h1, .page-header h1 { font-size: clamp(1.35rem, 4vw, 2rem); line-height: 1.2; }
+button, input, select, textarea, .navbar-item a, .logout-button {
+  min-height: 48px;
+  font-size: 1rem;
+  touch-action: manipulation;
+}
+button, .navbar-item a, .logout-button { min-width: 48px; }
+input, select, textarea { max-width: 100%; }
+.dash-row > input, .dash-row > select, .search-controls > input { flex: 1 1 12rem; min-width: 0; }
+.stats-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); }
+.actions-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr)); }
+.stat-card, .actions-section, .content-section { container-type: inline-size; }
+@container (max-width: 34rem) {
+  .stats-grid, .actions-grid { grid-template-columns: 1fr; }
+  .stat-card { align-items: flex-start; text-align: left; }
+  .form-row, .form-actions, .dash-row { align-items: stretch; }
+  .form-actions > *, .dash-row > button { flex: 1 1 10rem; }
+}
+@container (min-width: 70rem) {
+  .stats-grid { grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); }
+}
+.table-wrapper, .table-container, .db-table-wrap, .dash-table {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable;
+}
+.dash-table th, .dash-table td { overflow-wrap: anywhere; }
+.dash-prefs select { min-height: 48px; }
+.menu-toggle { gap: 0.4rem; padding: 0 1rem; border-radius: 999px; width: auto; height: 48px; }
+@media (hover: none) {
+  .stat-card:hover, .navbar-item a:hover, button:hover { transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+@media (max-width: 768px) {
+  .menu-toggle {
+    display: inline-flex;
+    top: auto;
+    right: max(1rem, env(safe-area-inset-right));
+    bottom: calc(1rem + env(safe-area-inset-bottom));
+  }
+  .sidebar {
+    width: 100%;
+    max-height: min(86dvh, 46rem);
+    overflow-y: auto;
+    padding: 0.75rem max(0.75rem, env(safe-area-inset-right))
+      calc(0.75rem + env(safe-area-inset-bottom))
+      max(0.75rem, env(safe-area-inset-left));
+    border-radius: 1rem 1rem 0 0;
+    box-shadow: 0 -0.75rem 2rem rgba(0, 0, 0, 0.35);
+    visibility: hidden;
+  }
+  .sidebar.active { visibility: visible; }
+  .sidebar-header { display: block; padding: 0.25rem 0.5rem 0.75rem; margin-bottom: 0.5rem; }
+  .navbar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    overflow: visible;
+    padding: 0;
+  }
+  .navbar-item a {
+    flex-direction: row;
+    justify-content: flex-start;
+    min-height: 48px;
+    padding: 0.65rem 0.75rem;
+    font-size: 0.95rem;
+    white-space: normal;
+  }
+  .navbar-item a span { display: inline; overflow-wrap: anywhere; }
+  .dash-prefs { margin: 0.75rem 0; }
+  .dash-prefs label { flex: 1 1 9rem; }
+  .dash-prefs select { width: 100%; }
+  .logout-button { display: flex; width: 100%; margin: 0; justify-content: center; }
+  .content-container { margin-bottom: 0; }
+  .content-wrapper { padding-bottom: calc(5.5rem + env(safe-area-inset-bottom)); }
+  .form-row, .form-actions { padding-inline: 0; }
+  .form-row input, .form-row select, .form-row textarea,
+  .search-controls input, .search-controls select { width: 100%; }
+  .dash-table th, .dash-table td { padding: 0.55rem 0.65rem; }
+}
+@media (max-width: 340px) {
+  .navbar { grid-template-columns: 1fr; }
+  .actions-grid { grid-template-columns: 1fr 1fr; }
+  .action-button { min-height: 5.5rem; }
 }

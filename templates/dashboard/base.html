@@ -2,7 +2,7 @@
 <html lang="{{ ui.lang }}" data-theme="{{ ui.theme }}">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>Dashboard | {% block title %}{{ ui.t.nav_general }}{% endblock %}</title>
 <link rel="stylesheet" href="/dashboard/assets/dashboard.css">
 <style>
@@ -13,7 +13,8 @@
 </style>
 </head>
 <body>
-<nav class="sidebar">
+<button class="menu-toggle" type="button" aria-controls="dashboard-nav" aria-expanded="false" aria-label="{{ ui.t.nav_menu }}" onclick="toggleDashboardNav()"><span aria-hidden="true">☰</span><span>{{ ui.t.nav_menu }}</span></button>
+<nav class="sidebar" id="dashboard-nav" aria-label="{{ ui.t.nav_menu }}">
   <div class="sidebar-header"><h1>Server Admin</h1></div>
   <ul class="navbar">
     <li class="navbar-item" data-staff-only><a href="/dashboard"><span>{{ ui.t.nav_general }}</span></a></li>
@@ -96,6 +97,25 @@ window.DASH_ROLE = fetch('/dashboard/api/security/status')
     }
     return role;
   }).catch(() => null);
+function toggleDashboardNav(force) {
+  const nav = document.getElementById('dashboard-nav');
+  const button = document.querySelector('.menu-toggle');
+  const open = typeof force === 'boolean' ? force : !nav.classList.contains('active');
+  nav.classList.toggle('active', open);
+  document.body.classList.toggle('sidebar-open', open);
+  button.setAttribute('aria-expanded', String(open));
+}
+document.querySelectorAll('#dashboard-nav a').forEach(a =>
+  a.addEventListener('click', () => toggleDashboardNav(false)));
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') toggleDashboardNav(false);
+});
+document.addEventListener('click', e => {
+  if (document.body.classList.contains('sidebar-open') &&
+      !e.target.closest('#dashboard-nav') && !e.target.closest('.menu-toggle')) {
+    toggleDashboardNav(false);
+  }
+});
 async function adminLogout(){
   await fetch('/dashboard/logout', {method:'POST'});
   location.href = '/dashboard';

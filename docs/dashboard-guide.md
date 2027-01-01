@@ -109,3 +109,21 @@ a automatický režim podle systému. Volby se ukládají do cookies
 klíče pro češtinu i angličtinu a platné odkazy ze šablon.
 Obsah logů, audit logu a některé chybové odpovědi API zůstávají
 v původním jazyce serveru.
+
+
+## Mobilní použití
+
+Admin i user dashboard jsou responzivní bez externích CDN.
+Na úzkém displeji se admin menu otevírá tlačítkem **Menu**
+jako spodní panel s popisky, přepínači jazyka/vzhledu a
+odhlášením; zavře se výběrem položky, klepnutím mimo nebo
+klávesou Escape. Tabulky se posouvají uvnitř karty, formuláře
+a akce se skládají pod sebe a tlačítka, odkazy menu a vstupy
+mají nejméně 48 px dotykovou výšku. Rozložení používá
+container queries podle šířky obsahu, fluidní velikosti přes
+`clamp()`, dynamické jednotky viewportu a safe-area okraje
+telefonů s výřezem. Animace respektují
+`prefers-reduced-motion`; světlý, tmavý i automatický režim
+a čeština/angličtina zůstávají beze změny. V user dashboardu
+mají vstupy pro uživatelské jméno, e-mail, hledání a měny
+odpovídající mobilní klávesnice a autocomplete.

@@ -12,7 +12,7 @@
 }
 
 :root {
-  font-family: "Roboto", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   font-size: 16px;
   line-height: 1.5;
   font-weight: 400;
@@ -674,4 +674,76 @@ textarea:disabled {
 .gd-sprite-source {
   color: var(--muted);
   font-size: 0.75rem;
+}
+
+
+/* Mobilní responzivita 2026: container queries, fluidní
+   typografie, 48px dotykové cíle, safe-area a dvh. */
+html { scroll-behavior: smooth; }
+body { min-height: 100dvh; }
+.ud-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  padding-inline: max(1rem, env(safe-area-inset-left)) max(1rem, env(safe-area-inset-right));
+}
+.ud-brand, .dash-prefs select, .btn, input, select, textarea {
+  min-height: 48px;
+  font-size: 1rem;
+  touch-action: manipulation;
+}
+.ud-brand { display: inline-flex; align-items: center; }
+.btn { min-width: 48px; white-space: normal; text-align: center; }
+.btn-small { min-height: 48px; padding-inline: 0.9rem; }
+.ud-main {
+  container-type: inline-size;
+  padding: clamp(0.75rem, 3vw, 1.5rem) clamp(0.65rem, 3vw, 1rem)
+    calc(2rem + env(safe-area-inset-bottom));
+}
+.ud-hero h1 { font-size: clamp(1.3rem, 5vw, 1.6rem); }
+.ud-card { container-type: inline-size; padding: clamp(1rem, 3vw, 1.5rem); }
+.ud-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 20.5rem), 1fr)); }
+.ud-friends-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 17.5rem), 1fr)); }
+.ud-row > input, .ud-row > select { flex: 1 1 11rem; min-width: 0; }
+.ud-table-wrap {
+  max-width: 100%;
+  overscroll-behavior-inline: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable;
+}
+.dash-table th, .dash-table td { overflow-wrap: anywhere; }
+.dash-table .ud-actions { white-space: normal; }
+.dash-table .ud-actions .btn { margin: 0.15rem; }
+@container (max-width: 38rem) {
+  .ud-grid, .ud-friends-grid { grid-template-columns: 1fr; }
+  .ud-hero { align-items: flex-start; }
+  .ud-hero .btn { width: 100%; }
+  .ud-row { align-items: stretch; }
+  .ud-row > .btn, .ud-row > label.btn { flex: 1 1 10rem; }
+}
+@container (max-width: 24rem) {
+  .ud-avatar { width: 3.25rem; height: 3.25rem; font-size: 1.4rem; }
+  .ud-hero-text { min-width: 0; }
+  .dash-table th, .dash-table td { padding: 0.5rem; }
+}
+@media (hover: none) {
+  .btn:hover, a:hover { text-decoration: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+@media (max-width: 768px) {
+  .ud-topbar { align-items: stretch; }
+  .ud-brand { flex: 1 1 auto; }
+  .dash-prefs { flex: 1 1 100%; }
+  .dash-prefs label { flex: 1 1 9rem; }
+  .dash-prefs select { width: 100%; }
+  .ud-auth { margin-top: 0.5rem; }
+  .ud-auth-body, .ud-auth-banner { padding: 1.1rem; }
+}
+@media (max-width: 480px) {
+  .ud-row .btn, .ud-row label.btn { width: auto; }
+  .ud-field .ud-row .btn { width: 100%; flex: none; }
+  .dash-table .ud-actions .btn { width: 100%; margin-inline: 0; }
 }

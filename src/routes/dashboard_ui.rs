@@ -121,6 +121,7 @@ pub struct Texts {
     pub theme_light: &'static str,
     pub theme_dark: &'static str,
     pub logout: &'static str,
+    pub nav_menu: &'static str,
     pub nav_general: &'static str,
     pub nav_event: &'static str,
     pub nav_users: &'static str,
@@ -647,6 +648,7 @@ pub static CS: Texts = Texts {
     theme_light: "Světlý",
     theme_dark: "Tmavý",
     logout: "Odhlásit se",
+    nav_menu: "Menu",
     nav_general: "Přehled",
     nav_event: "Event",
     nav_users: "Uživatelé",
@@ -1157,6 +1159,7 @@ pub static EN: Texts = Texts {
     theme_light: "Light",
     theme_dark: "Dark",
     logout: "Logout",
+    nav_menu: "Menu",
     nav_general: "General",
     nav_event: "Event",
     nav_users: "Users",
@@ -1748,7 +1751,18 @@ mod tests {
             assert!(css.contains("color-scheme: dark"), "{name}");
             assert!(css.contains("color-scheme: light"), "{name}");
             assert!(!css.contains("--card-bg"), "{name}");
+            assert!(!css.contains("http://"), "{name}");
+            assert!(!css.contains("https://"), "{name}");
+            assert!(css.contains("@container"), "{name}");
+            assert!(css.contains("min-height: 48px"), "{name}");
+            assert!(css.contains("env(safe-area-inset-bottom)"), "{name}");
+            assert!(css.contains("prefers-reduced-motion"), "{name}");
         }
+        let base = std::fs::read_to_string(root.join("templates/dashboard/base.html"))
+            .expect("read dashboard base");
+        assert!(base.contains("menu-toggle"), "{base}");
+        assert!(base.contains("aria-expanded"), "{base}");
+        assert!(base.contains("viewport-fit=cover"), "{base}");
         let database = std::fs::read_to_string(root.join("templates/dashboard/database.html"))
             .expect("read database template");
         assert!(database.contains("background:var(--surface)"), "{database}");

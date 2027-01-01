@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Changed
+
+- Dashboards are adapted for mobile use on the dev branch:
+  admin navigation becomes a bottom sheet with a visible
+  Menu button, tables scroll within their cards, forms and
+  actions stack, and interactive elements use at least
+  48 px touch targets. Layouts use container queries,
+  fluid `clamp()` sizing, dynamic viewport units and
+  safe-area insets; reduced-motion and touch-only devices
+  are respected. The external Google Fonts import is gone,
+  so dashboards use the system font and need no CDN.
+  User dashboard inputs also declare autocomplete,
+  input modes and enter-key hints for mobile keyboards.
+
 ## v0.1.0-alpha.32 — 2026-12-31
 
 ### Fixed
