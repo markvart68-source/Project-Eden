@@ -28,7 +28,9 @@
 //! bez citlivých dat. Změna verze vynutí nové přijetí
 //! přes `POST /public/api/terms/accept` (cookie
 //! user dashboardu), text a verzi vrací
-//! `GET /public/api/terms`.
+//! `GET /public/api/terms`. Úplné právní šablony
+//! v češtině a angličtině servírují `/public/terms`
+//! a `/public/privacy` (`?lang=en` pro angličtinu).
 //!
 //! Ochrana proti zneužití: rate limity na čtení, registraci
 //! i upload (config `rate_limit_public_*`, 0 = vypnuto),
@@ -45,7 +47,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Extension, FromRequest, Multipart, Request, State};
+use axum::extract::{ConnectInfo, Extension, FromRequest, Multipart, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
@@ -57,6 +59,7 @@ use super::dashboard::{AdminIdentity, audit, cookie_value};
 use super::dashboard_api::{read_town_upload, validate_town_bytes, write_town_file};
 use crate::app::AppState;
 use crate::db::UserRecord;
+use crate::legal::{LegalDocument, LegalLanguage};
 
 const HOUR: Duration = Duration::from_secs(3600);
 const MINUTE: Duration = Duration::from_secs(60);
@@ -69,6 +72,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/status", get(api_status))
         .route("/api/players", get(api_players))
         .route("/api/register", post(register))
+        .route("/terms", get(terms_page))
+        .route("/privacy", get(privacy_page))
         .route("/api/terms", get(api_terms))
         .route("/api/terms/accept", post(terms_accept))
         .route("/api/town/upload", post(town_upload))
@@ -220,6 +225,9 @@ fn status_json(state: &AppState) -> Value {
         "townUploadRequireApproval": state.config.public_town_upload_require_approval,
         "tosVersion": state.config.public_tos_required_version(),
         "tosRequired": state.config.public_tos_required_version().is_some(),
+        "privacyVersion": state.config.public_privacy_version,
+        "termsUrl": "/public/terms",
+        "privacyUrl": "/public/privacy",
     })
 }
 
@@ -274,8 +282,9 @@ async fn index(
                  Přijímám podmínky</button></p><p id=\"terms-result\"></p>",
                 escape_html(version),
                 escape_html(&state.config.public_tos_text),
-            ),
-            None => String::new(),
+            ) + "<p><a href=\"/public/terms\">Úplné podmínky používání</a> ·                  <a href=\"/public/privacy\">Zásady soukromí</a> ·                  <a href=\"/public/terms?lang=en\">Terms of Use</a> ·                  <a href=\"/public/privacy?lang=en\">Privacy Policy</a></p>",
+            None => "<h2>Podmínky a soukromí</h2><p>                 <a href=\"/public/terms\">Podmínky používání</a> ·                  <a href=\"/public/privacy\">Zásady soukromí</a> ·                  <a href=\"/public/terms?lang=en\">Terms of Use</a> ·                  <a href=\"/public/privacy?lang=en\">Privacy Policy</a></p>"
+                .to_owned(),
         };
         let registration = if state.config.public_registration_enabled {
             let approval_note = if state.config.public_require_approval {
@@ -285,7 +294,8 @@ async fn index(
             };
             let tos_checkbox = if tos_version.is_some() {
                 "<label><input name=\"acceptTerms\" type=\"checkbox\" required> \
-                 Souhlasím s podmínkami použití výše.</label>"
+                 Souhlasím s <a href=\"/public/terms\" target=\"_blank\" rel=\"noopener\">podmínkami použití</a> \
+                 a beru na vědomí <a href=\"/public/privacy\" target=\"_blank\" rel=\"noopener\">zásady soukromí</a>.</label>"
             } else {
                 ""
             };
@@ -547,8 +557,11 @@ async fn register(
                 let suffix: u16 = rand::rng().random();
                 format!("{local}_{suffix:04x}")
             });
-            let Some(player_dir) =
-                crate::mayhem_id::player_dir(&state.config.data_directory, &mayhem_id)
+            let Some(player_dir) = crate::mayhem_id::player_dir_for_email(
+                &state.config.data_directory,
+                Some(&email),
+                &mayhem_id,
+            )
             else {
                 return json_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -842,6 +855,117 @@ async fn town_upload(
     .await
 }
 
+#[derive(serde::Deserialize)]
+struct LegalQuery {
+    lang: Option<String>,
+}
+
+/// Jednoduché bezpečné vykreslení právní šablony z Markdownu:
+/// nadpisy, odstavce, seznamy a citace. Veškerý text se
+/// escapuje, žádné externí assety ani CDN.
+fn render_legal_markdown(markdown: &str) -> String {
+    let mut html = String::new();
+    let mut in_list = false;
+    for raw_line in markdown.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            if in_list {
+                html.push_str("</ul>");
+                in_list = false;
+            }
+            continue;
+        }
+        if let Some(item) = line.strip_prefix("- ") {
+            if !in_list {
+                html.push_str("<ul>");
+                in_list = true;
+            }
+            html.push_str(&format!("<li>{}</li>", escape_html(item)));
+            continue;
+        }
+        if in_list {
+            html.push_str("</ul>");
+            in_list = false;
+        }
+        if let Some(heading) = line.strip_prefix("# ") {
+            html.push_str(&format!("<h1>{}</h1>", escape_html(heading)));
+        } else if let Some(heading) = line.strip_prefix("## ") {
+            html.push_str(&format!("<h2>{}</h2>", escape_html(heading)));
+        } else if let Some(quote) = line.strip_prefix("> ") {
+            html.push_str(&format!("<blockquote>{}</blockquote>", escape_html(quote)));
+        } else {
+            html.push_str(&format!("<p>{}</p>", escape_html(line)));
+        }
+    }
+    if in_list {
+        html.push_str("</ul>");
+    }
+    html
+}
+
+async fn legal_page(
+    state: AppState,
+    headers: HeaderMap,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    query: LegalQuery,
+    document: LegalDocument,
+) -> Response {
+    if !state.config.public_mode_enabled {
+        return disabled();
+    }
+    if let Some(response) = read_rate_limited(&state, &headers, connect_info.as_ref()) {
+        return response;
+    }
+    blocking(move || {
+        let language = LegalLanguage::from_query(query.lang.as_deref());
+        let text = crate::legal::document_text(&state.config, document, language);
+        let title = match (document, language) {
+            (LegalDocument::Terms, LegalLanguage::Czech) => "Podmínky používání",
+            (LegalDocument::Terms, LegalLanguage::English) => "Terms of Use",
+            (LegalDocument::Privacy, LegalLanguage::Czech) => "Zásady soukromí",
+            (LegalDocument::Privacy, LegalLanguage::English) => "Privacy Policy",
+        };
+        let body = render_legal_markdown(&text);
+        let html = format!(
+            "<!DOCTYPE html>\n<html lang=\"{}\">\n<head>\n<meta charset=\"utf-8\">\n\
+             <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n\
+             <title>{title} – Project Eden</title>\n\
+             <style>body{{font-family:system-ui,sans-serif;margin:2rem auto;max-width:46rem;padding:0 1rem;line-height:1.55}}\
+             blockquote{{border-left:.25rem solid #888;margin-left:0;padding-left:1rem}}\
+             nav a{{margin-right:1rem}}</style>\n</head>\n<body>\n\
+             <nav><a href=\"/public\">Project Eden</a>\
+             <a href=\"/public/terms\">Podmínky</a>\
+             <a href=\"/public/privacy\">Soukromí</a>\
+             <a href=\"/public/terms?lang=en\">Terms</a>\
+             <a href=\"/public/privacy?lang=en\">Privacy</a></nav>\n\
+             {body}\n</body>\n</html>\n",
+            language.code(),
+        );
+        Html(html).into_response()
+    })
+    .await
+}
+
+/// GET /public/terms – úplné podmínky použití (CS/EN).
+async fn terms_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    Query(query): Query<LegalQuery>,
+) -> Response {
+    legal_page(state, headers, connect_info, query, LegalDocument::Terms).await
+}
+
+/// GET /public/privacy – úplné zásady soukromí (CS/EN).
+async fn privacy_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    Query(query): Query<LegalQuery>,
+) -> Response {
+    legal_page(state, headers, connect_info, query, LegalDocument::Privacy).await
+}
+
 /// GET /public/api/terms – aktuální verze a text podmínek
 /// použití. S cookie user dashboardu navíc `accepted`
 /// (přijal přihlášený hráč právě tuhle verzi?) a čas
@@ -852,7 +976,22 @@ async fn api_terms(
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
 ) -> Response {
     if !state.config.public_mode_enabled {
-        return disabled();
+        // Signup stránka user dashboardu se na podmínky ptá
+        // vždy; vypnutý veřejný režim = podmínky nejsou
+        // vyžadované, ne 404 (chyba v konzoli prohlížeče).
+        return axum::Json(json!({
+            "success": true,
+            "required": false,
+            "version": Value::Null,
+            "text": "",
+            "accepted": Value::Null,
+            "acceptedAt": Value::Null,
+            "privacyVersion": Value::Null,
+            "termsUrl": Value::Null,
+            "privacyUrl": Value::Null,
+            "effectiveDate": Value::Null,
+        }))
+        .into_response();
     }
     if let Some(response) = read_rate_limited(&state, &headers, connect_info.as_ref()) {
         return response;
@@ -876,6 +1015,13 @@ async fn api_terms(
             "text": state.config.public_tos_text,
             "accepted": accepted,
             "acceptedAt": accepted_at,
+            "privacyVersion": state.config.public_privacy_version,
+            "termsUrl": "/public/terms",
+            "privacyUrl": "/public/privacy",
+            "effectiveDate": state.config.public_legal_effective_date,
+            "operatorName": state.config.public_operator_name,
+            "operatorContact": state.config.public_operator_contact,
+            "operatorJurisdiction": state.config.public_operator_jurisdiction,
         }))
         .into_response()
     })

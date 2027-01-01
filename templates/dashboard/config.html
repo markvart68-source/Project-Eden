@@ -3,6 +3,7 @@
 {% block content %}
 <h1>{{ ui.t.config_title }}</h1>
 <p>{{ ui.t.config_intro }}</p>
+<p class="dash-msg" id="config-meta"></p>
 <form id="config-form"></form>
 <div class="dash-row">
   <button onclick="saveConfig()">{{ ui.t.save_config }}</button>
@@ -13,24 +14,63 @@
 {% block scripts %}
 <script>
 let current = {};
+const CONFIG_META_TEXT = document.documentElement.lang === 'en' ? {
+  env: 'Environment variables override these saved values until restart: ',
+  liveMods: 'Mods are currently live ',
+  on: 'on', off: 'off',
+  nested: ' (read-only here, edit in config.toml)'
+} : {
+  env: 'Proměnné prostředí do restartu přebíjejí tyto uložené hodnoty: ',
+  liveMods: 'Mody jsou právě živě ',
+  on: 'zapnuté', off: 'vypnuté',
+  nested: ' (tady jen ke čtení, uprav v config.toml)'
+};
 async function loadConfig(){
   const r = await api('/dashboard/api/config/get');
   if (!r.ok) { document.getElementById('msg').textContent = r.text; return; }
   current = r.data;
+  const meta = [];
+  if ((current._env_overrides || []).length) {
+    meta.push(CONFIG_META_TEXT.env + current._env_overrides.join(', '));
+  }
+  if (typeof current._live_mods_enabled === 'boolean'
+      && current._live_mods_enabled !== current.mods_enabled) {
+    meta.push(CONFIG_META_TEXT.liveMods
+      + (current._live_mods_enabled ? CONFIG_META_TEXT.on : CONFIG_META_TEXT.off));
+  }
+  document.getElementById('config-meta').textContent = meta.join(' ');
   const form = document.getElementById('config-form');
-  // Vnořené tabulky (event_restore) se tady needitují:
-  // upravují se v config.toml a při uložení se zachovají.
-  form.innerHTML = Object.entries(current).filter(([k, v]) => typeof v !== 'object' || v === null).map(([k, v]) => {
+  // Vnořené tabulky (event_restore) se tady needitují,
+  // ale jejich skalární hodnoty jsou vidět jen ke čtení,
+  // aby title_screen_policy a spol. nechyběly. Meta klíče
+  // s podtržítkem se needitují vůbec.
+  const rows = [];
+  for (const [k, v] of Object.entries(current)) {
+    if (k.startsWith('_')) continue;
+    if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+      for (const [sub, subValue] of Object.entries(v)) {
+        if (subValue !== null && typeof subValue === 'object') continue;
+        const type = typeof subValue === 'boolean' ? 'checkbox'
+          : (typeof subValue === 'number' ? 'number' : 'text');
+        const checked = subValue === true ? 'checked' : '';
+        const value = typeof subValue === 'boolean' ? '' : esc(subValue);
+        rows.push(`<div class="dash-row"><label>${esc(k)}.${esc(sub)}${CONFIG_META_TEXT.nested}</label>
+          <input type="${type}" value="${value}" ${checked} disabled></div>`);
+      }
+      continue;
+    }
+    if (Array.isArray(v)) continue;
     const type = typeof v === 'boolean' ? 'checkbox' : (typeof v === 'number' ? 'number' : 'text');
     const checked = v === true ? 'checked' : '';
     const value = typeof v === 'boolean' ? '' : esc(v);
-    return `<div class="dash-row"><label for="cfg-${esc(k)}">${esc(k)}</label>
-      <input id="cfg-${esc(k)}" data-key="${esc(k)}" type="${type}" value="${value}" ${checked}></div>`;
-  }).join('');
+    rows.push(`<div class="dash-row"><label for="cfg-${esc(k)}">${esc(k)}</label>
+      <input id="cfg-${esc(k)}" data-key="${esc(k)}" type="${type}" value="${value}" ${checked}></div>`);
+  }
+  form.innerHTML = rows.join('');
 }
 async function saveConfig(){
   const updates = {};
-  for (const input of document.querySelectorAll('#config-form input')) {
+  for (const input of document.querySelectorAll('#config-form input[data-key]')) {
     const k = input.dataset.key;
     if (input.type === 'checkbox') updates[k] = input.checked;
     else if (input.type === 'number') updates[k] = Number(input.value);

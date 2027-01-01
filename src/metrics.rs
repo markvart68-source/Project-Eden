@@ -45,6 +45,13 @@ pub fn handle() -> &'static PrometheusHandle {
             )
             .expect("platné buckety histogramu")
             .set_buckets_for_metric(
+                Matcher::Full("town_phase_duration_ms".to_owned()),
+                &[
+                    0.1, 0.5, 1.0, 5.0, 10.0, 50.0, 100.0, 500.0, 1000.0, 5000.0, 30000.0, 120000.0,
+                ],
+            )
+            .expect("platné buckety histogramu")
+            .set_buckets_for_metric(
                 Matcher::Full("telemetry_body_bytes".to_owned()),
                 &[64.0, 256.0, 1024.0, 4096.0, 16384.0, 65536.0, 262144.0],
             )
@@ -139,6 +146,21 @@ fn describe() {
     metrics::describe_counter!(
         "friend_data_cache_misses_total",
         "Decoded friendData cache misses"
+    );
+    // Bezpečné zrychlení měst: fáze načtení/uložení jen
+    // jako pevné labely operation/phase, bez ID, cest,
+    // obsahu města ani tokenů.
+    metrics::describe_histogram!(
+        "town_phase_duration_ms",
+        "Town load/save phase duration in ms by operation and phase"
+    );
+    metrics::describe_counter!(
+        "town_cache_warm_total",
+        "Town cache warm-up after login by result (warmed/already_cached/disabled/missing)"
+    );
+    metrics::describe_counter!(
+        "town_load_slow_total",
+        "Town loads whose measured phases took at least 1s"
     );
     metrics::describe_histogram!(
         "telemetry_body_bytes",
@@ -239,6 +261,26 @@ pub fn record_protoland_raw(result: &'static str) {
     handle();
     let labels = [("result", result.to_owned())];
     metrics::counter!("protoland_raw_total", &labels).increment(1);
+}
+
+/// Jedna fáze načtení/uložení města. `operation` i
+/// `phase` jsou pevné výčty volajícího (load/save,
+/// upload/auth/read/decompress/decode/write/cache/
+/// encode/total), nikdy ID hráče ani obsah města.
+pub fn record_town_phase(operation: &'static str, phase: &'static str, duration_ms: f64) {
+    handle();
+    let labels = [
+        ("operation", operation.to_owned()),
+        ("phase", phase.to_owned()),
+    ];
+    metrics::histogram!("town_phase_duration_ms", &labels).record(duration_ms);
+}
+
+/// Zahřátí town cache po přihlášení podle výsledku.
+pub fn record_town_cache_warm(result: &'static str) {
+    handle();
+    let labels = [("result", result.to_owned())];
+    metrics::counter!("town_cache_warm_total", &labels).increment(1);
 }
 
 /// Velikost těla telemetrie podle pevného endpointu.

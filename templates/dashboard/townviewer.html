@@ -35,5 +35,9 @@ function tvOpenPlayer(){
 }
 </script>
 {% include "town_viewer_fragment.html" %}
-<script>tvLoadPlayers();</script>
+<script>
+// api() definuje až base šablona za obsahem stránky,
+// takže první načtení počká na DOMContentLoaded.
+document.addEventListener('DOMContentLoaded', tvLoadPlayers);
+</script>
 {% endblock %}

@@ -141,13 +141,22 @@ fn entry_from_candidate(
     candidate: Option<&DlcEntry>,
     supplied: bool,
     indexing: bool,
+    dimensions: &dyn Fn(&DlcEntry) -> Option<(u32, u32)>,
 ) -> CatalogEntry {
     match candidate {
         Some(found) => {
             entry.source = found.source_label();
             entry.has_sprite = true;
-            entry.width = found.width;
-            entry.height = found.height;
+            // `.bcell` kandidát (typicky postava) rozměry
+            // v indexu nemá; doplní je resolver z prvního
+            // rámce kompozice, ať katalog nehlásí null,
+            // když sprite endpoint PNG rozměry vrací.
+            let resolved = match (found.width, found.height) {
+                (Some(width), Some(height)) => Some((width, height)),
+                _ => dimensions(found),
+            };
+            entry.width = resolved.map(|(width, _)| width);
+            entry.height = resolved.map(|(_, height)| height);
             entry.package = if found.package.is_empty() {
                 None
             } else {
@@ -202,6 +211,20 @@ pub fn build_catalog(
     supplied: Option<&SpriteCatalog>,
     indexing: bool,
 ) -> Vec<CatalogEntry> {
+    build_catalog_with_dimensions(index, supplied, indexing, &|_| None)
+}
+
+/// Jako [`build_catalog`], ale kandidátům bez rozměrů
+/// v indexu (`.bcell` kompozice postav) je doplní
+/// resolver volajícího (čte DLC, viz
+/// `town_viewer_dlc::entry_dimensions`). Volá se jen pro
+/// vybraného kandidáta položky, ne pro celý index.
+pub fn build_catalog_with_dimensions(
+    index: Option<&DlcIndex>,
+    supplied: Option<&SpriteCatalog>,
+    indexing: bool,
+    dimensions: &dyn Fn(&DlcEntry) -> Option<(u32, u32)>,
+) -> Vec<CatalogEntry> {
     let mut entries: Vec<CatalogEntry> = Vec::new();
     let mut seen_sprites: HashSet<String> = HashSet::new();
 
@@ -244,6 +267,7 @@ pub fn build_catalog(
             candidate,
             supplied_entry.is_some_and(|entry| !entry.sprite.is_empty()),
             indexing,
+            dimensions,
         ));
         seen_sprites.insert(sprite_name.to_ascii_lowercase());
         seen_sprites.insert(sprite.to_owned());
@@ -270,7 +294,9 @@ pub fn build_catalog(
         );
         entry.deprecated = *deprecated;
         let candidate = index.and_then(|index| index.candidate_for_character(&stem));
-        entries.push(entry_from_candidate(entry, candidate, false, indexing));
+        entries.push(entry_from_candidate(
+            entry, candidate, false, indexing, dimensions,
+        ));
         seen_sprites.insert(stem);
     }
 
@@ -326,7 +352,9 @@ pub fn build_catalog(
                     .candidate_with_fallback(&supplied_entry.sprite, false, false)
                     .map(|(entry, _)| entry)
             });
-            entries.push(entry_from_candidate(entry, candidate, true, indexing));
+            entries.push(entry_from_candidate(
+                entry, candidate, true, indexing, dimensions,
+            ));
             seen_sprites.insert(supplied_entry.sprite.to_ascii_lowercase());
         }
     }
@@ -368,6 +396,7 @@ pub fn build_catalog(
                 Some(candidate),
                 false,
                 indexing,
+                dimensions,
             ));
             seen_sprites.insert(stem.clone());
         }
@@ -729,6 +758,30 @@ mod tests {
         assert!(page.iter().any(|entry| entry.id == Some(1)));
         let (_, total) = search_catalog(&catalog, CatalogCategory::Skins, "", 0, 5);
         assert!(total >= 1);
+    }
+
+    #[test]
+    fn catalog_bcell_candidate_dimensions_from_resolver() {
+        // Postava s .bcell kandidátem bez rozměrů v indexu:
+        // bez resolveru null, s resolverem rozměry rámce.
+        let mut index = index_with(&[("homer_idle", "homer_idle.bcell", false)]);
+        index.entries.get_mut("homer_idle").unwrap()[0].width = None;
+        index.entries.get_mut("homer_idle").unwrap()[0].height = None;
+        let catalog = build_catalog(Some(&index), None, false);
+        let homer = catalog
+            .iter()
+            .find(|entry| entry.category == "characters" && entry.id == Some(3))
+            .unwrap();
+        assert!(homer.has_sprite);
+        assert_eq!((homer.width, homer.height), (None, None));
+        let catalog = build_catalog_with_dimensions(Some(&index), None, false, &|entry| {
+            entry.inner.ends_with(".bcell").then_some((7, 3))
+        });
+        let homer = catalog
+            .iter()
+            .find(|entry| entry.category == "characters" && entry.id == Some(3))
+            .unwrap();
+        assert_eq!((homer.width, homer.height), (Some(7), Some(3)));
     }
 
     #[test]

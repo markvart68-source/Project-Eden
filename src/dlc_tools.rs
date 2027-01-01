@@ -247,6 +247,21 @@ fn index_xml_texts(path: &Path) -> Vec<String> {
     texts
 }
 
+/// Názvy balíčků uvedených v jednom DLC indexu (zip
+/// s XML nebo holé XML); prázdné při nečitelnosti.
+/// Atomické skupiny modů podle toho poznají, které
+/// balíčky index popisuje.
+pub fn index_package_basenames(path: &Path) -> Vec<String> {
+    let mut names: Vec<String> = index_xml_texts(path)
+        .iter()
+        .flat_map(|text| parse_index_packages(text))
+        .map(|package| package.basename)
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// Přečte všechny DLC indexy z kořene DLC složky a její
 /// podsložky `dlc/` (tam klient stahuje verzované indexy).
 /// Jen čtení; nečitelné indexy se přeskočí.
@@ -335,9 +350,15 @@ pub enum SystemMenusDiscovery {
     /// klient podle indexu stahuje právě je, takže se na
     /// nich má servírovat tentýž sloučený balíček
     /// a override indexy se generují i pro ně.
+    /// `from_index` = vybranou cestu (nebo stejný název
+    /// balíčku) uvádí aspoň jeden DLC index; `false` =
+    /// žádný index SystemMenus neuvádí a rozhodla jen
+    /// nejvyšší revize na disku (pak nevzniknou override
+    /// indexy, servíruje se jen sloučený balíček).
     Found {
         relative_path: String,
         missing_index_paths: Vec<String>,
+        from_index: bool,
     },
     /// Víc existujících cest se stejnou nejvyšší verzí
     /// indexu i revizí: nejde poznat, kterou klient
@@ -556,6 +577,7 @@ pub fn discover_system_menus(dlc_dir: &Path) -> SystemMenusDiscovery {
             // vyšší prioritou než vybraný existující
             // balíček: klient podle nejnovějšího indexu
             // stahuje je, ne vybranou starší revizi.
+            let found_from_index = candidates.contains_key(&relative_path);
             let missing_index_paths: Vec<String> = candidates
                 .into_iter()
                 .filter(|(path, key)| {
@@ -566,6 +588,7 @@ pub fn discover_system_menus(dlc_dir: &Path) -> SystemMenusDiscovery {
             SystemMenusDiscovery::Found {
                 relative_path,
                 missing_index_paths,
+                from_index: found_from_index,
             }
         }
         _ => SystemMenusDiscovery::Ambiguous {
@@ -1404,6 +1427,13 @@ fn kilobytes(bytes: u64) -> u64 {
 /// alpha.27, SystemMenus stažený 31× dokola).
 /// `IndexFileSig` zůstává původní. `None`, když index
 /// balíček neuvádí.
+///
+/// Konvence CRC: zapisuje se CRC32 **celého sloučeného
+/// souboru** balíčku, i když původní `IndexFileCRC`
+/// v indexech odpovídá CRC32 položky `0` vnějšího zipu.
+/// Whole-file CRC živě zastavilo smyčku stahování
+/// (alpha.28), takže se konvence bez důkazu z reálného
+/// klienta nemění; testy ji hlídají.
 pub fn patch_index_xml(
     xml: &str,
     package_name: &str,
@@ -1846,6 +1876,7 @@ mod tests {
             SystemMenusDiscovery::Found {
                 relative_path: "4_99_Event_ABC/SystemMenus-r500000-XYZ.zip".to_owned(),
                 missing_index_paths: vec![],
+                from_index: true,
             }
         );
         assert_eq!(current_dlc_revision(&dir), Some(500000));
@@ -1863,6 +1894,7 @@ mod tests {
             SystemMenusDiscovery::Found {
                 relative_path: "4_99_Event_ABC/SystemMenus-r500000-XYZ.zip".to_owned(),
                 missing_index_paths: vec![],
+                from_index: true,
             }
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -1919,6 +1951,7 @@ mod tests {
             SystemMenusDiscovery::Found {
                 relative_path: "v4-69-5/SystemMenus-r489034-ABC.zip".to_owned(),
                 missing_index_paths: vec![],
+                from_index: true,
             }
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -1959,6 +1992,7 @@ mod tests {
             SystemMenusDiscovery::Found {
                 relative_path: "new2/SystemMenus-r450000-NEW.zip".to_owned(),
                 missing_index_paths: vec![],
+                from_index: true,
             }
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -2001,6 +2035,7 @@ mod tests {
             SystemMenusDiscovery::Found {
                 relative_path: "b/SystemMenus-r489034-NEW.zip".to_owned(),
                 missing_index_paths: vec![],
+                from_index: false,
             }
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -2041,6 +2076,7 @@ mod tests {
             SystemMenusDiscovery::Found {
                 relative_path: "old/SystemMenus-r400000-OLD.zip".to_owned(),
                 missing_index_paths: vec!["new/SystemMenus-r489034-NEW.zip".to_owned()],
+                from_index: true,
             }
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -2074,6 +2110,7 @@ mod tests {
             SystemMenusDiscovery::Found {
                 relative_path: "actual/SystemMenus-r489034-NEW.zip".to_owned(),
                 missing_index_paths: vec!["new/SystemMenus-r489034-NEW.zip".to_owned()],
+                from_index: true,
             }
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -2116,6 +2153,7 @@ mod tests {
             SystemMenusDiscovery::Found {
                 relative_path: "b/SystemMenus-r500000-ABC.zip".to_owned(),
                 missing_index_paths: vec!["a/SystemMenus-r500000-XYZ.zip".to_owned()],
+                from_index: true,
             }
         );
         std::fs::remove_dir_all(&dir).ok();

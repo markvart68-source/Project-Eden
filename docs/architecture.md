@@ -92,8 +92,24 @@ Technický přehled struktury serveru, modulů a provozních částí. Uživatel
   U každého cachovaného města se drží i dekódovaný
   souhrn pro friendData (friendData + úroveň z userData),
   takže seznam přátel nedekóduje celá města při každém
-  požadavku; souhrn se invaliduje spolu s položkou cache
+  požadavku; souhrn se invaliduje spolu s položkou cache,
+  má krátkou expiraci 60 s (přepočet i při změně souboru,
+  kterou stat nepozná) a po uložení města se vždy zahodí
   (`friend_data_cache_hits_total`/`_misses_total`).
+  Po úspěšném přihlášení do hry se město hráče zahřeje
+  do cache na pozadí (`town_cache_warm_total` podle
+  výsledku), aby první GET protoland nemusel na disk;
+  přihlášení to nezdržuje a disk zůstává zdrojem pravdy.
+  Načtení i uložení města měří fáze do histogramu
+  `town_phase_duration_ms` (labely jen operation/phase:
+  upload, auth, read, summary, decompress, decode,
+  write, cache, encode, total; bez ID, obsahu města
+  a tokenů), takže pomalé uložení jde rozlišit na
+  nahrávání těla klientem/sítí a serverové fáze.
+  Pomalé načtení/uložení od 1 s se loguje s časy fází
+  (`town_load_slow_total`/`town_save_slow_total`).
+  Herní uložení dekóduje město při validaci jen jednou;
+  zápis ověřeného města už znovu nedekóduje.
 - **Výkonové přepínače (dávka 5):** vše výchozí vypnuté
   nebo konzervativní, zapíná se podle provozu a metrik.
   Čtecí pool SQLite (`db_read_pool_size`, výchozí 0,

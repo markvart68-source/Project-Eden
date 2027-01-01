@@ -8,7 +8,7 @@
 //!   starou prázdnou `CurrencySavePath` a spadl na 500).
 //! - Adresář hráče se při inicializaci měny vytváří (originál spadl).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use axum::Router;
 use axum::body::Bytes;
@@ -45,32 +45,30 @@ pub fn router() -> Router<AppState> {
         )
 }
 
-fn default_currency_path(data_directory: &Path, land_id: &str) -> Option<PathBuf> {
-    crate::mayhem_id::player_file(data_directory, land_id, "currency")
-}
-
 /// Vyřeší cestu k měnovému souboru a případně ji uloží do DB.
 fn resolve_currency_path(
     state: &AppState,
     land_id: &str,
     stored: Option<String>,
 ) -> Result<PathBuf, Response> {
-    match stored.filter(|p| !p.is_empty()) {
-        Some(path) => Ok(PathBuf::from(path)),
-        None => {
-            let Some(path) = default_currency_path(&state.config.data_directory, land_id) else {
-                return Err(super::common::not_found_mayhem());
-            };
-            state
-                .db
-                .update_currency_save_path(land_id, &path.to_string_lossy())
-                .map_err(|err| {
-                    tracing::error!(%err, land_id, "uložení CurrencySavePath selhalo");
-                    internal_error()
-                })?;
-            Ok(path)
-        }
+    let Some(path) = crate::mayhem_id::resolve_player_file(
+        &state.config.data_directory,
+        land_id,
+        "currency",
+        stored.as_deref(),
+    ) else {
+        return Err(super::common::not_found_mayhem());
+    };
+    if stored.as_deref() != Some(path.to_string_lossy().as_ref()) {
+        state
+            .db
+            .update_currency_save_path(land_id, &path.to_string_lossy())
+            .map_err(|err| {
+                tracing::error!(%err, land_id, "uložení CurrencySavePath selhalo");
+                internal_error()
+            })?;
     }
+    Ok(path)
 }
 
 /// GET protocurrency – protobuf CurrencyData z donuts.txt/.currency.

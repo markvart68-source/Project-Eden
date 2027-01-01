@@ -372,16 +372,39 @@ fn base_mod_files() -> Result<Vec<ModFile>, String> {
         .clone()
 }
 
+/// Jedna položka zipu s kompresní metodou původního
+/// balíčku, aby merge měnil jen nutné položky a ostatní
+/// zachoval včetně pořadí a komprese.
+#[derive(Clone)]
+struct ZipEntry {
+    name: String,
+    bytes: Vec<u8>,
+    compression: zip::CompressionMethod,
+}
+
+#[allow(dead_code)]
 fn zip_bytes(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
+    let entries: Vec<ZipEntry> = entries
+        .iter()
+        .map(|(name, bytes)| ZipEntry {
+            name: name.clone(),
+            bytes: bytes.clone(),
+            compression: zip::CompressionMethod::Deflated,
+        })
+        .collect();
+    zip_entries_bytes(&entries)
+}
+
+fn zip_entries_bytes(entries: &[ZipEntry]) -> Result<Vec<u8>, String> {
     let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    for (name, bytes) in entries {
+    for entry in entries {
+        let options =
+            zip::write::SimpleFileOptions::default().compression_method(entry.compression);
         writer
-            .start_file(name, options)
+            .start_file(&entry.name, options)
             .map_err(|err| format!("zip: {err}"))?;
         writer
-            .write_all(bytes)
+            .write_all(&entry.bytes)
             .map_err(|err| format!("zip: {err}"))?;
     }
     Ok(writer
@@ -390,9 +413,9 @@ fn zip_bytes(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
         .into_inner())
 }
 
-/// Přečte položky zipu (název, obsah) s limity proti
-/// zip bombě; adresáře přeskočí.
-fn read_zip_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+/// Přečte položky zipu (název, obsah, komprese) v původním
+/// pořadí s limity proti zip bombě; adresáře přeskočí.
+fn read_zip_entry_list(bytes: &[u8]) -> Result<Vec<ZipEntry>, String> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec()))
         .map_err(|err| format!("zip: {err}"))?;
     if archive.len() > 10_000 {
@@ -411,6 +434,7 @@ fn read_zip_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
             .name()
             .map(|name| name.into_owned())
             .map_err(|err| format!("zip: neplatný název položky: {err}"))?;
+        let compression = entry.compression();
         total = total.saturating_add(entry.size());
         if total > 2 * 1024 * 1024 * 1024 {
             return Err("zip je rozbaleně příliš velký".to_owned());
@@ -421,9 +445,75 @@ fn read_zip_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
             .take(512 * 1024 * 1024)
             .read_to_end(&mut content)
             .map_err(|err| format!("zip: {err}"))?;
-        entries.push((name, content));
+        entries.push(ZipEntry {
+            name,
+            bytes: content,
+            compression,
+        });
     }
     Ok(entries)
+}
+
+/// Přečte položky zipu (název, obsah) s limity proti
+/// zip bombě; adresáře přeskočí.
+#[allow(dead_code)]
+fn read_zip_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    Ok(read_zip_entry_list(bytes)?
+        .into_iter()
+        .map(|entry| (entry.name, entry.bytes))
+        .collect())
+}
+
+/// Validace položky `0` (BGrm index) původního balíčku:
+/// musí existovat právě jednou a být neprázdná. Formát
+/// BGrm server neparsuje ani neregeneruje (neznámá
+/// sémantika), takže se položka zachová bajt po bajtu a
+/// merge minimalizuje změny vnořeného balíčku (pořadí,
+/// komprese i ostatní položky beze změny, nahrazené
+/// komponenty na původní pozici). Neplatná položka `0`
+/// znamená fallback, ne sloučený balíček se zastaralým
+/// indexem.
+fn validate_bgrm_entry(outer: &[ZipEntry]) -> Result<(), String> {
+    let zeros: Vec<&ZipEntry> = outer.iter().filter(|entry| entry.name == "0").collect();
+    match zeros.as_slice() {
+        [] => Err("původní balíček nemá položku 0 (BGrm index)".to_owned()),
+        [zero] if zero.bytes.is_empty() => {
+            Err("položka 0 (BGrm index) původního balíčku je prázdná".to_owned())
+        }
+        [_] => Ok(()),
+        _ => Err("původní balíček má víc položek 0 (BGrm index)".to_owned()),
+    }
+}
+
+/// Je balíček sloučený s původním SystemMenus (obsahuje
+/// title screen komponenty i login menu), fallback jen
+/// s title komponentami, nebo nejde určit? Pro dashboard:
+/// aktivní override znamená jen nabídnuto serverem, ne
+/// staženo ani zobrazeno klientem.
+pub fn package_is_merged(package: &[u8]) -> Option<bool> {
+    let outer = read_zip_entry_list(package).ok()?;
+    let inner = outer.iter().find(|entry| entry.name == "1")?;
+    let entries = read_zip_entry_list(&inner.bytes).ok()?;
+    let has_title = entries.iter().any(|entry| {
+        entry
+            .name
+            .rsplit('/')
+            .next()
+            .is_some_and(|base| base.eq_ignore_ascii_case("titlescreen.mnt"))
+    });
+    if !has_title {
+        return None;
+    }
+    let has_login = entries.iter().any(|entry| {
+        let base = entry
+            .name
+            .rsplit('/')
+            .next()
+            .unwrap_or(&entry.name)
+            .to_ascii_lowercase();
+        base.contains("login") || base.contains("createaccount") || base.contains("account")
+    });
+    Some(has_login && validate_bgrm_entry(&outer).is_ok())
 }
 
 /// Je položka původního balíčku title screen komponenta,
@@ -436,47 +526,46 @@ fn is_replaced_component(name: &str) -> bool {
 }
 
 /// Sestaví override balíček SystemMenus: sloučí původní
-/// balíček z DLC (ostatní menu, položka `0`) s title
-/// screen komponentami modu. Bez původního balíčku
-/// (nebo při jeho nečitelnosti) vrátí fallback jen
+/// balíček z DLC (ostatní menu, položka `0` bajt po
+/// bajtu) s title screen komponentami modu. Změny jsou
+/// minimální: pořadí i komprese položek se zachovají,
+/// nahrazené komponenty zůstanou na původní pozici a
+/// nové se přidají na konec. Bez původního balíčku
+/// (nebo při neplatné položce `0`) vrátí fallback jen
 /// s komponentami modu a `merged = false`.
 /// Vrací (balíček, délka vnořeného zipu, sloučeno).
 pub fn build_override_package(original: Option<&[u8]>) -> Result<(Vec<u8>, u64, bool), String> {
     let title_entries = title_package_entries()?;
-    let mut outer_extra: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut inner_entries: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut outer_entries: Vec<ZipEntry> = Vec::new();
+    let mut inner_entries: Vec<ZipEntry> = Vec::new();
     let mut merged = false;
     if let Some(original) = original {
-        match read_zip_entries(original) {
+        match read_zip_entry_list(original) {
             Ok(outer) => {
                 let inner_bytes = outer
                     .iter()
-                    .find(|(name, _)| name == "1")
-                    .map(|(_, bytes)| bytes.clone());
+                    .find(|entry| entry.name == "1")
+                    .map(|entry| entry.bytes.clone());
                 match inner_bytes {
-                    Some(inner_bytes) => match read_zip_entries(&inner_bytes) {
-                        Ok(entries) => {
-                            // Položka 0 (BGrm index) a případné
-                            // další vnější položky se převezmou.
-                            outer_extra =
-                                outer.into_iter().filter(|(name, _)| name != "1").collect();
-                            inner_entries = entries
-                                .into_iter()
-                                .filter(|(name, _)| !is_replaced_component(name))
-                                .collect();
-                            merged = true;
-                        }
+                    Some(inner_bytes) => match validate_bgrm_entry(&outer) {
+                        Ok(()) => match read_zip_entry_list(&inner_bytes) {
+                            Ok(entries) => {
+                                outer_entries = outer;
+                                inner_entries = entries;
+                                merged = true;
+                            }
+                            Err(err) => {
+                                tracing::warn!(%err, "vnořený zip původního SystemMenus nelze přečíst, title screen mod použije fallback bez ostatních menu");
+                            }
+                        },
                         Err(err) => {
-                            tracing::warn!(%err, "vnořený zip původního SystemMenus nelze přečíst, title screen mod použije fallback bez ostatních menu");
+                            tracing::warn!(%err, "položka 0 původního SystemMenus není platná, title screen mod použije fallback bez ostatních menu");
                         }
                     },
                     None => {
                         // Prostý zip bez struktury 0/1: položky
                         // jsou přímo komponenty.
-                        inner_entries = outer
-                            .into_iter()
-                            .filter(|(name, _)| !is_replaced_component(name))
-                            .collect();
+                        inner_entries = outer;
                         merged = true;
                     }
                 }
@@ -486,12 +575,62 @@ pub fn build_override_package(original: Option<&[u8]>) -> Result<(Vec<u8>, u64, 
             }
         }
     }
-    inner_entries.extend(title_entries);
-    let inner = zip_bytes(&inner_entries)?;
+    // Nahrazené komponenty na původní pozici, nové na konec;
+    // ostatní položky beze změny obsahu, pořadí i komprese.
+    let mut remaining: Vec<(String, Vec<u8>)> = title_entries;
+    for entry in &mut inner_entries {
+        if is_replaced_component(&entry.name)
+            && let Some(position) = remaining
+                .iter()
+                .position(|(name, _)| name.eq_ignore_ascii_case(&entry.name))
+        {
+            let (_, bytes) = remaining.remove(position);
+            entry.bytes = bytes;
+        }
+    }
+    inner_entries.retain(|entry| {
+        !is_replaced_component(&entry.name)
+            || title_package_entry_names().contains(&entry.name.to_ascii_lowercase())
+    });
+    for (name, bytes) in remaining {
+        inner_entries.push(ZipEntry {
+            name,
+            bytes,
+            compression: zip::CompressionMethod::Deflated,
+        });
+    }
+    let inner = zip_entries_bytes(&inner_entries)?;
     let inner_len = inner.len() as u64;
-    let mut outer_entries = outer_extra;
-    outer_entries.push(("1".to_owned(), inner));
-    Ok((zip_bytes(&outer_entries)?, inner_len, merged))
+    if outer_entries.is_empty() {
+        outer_entries.push(ZipEntry {
+            name: "1".to_owned(),
+            bytes: inner,
+            compression: zip::CompressionMethod::Deflated,
+        });
+    } else if let Some(entry) = outer_entries.iter_mut().find(|entry| entry.name == "1") {
+        entry.bytes = inner;
+    } else {
+        outer_entries.push(ZipEntry {
+            name: "1".to_owned(),
+            bytes: inner,
+            compression: zip::CompressionMethod::Deflated,
+        });
+    }
+    Ok((zip_entries_bytes(&outer_entries)?, inner_len, merged))
+}
+
+fn title_package_entry_names() -> Vec<String> {
+    [
+        "titlescreen.mnt",
+        "titlescreen.mns",
+        "bse_eden_titlebackground.rgb",
+        "bse_eden_titlebackground.txt",
+        "bse_eden_titlelogo.rgb",
+        "bse_eden_titlelogo.txt",
+    ]
+    .iter()
+    .map(|name| (*name).to_owned())
+    .collect()
 }
 
 /// Vygeneruje override DLC indexů z DLC složky, které
@@ -539,11 +678,27 @@ pub fn build_title_screen_mod_from_dlc(dlc_dir: Option<&Path>) -> Result<Vec<Mod
             crate::dlc_tools::SystemMenusDiscovery::Found {
                 relative_path,
                 missing_index_paths,
+                from_index,
             } => {
-                tracing::info!(
-                    package = %relative_path,
-                    "SystemMenus balíček nalezen dynamicky z DLC indexu provozovatele"
-                );
+                if from_index {
+                    tracing::info!(
+                        package = %relative_path,
+                        "SystemMenus balíček nalezen dynamicky z DLC indexu provozovatele"
+                    );
+                } else {
+                    // Žádný index SystemMenus neuvádí (živě
+                    // VPS: 126 indexů bez záznamu): rozhodla
+                    // nejvyšší revize na disku a override
+                    // indexy nevzniknou, protože není co
+                    // přepsat. Sloučený balíček se servíruje
+                    // na své cestě; klient si o něj řekne
+                    // jen podle vlastní logiky, index ho
+                    // k stažení nenavede.
+                    tracing::warn!(
+                        package = %relative_path,
+                        "žádný DLC index SystemMenus balíček neuvádí, ke sloučení se použije nejvyšší revize na disku; override indexy se negenerují, servíruje se jen sloučený balíček na této cestě"
+                    );
+                }
                 if !missing_index_paths.is_empty() {
                     tracing::warn!(
                         missing = %missing_index_paths.join(", "),
@@ -618,7 +773,14 @@ pub fn build_title_screen_mod_from_dlc(dlc_dir: Option<&Path>) -> Result<Vec<Mod
         // Override indexů pro existující i chybějící
         // revizi, aby si klient sloučený balíček stáhl
         // znovu, ať už jede podle kteréhokoli indexu.
-        files.extend(build_index_overrides(dlc_dir, &package_basenames, &package));
+        let index_overrides = build_index_overrides(dlc_dir, &package_basenames, &package);
+        if index_overrides.is_empty() {
+            tracing::warn!(
+                packages = %package_basenames.join(", "),
+                "žádný DLC index SystemMenus balíček neuvádí, override indexy title screen modu nevznikly; původní indexy se servírují beze změny a sloučený balíček jen na své cestě"
+            );
+        }
+        files.extend(index_overrides);
     }
     Ok(files)
 }
@@ -926,6 +1088,18 @@ mod tests {
             "{xml}"
         );
         assert!(!xml.contains("IndexFileCRC val=\"333\""), "{xml}");
+        // Konvence je CRC32 celého sloučeného souboru,
+        // ne CRC32 položky 0 vnějšího zipu (tak odpovídá
+        // původní IndexFileCRC); whole-file CRC živě
+        // zastavilo smyčku stahování (alpha.28), bez
+        // důkazu z klienta se nemění.
+        assert!(
+            !xml.contains(&format!(
+                "IndexFileCRC val=\"{}\"",
+                crate::dlc_check::crc32_bytes(b"bgrm-index")
+            )),
+            "{xml}"
+        );
         assert!(xml.contains("IndexFileSig val=\"original-sig\""), "{xml}");
         assert!(xml.contains("Version val=\"2\""), "{xml}");
         // Ostatní balíčky v indexu se nemění.
@@ -970,6 +1144,102 @@ mod tests {
         assert!(
             paths.contains(&"dlc/dlc/DLCIndex-v4-70-1-x.zip".to_owned()),
             "{paths:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn system_menus_without_index_record_merges_and_serves() {
+        // Scénář z VPS: DLC indexy existují, ale žádný
+        // SystemMenus neuvádí; balíček leží jen na disku
+        // (víc revizí). Discovery vezme nejvyšší revizi
+        // z disku, mod se sloučí a override se servíruje
+        // na jeho cestě; override indexy nevzniknou,
+        // protože žádný index balíček neuvádí (původní
+        // indexy chodí beze změny). Neservírování pak
+        // může způsobit jen potlačení event restore
+        // politikou `event`, samostatné vypnutí modu
+        // nebo vypnuté mody – ne discovery/merge.
+        let dir = std::env::temp_dir().join(format!("eden-title-noindex-{}", uuid::Uuid::new_v4()));
+        let dlc = dir.join("dlc");
+        let original = fake_original_package();
+        for (folder, name) in [
+            ("old", "SystemMenus-r400000-OLD.zip"),
+            ("new", "SystemMenus-r489034-NEW.zip"),
+        ] {
+            let path = dlc.join(folder).join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &original).unwrap();
+        }
+        std::fs::create_dir_all(dlc.join("dlc")).unwrap();
+        for index_name in ["DLCIndex-v4-69-5-x.zip", "DLCIndex-v4-62-0-x.zip"] {
+            let index_xml = "<DlcIndex><Package><LocalDir name=\"new\" />\
+                <FileName val=\"Main:Gamescripts-r489034-ABC.zip\" /></Package></DlcIndex>";
+            std::fs::write(
+                dlc.join("dlc").join(index_name),
+                zip_bytes(&[("index.xml".to_owned(), index_xml.as_bytes().to_vec())]).unwrap(),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            crate::dlc_tools::discover_system_menus(&dlc),
+            crate::dlc_tools::SystemMenusDiscovery::Found {
+                relative_path: "new/SystemMenus-r489034-NEW.zip".to_owned(),
+                missing_index_paths: vec![],
+                from_index: false,
+            }
+        );
+        let mods_dir = dir.join("mods");
+        let manager = crate::mods::ModsManager::new(true, mods_dir, dlc.clone());
+        let snapshot = manager.snapshot();
+        let info = snapshot
+            .mods
+            .iter()
+            .find(|m| m.folder == MOD_FOLDER)
+            .expect("title screen mod v seznamu");
+        assert!(info.valid && info.enabled, "{info:?}");
+        assert!(info.blocked_reason.is_none(), "{info:?}");
+        assert!(
+            info.active_overrides
+                .iter()
+                .any(|path| path == "new/SystemMenus-r489034-NEW.zip"),
+            "{:?}",
+            info.active_overrides
+        );
+        // Žádný override indexu: indexy balíček neuvádějí.
+        assert!(
+            !info
+                .active_overrides
+                .iter()
+                .any(|path| path.contains("DLCIndex")),
+            "{:?}",
+            info.active_overrides
+        );
+        let override_path = manager
+            .override_path(Path::new("new/SystemMenus-r489034-NEW.zip"))
+            .expect("sloučený override se servíruje");
+        let merged = std::fs::read(&override_path).unwrap();
+        assert_ne!(merged, original);
+        let outer = read_zip_entries(&merged).unwrap();
+        assert!(outer.iter().any(|(name, _)| name == "0"));
+        let inner = read_zip_entries(&outer.iter().find(|(n, _)| n == "1").unwrap().1).unwrap();
+        let names: Vec<&str> = inner.iter().map(|(name, _)| name.as_str()).collect();
+        assert!(names.contains(&"welcometoorigin.mnt"), "{names:?}");
+        assert!(names.contains(&"titlescreen.mnt"), "{names:?}");
+        // Potlačení event restore (politika `event` při
+        // aktivním eventu) override schová; po skončení
+        // se zase servíruje.
+        assert!(manager.set_title_screen_suppressed(true));
+        assert!(
+            manager
+                .override_path(Path::new("new/SystemMenus-r489034-NEW.zip"))
+                .is_none()
+        );
+        assert!(manager.set_title_screen_suppressed(false));
+        assert!(
+            manager
+                .override_path(Path::new("new/SystemMenus-r489034-NEW.zip"))
+                .is_some()
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1236,5 +1506,22 @@ mod tests {
             info.active_overrides
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn merge_preserves_entry0_order_and_rejects_empty_bgrm() {
+        let original = fake_original_package();
+        let (package, _, merged) = build_override_package(Some(&original)).unwrap();
+        assert!(merged);
+        assert_eq!(package_is_merged(&package), Some(true));
+        let outer = read_zip_entry_list(&package).unwrap();
+        assert_eq!(outer[0].name, "0");
+        assert_eq!(outer[0].bytes, b"bgrm-index");
+        assert_eq!(outer[1].name, "1");
+        // Prázdná položka 0 = fallback, ne sloučený balíček.
+        let inner = zip_bytes(&[("welcometoorigin.mnt".to_owned(), b"login".to_vec())]).unwrap();
+        let bad = zip_bytes(&[("0".to_owned(), Vec::new()), ("1".to_owned(), inner)]).unwrap();
+        let (package, _, merged) = build_override_package(Some(&bad)).unwrap();
+        assert!(!merged);
+        assert_eq!(package_is_merged(&package), Some(false));
     }
 }

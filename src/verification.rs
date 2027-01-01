@@ -1,10 +1,16 @@
 //! Ověřovací kódy pro registraci a přihlášení.
 //!
 //! Jedna cesta pro hru (`progreg/code`, `mobile_ea_account`)
-//! i user dashboard: kód pošle TSTO API (`sendCode`, viz
-//! https://tsto.app/docs), nebo SMTP. V DB je jen SHA-256
-//! hash s pepperem z konfigurace, expirace a počet pokusů;
-//! správný kód se spotřebuje, po limitu pokusů zneplatní.
+//! i user dashboard: kód pošle TSTO API (viz
+//! https://tsto.app/docs), nebo SMTP. V režimu
+//! `tsto_code_mode = "send"` (výchozí) je v DB jen SHA-256
+//! hash kódu s pepperem z konfigurace, expirace a počet
+//! pokusů; správný kód se spotřebuje, po limitu pokusů
+//! zneplatní. V partner režimu `"generate"` kód drží
+//! TSTO (`generateCode`/`validateCode`, teamName výhradně
+//! z `tsto_api_team`), lokálně je jen značka poskytovatele
+//! `tsto_generate`, expirace podle `lasts` a stejný limit
+//! pokusů; správný kód značku spotřebuje.
 //! Bez SMTP/TSTO, nebo při selhání jejich odeslání, může
 //! provozovatel nastavit fallback kód v konfiguraci
 //! (`verification_fallback_code`, výchozí prázdný/vypnutý)
@@ -17,12 +23,14 @@
 use sha2::{Digest, Sha256};
 
 use crate::app::AppState;
-use crate::db::VerificationCodeResult;
+use crate::config::TstoCodeMode;
+use crate::db::{ExternalVerificationOutcome, VerificationCodeResult};
 use crate::routes::common::now_secs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Delivery {
     Tsto,
+    TstoGenerate,
     Smtp,
     Fallback,
     Unconfigured,
@@ -32,6 +40,7 @@ impl Delivery {
     pub fn audit_result(self) -> &'static str {
         match self {
             Delivery::Fallback => "sent_fallback",
+            Delivery::TstoGenerate => "sent_tsto_generate",
             _ => "sent",
         }
     }
@@ -43,6 +52,11 @@ pub enum VerificationError {
     Unconfigured,
     #[error("odeslání ověřovacího kódu selhalo")]
     DeliveryFailed,
+    /// TSTO generateCode cooldown (429); retryAfter
+    /// v sekundách, pokud ho TSTO poslalo. Fallback se
+    /// na 429 nepoužije, aktivní kód může dál platit.
+    #[error("odeslání ověřovacího kódu je dočasně omezené (retryAfter: {retry_after_secs:?} s)")]
+    RateLimited { retry_after_secs: Option<u64> },
     #[error("uložení ověřovacího kódu selhalo")]
     StorageFailed,
 }
@@ -95,7 +109,10 @@ pub fn delivery_for_config(config: &crate::config::Config) -> Delivery {
         && !config.tsto_api_team.trim().is_empty()
         && crate::tsto::base_url(&config.tsto_api_base_url).is_some()
     {
-        return Delivery::Tsto;
+        return match config.tsto_code_mode {
+            TstoCodeMode::Send => Delivery::Tsto,
+            TstoCodeMode::Generate => Delivery::TstoGenerate,
+        };
     }
     if config.use_smtp
         && !config.smtp_host.trim().is_empty()
@@ -140,19 +157,38 @@ fn code_hash(state: &AppState, email: &str, code: &str) -> String {
 }
 
 async fn store_code(state: &AppState, email: &str, code: &str) -> Result<(), VerificationError> {
+    store_code_with(
+        state,
+        email,
+        code,
+        state.config.verification_code_ttl_secs.max(1),
+        "local",
+    )
+    .await
+}
+
+async fn store_code_with(
+    state: &AppState,
+    email: &str,
+    code: &str,
+    ttl_secs: u64,
+    provider: &str,
+) -> Result<(), VerificationError> {
     let hash = code_hash(state, email, code);
     let now = now_secs();
-    let expires =
-        now + i64::try_from(state.config.verification_code_ttl_secs.max(1)).unwrap_or(900);
+    let expires = now + i64::try_from(ttl_secs.max(1)).unwrap_or(900);
     let db = state.db.clone();
     let email = email.to_owned();
-    tokio::task::spawn_blocking(move || db.store_verification_code(&email, &hash, expires, now))
-        .await
-        .map_err(|_| VerificationError::StorageFailed)?
-        .map_err(|err| {
-            tracing::error!(%err, "uložení hashe ověřovacího kódu selhalo");
-            VerificationError::StorageFailed
-        })
+    let provider = provider.to_owned();
+    tokio::task::spawn_blocking(move || {
+        db.store_verification_code(&email, &hash, expires, now, &provider)
+    })
+    .await
+    .map_err(|_| VerificationError::StorageFailed)?
+    .map_err(|err| {
+        tracing::error!(%err, "uložení hashe ověřovacího kódu selhalo");
+        VerificationError::StorageFailed
+    })
 }
 
 async fn clear_code(state: &AppState, email: &str) {
@@ -190,6 +226,32 @@ pub async fn send_code(state: &AppState, email: &str) -> Result<Delivery, Verifi
             },
             Err(_) => Err(VerificationError::DeliveryFailed),
         },
+        Delivery::TstoGenerate => match crate::tsto::generate_code(state, &email).await {
+            Ok(result) => {
+                // Kód drží TSTO; lokálně jen značka
+                // poskytovatele (hash sentinel hodnoty,
+                // kterou hráč nezadá), expirace podle
+                // `lasts` a limit pokusů při validateCode.
+                let ttl_secs = result
+                    .lasts_minutes
+                    .filter(|m| *m > 0)
+                    .map(|m| m.saturating_mul(60))
+                    .unwrap_or_else(|| state.config.verification_code_ttl_secs.max(1));
+                match store_code_with(state, &email, "\0tsto-generate", ttl_secs, "tsto_generate")
+                    .await
+                {
+                    Ok(()) => Ok(Delivery::TstoGenerate),
+                    Err(err) => {
+                        clear_code(state, &email).await;
+                        Err(err)
+                    }
+                }
+            }
+            Err(crate::tsto::TstoError::RateLimited { retry_after_secs }) => {
+                Err(VerificationError::RateLimited { retry_after_secs })
+            }
+            Err(_) => Err(VerificationError::DeliveryFailed),
+        },
         Delivery::Smtp => {
             let code = crate::email::generate_code();
             match store_code(state, &email, &code.to_string()).await {
@@ -210,6 +272,9 @@ pub async fn send_code(state: &AppState, email: &str) -> Result<Delivery, Verifi
     };
     match primary {
         Ok(delivery) => Ok(delivery),
+        // 429 není výpadek: aktivní kód může dál platit,
+        // fallback by cooldown obešel a retryAfter ztratil.
+        Err(err @ VerificationError::RateLimited { .. }) => Err(err),
         Err(err) => {
             if fallback_code(state).is_some() {
                 tracing::warn!(
@@ -225,14 +290,54 @@ pub async fn send_code(state: &AppState, email: &str) -> Result<Delivery, Verifi
 
 /// Ověří kód z přihlášení. Bez nastavené služby vrací Valid
 /// (kompatibilita), jinak rozhoduje DB záznam: jednorázovost,
-/// expirace a limit pokusů.
+/// expirace a limit pokusů. Značka `tsto_generate` se ověří
+/// přes TSTO `validateCode` (pokus se rezervuje v DB ještě
+/// před voláním, chyba sítě pokus vrátí).
 pub async fn verify_code(state: &AppState, email: &str, code: &str) -> VerificationCodeResult {
     if !configured(state) {
         return VerificationCodeResult::Valid;
     }
     let email = normalize_email(email);
-    let hash = code_hash(state, &email, code);
     let max_attempts = state.config.verification_code_max_attempts.max(1);
+    let provider = {
+        let db = state.db.clone();
+        let email = email.clone();
+        tokio::task::spawn_blocking(move || db.verification_code_provider(&email))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+    };
+    if provider.as_deref() == Some("tsto_generate") {
+        let reserved = {
+            let db = state.db.clone();
+            let email = email.clone();
+            tokio::task::spawn_blocking(move || {
+                db.reserve_external_verification_attempt(&email, now_secs(), max_attempts)
+            })
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(VerificationCodeResult::Missing)
+        };
+        if reserved != VerificationCodeResult::Valid {
+            return reserved;
+        }
+        let outcome = match crate::tsto::validate_code(state, &email, code).await {
+            Ok(true) => ExternalVerificationOutcome::Valid,
+            Ok(false) => ExternalVerificationOutcome::Invalid,
+            Err(_) => ExternalVerificationOutcome::Rollback,
+        };
+        let db = state.db.clone();
+        return tokio::task::spawn_blocking(move || {
+            db.finish_external_verification(&email, outcome, max_attempts)
+        })
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or(VerificationCodeResult::Missing);
+    }
+    let hash = code_hash(state, &email, code);
     let db = state.db.clone();
     tokio::task::spawn_blocking(move || {
         db.verify_verification_code(&email, &hash, now_secs(), max_attempts)

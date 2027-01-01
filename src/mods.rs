@@ -37,7 +37,7 @@
 //! Whitelist přípon zahrnuje i `.mno`, `.btp`, `.bga`
 //! a `.wav` (nejvýš 64 MiB, musí začínat RIFF/WAVE).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
@@ -276,6 +276,21 @@ pub struct ModInfo {
     /// závislost, revize DLC mimo rozsah, skutečně
     /// nejednoznačný SystemMenus balíček).
     pub blocked_reason: Option<String>,
+    /// Override DLC balíčky (zip mimo DLCIndex), které mod
+    /// nabízí; dashboard je ukazuje zvlášť od indexů, aby
+    /// bylo vidět atomickou skupinu balíček + indexy.
+    pub package_overrides: Vec<String>,
+    /// Override DLC indexů, které mod nabízí.
+    pub index_overrides: Vec<String>,
+    /// Zdroj discovery vestavěného title screen modu:
+    /// cesta SystemMenus balíčku a zda existují override
+    /// indexů. `None` u ostatních modů.
+    pub discovery_source: Option<String>,
+    /// Vestavěný SystemMenus balíček je sloučený s původním
+    /// DLC balíčkem (obsahuje title screen i login menu);
+    /// `Some(false)` = fallback jen s title komponentami,
+    /// `None` = nejde určit / není vestavěný mod.
+    pub merged_package: Option<bool>,
 }
 
 /// Konflikt: víc zapnutých modů přepisuje stejnou DLC cestu.
@@ -289,11 +304,42 @@ pub struct ModConflict {
     pub shadowed: Vec<String>,
 }
 
+/// Atomická skupina balíček + indexy zablokovaná kvůli
+/// neshodě vítězů: index popisuje jiný balíček, než by se
+/// servíroval, takže se neservíruje ani balíček, ani indexy
+/// skupiny a klient dostane původní DLC.
+#[derive(Debug, Clone, Serialize)]
+pub struct ModBlockedGroup {
+    /// Cesty skupiny (balíčky a indexy), které se
+    /// neservírují.
+    pub paths: Vec<String>,
+    /// Složky modů, které v skupině vyhrávaly jednotlivé
+    /// soubory.
+    pub mods: Vec<String>,
+    /// Důvod zablokování pro dashboard.
+    pub reason: String,
+}
+
+/// Poslední skutečné stažení override souboru klientem
+/// (dashboard; aktivní override znamená jen nabídnuto,
+/// ne staženo ani zobrazeno).
+#[derive(Debug, Clone, Serialize)]
+pub struct ModOverrideDownload {
+    pub path: String,
+    pub count: u64,
+    pub last_seen: i64,
+    pub downloads_in_window: u64,
+    pub loop_active: bool,
+}
+
 /// Načtený index modů.
 #[derive(Debug, Clone, Default)]
 pub struct ModIndex {
     pub mods: Vec<ModInfo>,
     pub conflicts: Vec<ModConflict>,
+    /// Atomické skupiny balíček + indexy zablokované
+    /// kvůli neshodě vítězů.
+    pub blocked_groups: Vec<ModBlockedGroup>,
     /// Vítězný override: relativní DLC cesta (s `/`) ->
     /// kanonická cesta souboru v modu.
     winners: BTreeMap<String, PathBuf>,
@@ -334,6 +380,15 @@ pub struct ModsSnapshot {
     pub title_screen_suppressed: bool,
     pub mods: Vec<ModInfo>,
     pub conflicts: Vec<ModConflict>,
+    /// Atomické skupiny balíček + indexy zablokované
+    /// kvůli neshodě vítězů.
+    pub blocked_groups: Vec<ModBlockedGroup>,
+    /// Aktivní loop breaker pro override balíčky
+    /// (plní dashboard API z diagnostiky stahování).
+    pub loop_breaker: Vec<ModOverrideDownload>,
+    /// Poslední skutečná stažení override souborů
+    /// (plní dashboard API z diagnostiky stahování).
+    pub last_downloads: Vec<ModOverrideDownload>,
 }
 
 struct ModsInner {
@@ -470,6 +525,9 @@ impl ModsManager {
             title_screen_suppressed: inner.title_screen_suppressed,
             mods: inner.index.mods.clone(),
             conflicts: inner.index.conflicts.clone(),
+            blocked_groups: inner.index.blocked_groups.clone(),
+            loop_breaker: Vec::new(),
+            last_downloads: Vec::new(),
         }
     }
 
@@ -485,11 +543,12 @@ impl ModsManager {
                 return None;
             }
             if inner.title_screen_suppressed
-                && inner
-                    .index
-                    .winner_sources
-                    .get(&key)
-                    .is_some_and(|folder| folder == crate::title_screen_mod::MOD_FOLDER)
+                && (is_system_menus_or_index_key(&key)
+                    || inner
+                        .index
+                        .winner_sources
+                        .get(&key)
+                        .is_some_and(|folder| folder == crate::title_screen_mod::MOD_FOLDER))
             {
                 return None;
             }
@@ -508,6 +567,18 @@ impl ModsManager {
                 None
             }
         }
+    }
+
+    /// Složka modu, ze kterého pochází vítězný override
+    /// dané DLC cesty (loop breaker indexů se váže jen na
+    /// stejný mod jako odmítaný balíček).
+    pub fn override_source(&self, relative: &Path) -> Option<String> {
+        let key = relative_key(relative)?;
+        let inner = self.inner.lock().expect("mods mutex je otrávený");
+        if !inner.enabled {
+            return None;
+        }
+        inner.index.winner_sources.get(&key).cloned()
     }
 
     /// Všechny vítězné override soubory právě servírovaných
@@ -545,7 +616,10 @@ impl ModsManager {
             let Some(folder) = sources.get(&relative) else {
                 continue;
             };
-            if suppressed && folder == crate::title_screen_mod::MOD_FOLDER {
+            if suppressed
+                && (folder == crate::title_screen_mod::MOD_FOLDER
+                    || is_system_menus_or_index_key(&relative))
+            {
                 continue;
             }
             match path.canonicalize() {
@@ -643,6 +717,11 @@ fn ensure_title_screen_mod(directory: &Path, dlc_directory: &Path) {
         .join(crate::title_screen_mod::OPT_OUT_MARKER)
         .exists()
     {
+        // Bez logu vypadá samostatné vypnutí jako mod,
+        // který se tiše nenainstaloval/nesloučil.
+        tracing::info!(
+            "vestavěný title screen mod je samostatně vypnutý (opt-out marker), při zapnutých modech se nenainstaluje ani neservíruje; zapnout jde v dashboardu Mods"
+        );
         return;
     }
     if let Err(err) = ensure_mods_directory(directory) {
@@ -811,6 +890,25 @@ struct ScannedMod {
     manifest: Option<ModManifest>,
 }
 
+/// Je klíč DLC cesty override indexu (`DLCIndex*.zip/xml`)?
+fn is_index_override_key(key: &str) -> bool {
+    let base = key.rsplit('/').next().unwrap_or(key).to_ascii_lowercase();
+    base.starts_with("dlcindex") && (base.ends_with(".zip") || base.ends_with(".xml"))
+}
+
+/// Je klíč override DLC balíčku (zip mimo index)?
+fn is_package_override_key(key: &str) -> bool {
+    key.to_ascii_lowercase().ends_with(".zip") && !is_index_override_key(key)
+}
+
+/// SystemMenus balíček nebo DLC index: při potlačení
+/// eventovým title screenem se neservíruje od žádného
+/// modu, ne jen vestavěného.
+fn is_system_menus_or_index_key(key: &str) -> bool {
+    let base = key.rsplit('/').next().unwrap_or(key).to_ascii_lowercase();
+    base.starts_with("systemmenus") || is_index_override_key(key)
+}
+
 /// Načte index modů z adresáře. Nikdy nepanikaří: neplatné
 /// mody/soubory se zalogují a přeskočí.
 fn scan_mods(directory: &Path, dlc_directory: &Path, mods_enabled: bool) -> ModIndex {
@@ -905,6 +1003,83 @@ fn scan_mods(directory: &Path, dlc_directory: &Path, mods_enabled: bool) -> ModI
             conflicts.push(conflict);
         }
     }
+    // Atomické skupiny balíček + indexy: když index
+    // popisuje balíček, který vyhrává jiný mod než index,
+    // index by popisoval jiný balíček, než se servíruje
+    // (velikost/CRC), a klient by balíček odmítal nebo
+    // stahoval dokola. Taková skupina se zablokuje celá
+    // a klient dostane původní DLC; nesouvisející
+    // balíčky/indexy jiných modů se servírují dál.
+    let mut blocked_groups: Vec<ModBlockedGroup> = Vec::new();
+    {
+        let index_keys: Vec<String> = winners
+            .keys()
+            .filter(|key| is_index_override_key(key))
+            .cloned()
+            .collect();
+        let mut blocked_paths: BTreeSet<String> = BTreeSet::new();
+        let mut blocked_mods: BTreeSet<String> = BTreeSet::new();
+        for index_key in &index_keys {
+            let Some(index_path) = winners.get(index_key) else {
+                continue;
+            };
+            let Some(index_source) = winner_sources.get(index_key) else {
+                continue;
+            };
+            let referenced = crate::dlc_tools::index_package_basenames(index_path);
+            for package_key in winners
+                .keys()
+                .filter(|key| is_package_override_key(key))
+                .cloned()
+                .collect::<Vec<_>>()
+            {
+                let basename = package_key.rsplit('/').next().unwrap_or(&package_key);
+                if !referenced.iter().any(|name| name == basename) {
+                    continue;
+                }
+                let Some(package_source) = winner_sources.get(&package_key) else {
+                    continue;
+                };
+                if package_source != index_source {
+                    blocked_paths.insert(index_key.clone());
+                    blocked_paths.insert(package_key);
+                    blocked_mods.insert(index_source.clone());
+                    blocked_mods.insert(package_source.clone());
+                }
+            }
+        }
+        if !blocked_paths.is_empty() {
+            let paths: Vec<String> = blocked_paths.iter().cloned().collect();
+            let mods: Vec<String> = blocked_mods.iter().cloned().collect();
+            let reason = format!(
+                "atomická skupina balíček + indexy zablokována: balíčky a indexy vyhrávají různé mody ({}), index by popisoval jiný balíček, než se servíruje; servíruje se původní DLC",
+                mods.join(", ")
+            );
+            tracing::warn!(
+                paths = %paths.join(","),
+                mods = %mods.join(","),
+                "atomická skupina balíček + indexy zablokována kvůli neshodě vítězů"
+            );
+            for path in &paths {
+                winners.remove(path);
+                winner_sources.remove(path);
+            }
+            for module in &mut scanned {
+                if blocked_mods.contains(&module.info.folder) {
+                    module
+                        .info
+                        .active_overrides
+                        .retain(|path| !paths.contains(path));
+                    module.info.warnings.push(reason.clone());
+                }
+            }
+            blocked_groups.push(ModBlockedGroup {
+                paths,
+                mods,
+                reason,
+            });
+        }
+    }
     for module in &mut scanned {
         module.info.overrides = module.files.keys().cloned().collect();
         module.info.overrides.sort();
@@ -914,10 +1089,49 @@ fn scan_mods(directory: &Path, dlc_directory: &Path, mods_enabled: bool) -> ModI
         module.info.warnings.dedup();
         module.info.preview.sort();
         module.info.preview.dedup();
+        module.info.package_overrides = module
+            .info
+            .overrides
+            .iter()
+            .filter(|key| is_package_override_key(key))
+            .cloned()
+            .collect();
+        module.info.index_overrides = module
+            .info
+            .overrides
+            .iter()
+            .filter(|key| is_index_override_key(key))
+            .cloned()
+            .collect();
+        if module.info.builtin {
+            let packages: Vec<String> = module
+                .info
+                .package_overrides
+                .iter()
+                .filter(|key| {
+                    key.rsplit('/')
+                        .next()
+                        .is_some_and(|base| base.to_ascii_lowercase().starts_with("systemmenus"))
+                })
+                .cloned()
+                .collect();
+            if let Some(package) = packages.first() {
+                module.info.discovery_source = Some(format!(
+                    "SystemMenus balíček {package}; override indexů: {}",
+                    module.info.index_overrides.len()
+                ));
+                module.info.merged_package = module
+                    .files
+                    .get(package)
+                    .and_then(|path| std::fs::read(path).ok())
+                    .and_then(|bytes| crate::title_screen_mod::package_is_merged(&bytes));
+            }
+        }
     }
     ModIndex {
         mods: scanned.into_iter().map(|module| module.info).collect(),
         conflicts,
+        blocked_groups,
         winners,
         winner_sources,
         canonical_root: Some(canonical_root),
@@ -948,6 +1162,10 @@ fn scan_one_mod(canonical_root: &Path, folder: &str) -> ScannedMod {
         warnings: Vec::new(),
         preview: Vec::new(),
         blocked_reason: None,
+        package_overrides: Vec::new(),
+        index_overrides: Vec::new(),
+        discovery_source: None,
+        merged_package: None,
     };
     let invalid = |info: ModInfo, error: String| {
         tracing::warn!(folder, %error, "neplatný mod se ignoruje");
@@ -2129,6 +2347,93 @@ mod tests {
             manager
                 .override_path(Path::new(crate::title_screen_mod::SYSTEM_MENUS_PACKAGE))
                 .is_some()
+        );
+    }
+    #[test]
+    fn atomic_package_index_group_blocks_mismatched_winners() {
+        let tmp = temp_mods();
+        let mods_dir = tmp.dir.join("mods");
+        // Balíček vyhrává a-mod, index popisující tentýž
+        // balíček vyhrává b-mod: skupina se zablokuje celá.
+        write_mod(
+            &mods_dir,
+            "a-mod",
+            "name = \"A\"\npriority = 20\n",
+            &[("SystemMenus-r1.zip", &zip_bytes(&[("a.xml", b"a")]))],
+        );
+        let index_xml =
+            "<DlcIndex><Package><FileName val=\"Main:SystemMenus-r1.zip\" /></Package></DlcIndex>";
+        write_mod(
+            &mods_dir,
+            "b-mod",
+            "name = \"B\"\npriority = 20\n",
+            &[(
+                "dlc/DLCIndex-v4-69-1-x.zip",
+                &zip_bytes(&[("index.xml", index_xml.as_bytes())]),
+            )],
+        );
+        // Nesouvisející soubor se servíruje dál.
+        write_mod(
+            &mods_dir,
+            "c-mod",
+            "name = \"C\"\n",
+            &[("icon.png", b"png")],
+        );
+        let manager = ModsManager::new(true, mods_dir, tmp.dir.join("dlc"));
+        assert!(
+            manager
+                .override_path(Path::new("SystemMenus-r1.zip"))
+                .is_none()
+        );
+        assert!(
+            manager
+                .override_path(Path::new("dlc/DLCIndex-v4-69-1-x.zip"))
+                .is_none()
+        );
+        assert!(manager.override_path(Path::new("icon.png")).is_some());
+        let snapshot = manager.snapshot();
+        assert_eq!(
+            snapshot.blocked_groups.len(),
+            1,
+            "{:?}",
+            snapshot.blocked_groups
+        );
+        assert!(
+            snapshot.blocked_groups[0]
+                .mods
+                .contains(&"a-mod".to_owned())
+        );
+        assert!(
+            snapshot.blocked_groups[0]
+                .mods
+                .contains(&"b-mod".to_owned())
+        );
+        // Event suppression kryje i cizí SystemMenus/index.
+        manager.set_title_screen_suppressed(true);
+        assert!(manager.override_path(Path::new("icon.png")).is_some());
+    }
+
+    #[test]
+    fn event_suppression_covers_foreign_system_menus() {
+        let tmp = temp_mods();
+        let mods_dir = tmp.dir.join("mods");
+        write_mod(
+            &mods_dir,
+            "foreign",
+            "name = \"Foreign\"\npriority = 99\n",
+            &[("SystemMenus-r9.zip", &zip_bytes(&[("a.xml", b"x")]))],
+        );
+        let manager = ModsManager::new(true, mods_dir, tmp.dir.join("dlc"));
+        assert!(
+            manager
+                .override_path(Path::new("SystemMenus-r9.zip"))
+                .is_some()
+        );
+        manager.set_title_screen_suppressed(true);
+        assert!(
+            manager
+                .override_path(Path::new("SystemMenus-r9.zip"))
+                .is_none()
         );
     }
 }

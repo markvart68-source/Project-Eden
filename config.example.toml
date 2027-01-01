@@ -89,7 +89,29 @@ geo_min_legal_contact_age = 13
 geo_min_legal_reg_age = 13
 use_tsto_api = false
 tsto_api_key = ""
+# Název týmu pro TSTO e-maily; bere se výhradně odsud,
+# prázdný název odeslání kódů přes TSTO blokuje.
+# EN: Team name for TSTO e-mails, taken only from here;
+# an empty name blocks sending codes via TSTO.
 tsto_api_team = ""
+# Režim ověřovacích kódů přes TSTO: "send" (výchozí,
+# sendCode, kód se vrátí serveru a ukládá se jen hash)
+# nebo "generate" (partner generateCode/validateCode,
+# kód se serveru nevrací, partner šablona s teamName
+# vyžaduje schválený partner klíč).
+# EN: TSTO verification-code mode: "send" (default,
+# sendCode, code returned and stored only as a hash) or
+# "generate" (partner generateCode/validateCode, code
+# not returned, partner template with teamName requires
+# an approved partner key).
+tsto_code_mode = "send"
+# Jen pro generate: skipCooldown=true nahradí aktivní kód
+# novým pětiminutovým (limit jednou za 10 minut na
+# příjemce, jinak 429 retryAfter). Výchozí false.
+# EN: Generate only: skipCooldown=true replaces an active
+# code with a new five-minute code (once per 10 minutes
+# per recipient, otherwise 429 retryAfter). Default false.
+tsto_generate_skip_cooldown = false
 # Při smazání účtu poslat přes TSTO API wipeNotice e-mail.
 # EN: Send a wipeNotice e-mail via the TSTO API when an account is deleted.
 tsto_wipe_notice_enabled = true
@@ -267,6 +289,18 @@ daily_reward_donuts = 0
 # EN: only, no e-mails or MayhemIds; without land/level a player shows as
 # EN: level 1). false = section and API return no data.
 leaderboard_enabled = true
+# Výchozí režim user dashboardu pro hráče bez vlastní volby:
+# "simple" (výchozí, zjednodušený – účet, město, avatar,
+# přátelé, základní prohlížeč měst, žebříček, právní odkazy)
+# nebo "full" (navíc editor měn, editor města, historie
+# verzí a herní data). Hráč si režim přepíná v horní liště
+# user dashboardu; volba se drží v účtu a cookie a má
+# přednost před touhle hodnotou.
+# EN: Default user dashboard mode for players without their
+# EN: own choice: "simple" (default) or "full". Players switch
+# EN: in the user dashboard top bar; the choice is kept in the
+# EN: account and a cookie and wins over this value.
+userdash_default_mode = "simple"
 # Avatary hráčů: hráč si v user dashboardu nahraje vlastní
 # obrázek (PNG/JPEG/WebP, max. 1 MB) do data/<mayhemId>/
 # avatar.<ext>, server ho servíruje na GET /avatar/<mayhemId>
@@ -333,8 +367,20 @@ rate_limit_public_upload_per_hour = 10
 # and game login (e-mail accounts); bumping the version
 # forces re-acceptance, an empty version disables TOS.
 # Set your own text.
-public_tos_version = "1"
-public_tos_text = "Používáním tohoto serveru souhlasíš s pravidly provozovatele: žádný nevhodný obsah (včetně avatarů), žádné podvádění ani zneužívání chyb, respekt k ostatním hráčům. Provozovatel může účet omezit nebo zablokovat při porušení pravidel."
+public_tos_version = "2027-01-01"
+public_tos_text = "Úplné podmínky použití jsou na /public/terms a zásady soukromí na /public/privacy. Žádný nevhodný obsah (včetně avatarů), žádné podvádění ani zneužívání chyb, respekt k ostatním hráčům."
+# Právní šablony EU (docs/legal/): před veřejným provozem doplň
+# provozovatele, kontakt, jurisdikci a datum účinnosti. Project Eden
+# je neoficiální fanouškovský projekt bez spojení s EA, Disney či Fox.
+# EN: EU legal templates (docs/legal/): complete the operator,
+# contact, jurisdiction and effective date before public operation.
+# Project Eden is an unofficial fan project with no affiliation with
+# EA, Disney or Fox.
+public_privacy_version = "2027-01-01"
+public_operator_name = ""
+public_operator_contact = ""
+public_operator_jurisdiction = ""
+public_legal_effective_date = "2027-01-01"
 # Moderace avatarů ve veřejném režimu: true = avatar čeká
 # na schválení moderátorem, do té doby platí starý/výchozí.
 # Cooldown změny avataru ve veřejném režimu v sekundách

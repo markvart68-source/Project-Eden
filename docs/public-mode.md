@@ -20,8 +20,13 @@ dashboardu v sekci **Konfigurace** nebo proměnnými prostředí
 | `rate_limit_public_per_minute` | `120` | max. čtení `/public` za minutu z jedné IP (0 = vypnuto) |
 | `rate_limit_public_registration_per_hour` | `5` | max. registrací za hodinu z jedné IP (0 = vypnuto) |
 | `rate_limit_public_upload_per_hour` | `10` | max. uploadů města za hodinu na hráče+IP (0 = vypnuto) |
-| `public_tos_version` | `"1"` | verze podmínek použití; prázdná = TOS se nevynucuje |
-| `public_tos_text` | obecný text | text podmínek na `/public` a v API |
+| `public_tos_version` | `"2027-01-01"` | verze podmínek použití; prázdná = TOS se nevynucuje |
+| `public_tos_text` | krátké shrnutí | text podmínek na `/public` a v API |
+| `public_privacy_version` | `"2027-01-01"` | verze zásad soukromí |
+| `public_operator_name` | prázdné | právní jméno/název provozovatele do právních šablon |
+| `public_operator_contact` | prázdné | veřejný kontakt pro podmínky, soukromí, hlášení a odvolání |
+| `public_operator_jurisdiction` | prázdné | stát/jurisdikce provozovatele |
+| `public_legal_effective_date` | `"2027-01-01"` | datum účinnosti právních dokumentů |
 | `public_avatar_moderation_enabled` | `true` | avatar ve veřejném režimu čeká na schválení moderátorem |
 | `public_avatar_cooldown_secs` | `300` | cooldown změny avataru ve veřejném režimu (0 = vypnuto) |
 
@@ -89,17 +94,29 @@ verzi podmínek přijmout:
   e-mailu se na web přihlásit nemůže, ten brána
   neblokuje).
 
+Úplné právní šablony v češtině a angličtině jsou
+v `docs/legal/` a server je servíruje na `/public/terms`,
+`/public/terms?lang=en`, `/public/privacy`
+a `/public/privacy?lang=en`. Zástupné údaje provozovatele
+se doplní z konfigurace; prázdné zůstanou viditelné jako
+`[DOPLNIT: …]`. Project Eden je neoficiální fanouškovský
+projekt bez spojení, sponzorství, schválení nebo podpory
+EA, Disney či Fox a provozovatel nesmí tvrdit opak.
 Text a verzi vrací `GET /public/api/terms` (s cookie
-user dashboardu i `accepted` a čas přijetí), přijetí
+user dashboardu i `accepted` a čas přijetí; navíc verzi
+soukromí, odkazy na dokumenty, datum účinnosti a údaje
+provozovatele), přijetí
 pro přihlášeného hráče je `POST /public/api/terms/accept`
 `{tosVersion}` (tlačítko na `/public` i v user
 dashboardu). Přijetí se ukládá do `PlayerAccess`
 (`tos_version`, `tos_accepted_at`) a audituje jako
 `tos_accept` bez citlivých dat. Zvýšení
 `public_tos_version` (a restart) vynutí nové přijetí
-u všech hráčů; prázdná verze TOS vypne. Výchozí text je
-obecný – provozovatel si nastaví vlastní
-`public_tos_text`.
+u všech hráčů; prázdná verze TOS vypne. Výchozí verze
+právní šablony je `2027-01-01`, takže přechod ze staré
+verze `"1"` vynutí nové přijetí. Provozovatel si nastaví
+vlastní shrnutí `public_tos_text`, údaje provozovatele
+a šablony v `docs/legal/` přizpůsobí skutečnému provozu.
 
 ## Avatary: cooldown a moderace
 

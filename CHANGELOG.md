@@ -2,6 +2,334 @@
 
 ## Unreleased
 
+- Dev work from 2027-01-01 (dev builds up to
+  `303cdbe`) promoted to `main` at the operator's
+  request. The alpha version is unchanged
+  (`0.1.0-alpha.32`); this is not a new alpha release.
+
+### Added
+
+- Mods research follow-up: package and index overrides
+  now form an atomic group — when different mods win the
+  packages and the indexes, the whole group is blocked
+  and the original DLC is served instead of an index
+  describing a different package. The download loop
+  breaker counts only completed full downloads of
+  override packages (original DLC downloaded by many
+  players no longer triggers it) and binds to the
+  rejected package and indexes of the same mod. The
+  Mods dashboard shows blocked groups, loop breaker
+  state, last real override downloads, SystemMenus
+  discovery, merged vs fallback package and event
+  suppression; active override means offered by the
+  server, not downloaded or shown by the client. Event
+  restore suppression now covers SystemMenus and
+  indexes from every mod. The title screen merge
+  validates entry `0` (exactly one, non-empty; BGrm is
+  not parsed or regenerated), preserves it byte for
+  byte and minimizes package changes (entry order and
+  compression kept, replaced components stay in place).
+
+- Player folders are now named
+  `data/<email>--<mayhemId>/` so the operator can tell
+  whose town is in each folder; files inside keep their
+  `<mayhemId>.land` / `<mayhemId>.currency` names. The
+  e-mail is sanitized for Windows (lowercase, invalid
+  characters and spaces become `_`, max 96 characters).
+  Anonymous players without an e-mail keep
+  `data/<mayhemId>/`. Existing `data/<mayhemId>/` folders
+  are safely renamed at server start (including
+  `LandSavePath`/`CurrencySavePath` updates in the
+  database), an e-mail change in the user or admin
+  dashboard renames the folder immediately, and merging
+  never overwrites existing files (conflicts stay in the
+  original folder). The server always finds a player
+  folder by its `--<mayhemId>` suffix, so legacy or
+  manually renamed folders keep working.
+
+
+### Dev build
+
+- Dev build 2027-01-01 from dev commit
+  `303cdbe01631dea93f4dec82d8bec5f8cdabd055`:
+  `Project-Eden-dev-2027-01-01-303cdbe-windows-x64.zip`
+  (SHA256
+  `c823391549d392e96c5627db808af3d7e86430806b0b9d7b959faa43ef39de99`).
+  Server tests 500/500, package content verified.
+  Mods research follow-up: atomic package + index
+  groups, loop breaker only for override downloads,
+  dashboard discovery/merged/last downloads/blocked
+  groups, event suppression for every mod, entry `0`
+  validation and minimal title screen package merge.
+  This is a dev build on the dev branch, not an alpha
+  release; main and the alpha version are unchanged.
+
+- Dev build 2027-01-01 from dev commit
+  `249673d0e8481df16bf09b3a889671b706ebbe08`:
+  `Project-Eden-dev-2027-01-01-249673d-windows-x64.zip`
+  (SHA256
+  `ce93d83b46ccb95b234847fa1fdafd1c40d0ead993071581029af3458818d685`).
+  Server tests 497/497, package content verified.
+  Player folders named `<email>--<mayhemId>` with safe
+  migration at startup and on e-mail change; dashboards,
+  town viewer, avatars, currencies and backups verified
+  with the new folder names. This is a dev build on the
+  dev branch, not an alpha release; main and the alpha
+  version are unchanged.
+
+
+- Dev build 2027-01-01 from dev commit
+  `5d3cd391e65d3a5b54bfae334c438d1b24d4f699`:
+  `Project-Eden-dev-2027-01-01-5d3cd39-windows-x64.zip`
+  (SHA256
+  `adde7e5be68c07c34d68bc9d8962cf87359e531a84e67163167f4d7447b12c3b`).
+  Server tests 490/490, package content verified,
+  uploaded to the VPS deployment folder under the
+  standard executable names with the previous builds
+  kept as backup and `tsto_code_mode = "generate"` set
+  in the VPS config (team name from `tsto_api_team`).
+  This is a dev build on the dev branch, not an alpha
+  release; main and the alpha version are unchanged.
+  TSTO examples reference
+  https://tsto.app/docs/examples saved in
+  `docs/protocol-compatibility.md` (sendCode POST query
+  parameters confirmed; no generate/validate examples
+  there, main docs apply).
+- Dev build 2027-01-01 from dev commit
+  `4a001a84611bd5f0144fd36aca463502a6d02dab`:
+  `Project-Eden-dev-2027-01-01-4a001a8-windows-x64.zip`
+  (SHA256
+  `197a5d33f436fc719a607b246ed022d2bc9afaf398066f9eae0350a236964e1f`).
+  Server tests 487/487, package content verified, uploaded
+  to the VPS deployment folder under the standard executable
+  names with the previous builds kept as backup. This is a
+  dev build on the dev branch, not an alpha release; main
+  and the alpha version are unchanged.
+
+### Fixed
+
+- TSTO `validateCode` now sends only `apikey` in query
+  parameters and `email`/`code` as a JSON body, like
+  `generateCode`; the documented query format returned
+  live HTTP 400 Missing email with `valid: false`, so
+  generated codes could not be verified. A non-success
+  HTTP status from `validateCode` is now treated as a
+  request error (the attempt is rolled back) instead
+  of an invalid code; a wrong code is HTTP 200 with
+  `valid: false`.
+
+- TSTO `generateCode` now sends only `apikey` in query
+  parameters and `email`, `username`, `teamName` (only
+  from `tsto_api_team` config) and `skipCooldown` as a
+  JSON body, matching the API developers and the
+  Postman example; the documented query format returned
+  live HTTP 400 after restart with no `partner=true` in
+  the log. `sendCode` stays all-query (JSON/form bodies
+  return 400 Missing emailAddress). Generate and
+  validate error bodies are logged only redacted,
+  without the API key, e-mail or code.
+
+### Added
+
+- Optional TSTO partner code mode
+  (`tsto_code_mode = "send"|"generate"`, default
+  `"send"`, env `GSR_TSTO_CODE_MODE`): `generate` uses
+  `POST /api/auth/generateCode` + `validateCode` per
+  https://tsto.app/docs, the code is not returned to
+  the server and an approved partner key uses the
+  partner e-mail template. `teamName` is taken only
+  from `tsto_api_team` config (no hardcoded fallback,
+  empty team blocks sending). Diagnostics log
+  `partner`/`lasts`/`replaced`/`delivery`, 429 surfaces
+  `retryAfter`, and `tsto_generate_skip_cooldown`
+  (default false) controls `skipCooldown`. Locally only
+  a `tsto_generate` provider marker, expiry from
+  `lasts` and the attempt limit are kept; a correct
+  code consumes the marker. SMTP and the fallback code
+  are unchanged (fallback is not used on 429). The
+  dashboard TSTO check reports the code mode and team,
+  and config diagnostics warn about the generate mode.
+
+
+- TSTO integration rechecked against https://tsto.app/docs
+  and live: `handshake` (GET, only `apikey`), `sendCode`
+  (POST, all parameters in query: `apikey`, `emailAddress`,
+  `teamName` from `tsto_api_team`, `username`; JSON and
+  form-urlencoded bodies return 400 Missing emailAddress)
+  and `wipeNotice` (POST query `emailAddress`, `wipedBy`,
+  `source` from `tsto_api_team`, `deletedItems`);
+  `generateCode`/`validateCode`, quotes,
+  sprites and town upload e-mails are not used. Hardening:
+  the handshake key and wipeNotice source are trimmed like
+  `sendCode`, a non-success HTTP status is no longer masked
+  by a JSON parse error, and an inner non-2xx `status` in a
+  `sendCode` body is treated as rejection.
+
+- TSTO API env overrides `GSR_USE_TSTO_API`,
+  `GSR_TSTO_API_KEY` and `GSR_TSTO_API_TEAM` (the team
+  name from `tsto_api_team` is sent as `teamName` in the
+  `sendCode` query parameters, trimmed; the handshake
+  endpoint takes only the API key per the TSTO docs).
+  The dashboard TSTO check now also reports a missing
+  `tsto_api_team` instead of only validating the key.
+
+- Simple/full mode switch for the user dashboard: the top
+  bar switch (Czech/English, light/dark/auto unchanged)
+  keeps account, town, avatar, friends, basic town viewer,
+  leaderboard and legal links in simple mode and hides the
+  currency editor, town editor, town version history, game
+  data and advanced town-viewer controls in full mode only
+  (advanced APIs are not even loaded in simple mode). The
+  choice is stored in the player account
+  (`PlayerAccess.userdash_mode`) and the `dash_ud_mode`
+  cookie, so it carries between phone and computer;
+  account choice wins over the cookie, both win over the
+  new `userdash_default_mode = "simple"|"full"` config
+  (default `simple`, env `GSR_USERDASH_DEFAULT_MODE`).
+  Hiding is visual only: API permissions, rate limits,
+  audit, town backups and moderation are unchanged and
+  legal/safety actions (terms acceptance, avatar
+  moderation status, town import, logout, account
+  deletion) stay visible in both modes. On phones the
+  switch sits in the sticky top bar with at least 48 px
+  touch targets and no horizontal overflow at 390/320 px.
+  Mobile check also fixed the sticky top bar scrolling
+  away on phones (`overflow-x: clip` instead of `hidden`
+  on html/body in both dashboards).
+
+- Safe town load/save speedups: phase timing for town
+  loading and saving including client body upload
+  (`town_phase_duration_ms` by operation/phase, slow
+  load/save logs from 1 s with phase times, no town
+  content or tokens), town cache warm-up in the
+  background after successful game login
+  (`town_cache_warm_total`, disk stays the source of
+  truth), a 60-second expiry for the decoded friendData
+  summary cache on top of invalidation on town save,
+  and single-decode validation on game town save (the
+  write of an already validated town no longer decodes
+  it a second time). Raw protoland stays opt-in
+  (`protoland_raw_enabled`, default off) with fallback
+  to the decoding path on malformed wire format and
+  unknown-field preservation covered by tests. No gzip
+  town response, delta save, range-resume upload,
+  HTTP/2 for the game, zstd or write-behind queue.
+
+### Fixed
+
+- Dashboard configuration form now shows the saved
+  `config.toml` values it edits instead of the startup
+  effective configuration: after saving, the form no
+  longer redisplays the old values, and manual edits of
+  `config.toml` while the server runs are visible.
+  Environment overrides and the live mods state are
+  reported separately, and nested `event_restore`
+  values (including `title_screen_policy`) are shown
+  read-only instead of being hidden.
+
+### Added
+
+- Event restore checklist in the admin dashboard Event
+  section, in `event restore` CLI output and as
+  `checklist` in the dashboard JSON: descriptor
+  validity, catalog window, act data, prize track
+  thresholds, rush/spawn rates, shop cleanup, quest
+  cleanup, Past Event Items and title screen policy.
+  The server only judges the descriptor; `manual`
+  items must be verified by the operator in their DLC
+  data and the real client.
+- Tutorial softlock checks for towns
+  (`town softlock <path>|--player <mayhemId>`,
+  read-only): decode/id, level vs `tutorialComplete`,
+  unique instance IDs, job references to existing
+  characters/buildings, quest objective counts, and
+  in the tutorial Sky Finger/NewHorizons quests and
+  myPad jobs without Homer in town. The minimal
+  new-player template town passes all checks.
+
+- EU legal templates for public mode: Czech and English
+  Terms of Use and Privacy Policy in `docs/legal/`, served
+  at `/public/terms` and `/public/privacy` (`?lang=en` for
+  English) and linked from the public dashboard and user
+  dashboard signup. The templates cover GDPR, ePrivacy
+  cookies, Digital Services Act moderation/notices,
+  consumer and digital-content rules, copyright/trade
+  marks, children, security, retention and data-subject
+  rights, with operator name/contact/jurisdiction/effective
+  date placeholders from config. Project Eden is stated as
+  an unofficial fan project with no affiliation, sponsorship,
+  endorsement or support from EA, Disney or Fox, and the
+  operator must not claim otherwise. The default TOS and
+  privacy version is `2027-01-01`, so players who accepted
+  the old `"1"` terms must accept the new version.
+
+### Fixed
+
+- Dashboard asset loading verified in a headless browser
+  (admin and user dashboards, Czech/English, light/dark,
+  desktop and mobile widths): no external CDN requests
+  and no broken images. The town viewer no longer throws
+  `api is not defined` on load, the user dashboard signup
+  page no longer gets a 404 from `/public/api/terms`
+  when public mode is off (it now answers
+  `required: false`), static dashboard assets (CSS,
+  events JSON, banner image, favicon) carry a strong
+  ETag and answer `If-None-Match` with 304, and the
+  donut favicon is served at `/favicon.ico` instead of
+  a 404.
+- DLC asset loading verification fixes: the `dlc_check`
+  tests no longer share one temp file per process (flaky
+  under parallel tests); unknown paths under
+  `/dashboard/`, `/userdash/` and `/public/` return 404
+  with the dashboard security headers (CSP included)
+  instead of a bare plain-text 404, and a bare
+  `/dashboard/` redirects to `/dashboard` (same for
+  userdash/public, query preserved). Sprite, atlas
+  manifest and atlas page responses now compare
+  `If-None-Match` weakly like static assets and DLC
+  (`W/` prefix, value lists and `*` all give 304) and
+  their 304 answers carry `Cache-Control` as well as
+  the ETag. The sprite catalog reports real
+  width/height for characters whose candidate is a
+  `.bcell` composition (computed from the first frame,
+  matching the PNG the sprite endpoint returns) instead
+  of `null`. Title screen mod diagnostics: when no DLC
+  index lists SystemMenus, the highest revision on disk
+  is merged and served at its own path with no index
+  overrides (original indexes unchanged), and that, a
+  separate opt-out disable, and suppression by an active
+  event restore with `title_screen_policy = "event"` are
+  now logged with the explicit reason, so the original
+  SystemMenus being served during an event no longer
+  looks like a silently broken mod. The override index
+  `IndexFileCRC` convention (CRC32 of the whole merged
+  file, not of outer-zip entry `0`) is documented and
+  pinned by tests; it stopped the download loop live in
+  alpha.28 and is unchanged.
+
+### Changed
+
+- Dashboards are adapted for mobile use on the dev branch:
+  admin navigation becomes a bottom sheet with a visible
+  Menu button, tables scroll within their cards, forms and
+  actions stack, and interactive elements use at least
+  48 px touch targets. Layouts use container queries,
+  fluid `clamp()` sizing, dynamic viewport units and
+  safe-area insets; reduced-motion and touch-only devices
+  are respected. The external Google Fonts import is gone,
+  so dashboards use the system font and need no CDN.
+  User dashboard inputs also declare autocomplete,
+  input modes and enter-key hints for mobile keyboards.
+  A follow-up audit of every admin and user dashboard page
+  at 390 px and 320 px in Czech/English and light/dark
+  fixed form fields overflowing their card (APK patcher,
+  config), checkbox rows, the commands table, SQL
+  completion touch targets, currency editor column
+  crushing, game-data thumbnails and the town viewer
+  controls in the user dashboard. Wide data tables still
+  scroll inside their card; the page itself no longer
+  overflows horizontally.
+
 ## v0.1.0-alpha.32 — 2026-12-31
 
 ### Fixed

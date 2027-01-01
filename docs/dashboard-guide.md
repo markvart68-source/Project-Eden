@@ -68,6 +68,8 @@ Vlevo je hlavní menu. **Přehled** ukazuje stav serveru, průvodce prvním spu�
 
 Hráč vidí účet, avatar, město, historii verzí města, žebříček, přátele, měny, inventář a questy, prohlížeč měst a herní data.
 
+**Zjednodušený a plný režim:** v horní liště si hráč přepíná režim dashboardu. Zjednodušený režim (výchozí pro nové hráče, provozovatel ho může změnit konfigurací `userdash_default_mode = "simple"|"full"`) nechá účet, město, avatar, přátele, základní prohlížeč měst, žebříček a odkazy na podmínky používání a zásady soukromí. Editor měn, editor města (inventář a questy), historie verzí města, herní data a pokročilé ovládání prohlížeče měst (hledání, vrstvy) jsou jen v plném režimu a ve zjednodušeném se ani nenačítají přes API. Volba se ukládá do účtu hráče i do cookie `dash_ud_mode`, takže se přenese mezi telefonem a počítačem; volba v účtu má přednost před cookie a obě před výchozí hodnotou z konfigurace. Skrytí je jen vizuální – API oprávnění, rate limity, audit, zálohy města a moderace se nemění a právní a bezpečnostní akce (přijetí podmínek, stav moderace avataru, import města, odhlášení, smazání účtu) jsou vidět v obou režimech. Na telefonu je přepínač ve sticky horní liště s dotykovým cílem aspoň 48 px a stránka vodorovně nepřetéká ani na šířkách 390 a 320 px.
+
 ![Editor měn hráče](images/user-currency-editor.png)
 
 Hráč upravuje jen vlastní donuty, peníze a speciální měny.
@@ -109,3 +111,30 @@ a automatický režim podle systému. Volby se ukládají do cookies
 klíče pro češtinu i angličtinu a platné odkazy ze šablon.
 Obsah logů, audit logu a některé chybové odpovědi API zůstávají
 v původním jazyce serveru.
+
+
+## Mobilní použití
+
+Admin i user dashboard jsou responzivní bez externích CDN.
+Na úzkém displeji se admin menu otevírá tlačítkem **Menu**
+jako spodní panel s popisky, přepínači jazyka/vzhledu a
+odhlášením; zavře se výběrem položky, klepnutím mimo nebo
+klávesou Escape. Tabulky se posouvají uvnitř karty, formuláře
+a akce se skládají pod sebe a tlačítka, odkazy menu a vstupy
+mají nejméně 48 px dotykovou výšku. Rozložení používá
+container queries podle šířky obsahu, fluidní velikosti přes
+`clamp()`, dynamické jednotky viewportu a safe-area okraje
+telefonů s výřezem. Animace respektují
+`prefers-reduced-motion`; světlý, tmavý i automatický režim
+a čeština/angličtina zůstávají beze změny. V user dashboardu
+mají vstupy pro uživatelské jméno, e-mail, hledání a měny
+odpovídající mobilní klávesnice a autocomplete.
+Všechny stránky obou dashboardů byly zkontrolované na
+šířkách 390 a 320 px v češtině i angličtině a ve světlém
+i tmavém režimu. Formulářová pole v popiscích (včetně APK
+patcheru a konfigurace) se vejdou do karty, checkboxy mají
+48px řádek, příkazy se na mobilu skládají do bloků, SQL
+našeptávání má 48px položky, editor měn drží akce viditelné
+bez drcení textu a ovládání town vieweru má 48px tlačítka
+i v user dashboardu. Široké datové tabulky se dál posouvají
+uvnitř své karty, stránka samotná vodorovně nepřetéká.

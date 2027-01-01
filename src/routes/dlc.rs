@@ -276,8 +276,10 @@ fn modified_parts(time: std::time::SystemTime) -> Option<(i64, u32)> {
 }
 
 /// Slabé porovnání ETagů podle RFC 9110: `*`, seznam hodnot
-/// i prefix `W/` na kterékoli straně.
-fn etag_matches(if_none_match: &str, etag: &str) -> bool {
+/// i prefix `W/` na kterékoli straně. Sdílí ho DLC cesta,
+/// statické assety dashboardu i sprite/atlas odpovědi,
+/// aby se `If-None-Match` všude choval stejně.
+pub(crate) fn etag_matches(if_none_match: &str, etag: &str) -> bool {
     let etag = etag.strip_prefix("W/").unwrap_or(etag);
     if_none_match.split(',').any(|candidate| {
         let candidate = candidate.trim();
@@ -560,6 +562,7 @@ async fn serve_local_file(
     cache_control: &'static str,
     diagnostics: &std::sync::Arc<crate::diagnostics::Diagnostics>,
     name: &str,
+    override_relative: Option<&str>,
 ) -> Option<Response> {
     let mut file = tokio::fs::File::open(path).await.ok()?;
     let metadata = file.metadata().await.ok()?;
@@ -568,7 +571,12 @@ async fn serve_local_file(
     }
     let validators = Validators::from_metadata(&metadata, cache_control);
     if is_not_modified(headers, &validators) {
-        diagnostics.record_dlc("not_modified", dlc_kind(name), name);
+        match override_relative {
+            Some(relative) => {
+                diagnostics.record_dlc_override("not_modified", dlc_kind(name), relative)
+            }
+            None => diagnostics.record_dlc("not_modified", dlc_kind(name), name),
+        }
         return Some(validators.not_modified_response());
     }
     let len = metadata.len();
@@ -602,6 +610,7 @@ async fn serve_local_file(
         remaining: length,
         diagnostics: diagnostics.clone(),
         name: name.to_owned(),
+        override_relative: override_relative.map(str::to_owned),
         is_range: matches!(range, RangeRequest::Satisfiable(..)),
         finished: false,
     };
@@ -666,8 +675,25 @@ async fn serve_dlc(
     // klient podle přepsaného indexu dál žádal
     // odmítaný balíček. Po vypršení okna detekce se
     // override zase servírují.
+    // Loop breaker se váže jen na odmítaný override
+    // balíček a indexy téhož modu; cizí mody ani původní
+    // DLC stažené mnoha hráči ho nevyvolají.
     let loop_breaker = if dlc_kind(file_name(&relative)) == "index" {
-        state.diagnostics.any_dlc_loop_active()
+        let index_source = state.mods.override_source(&relative);
+        index_source.is_some()
+            && state.diagnostics.dlc_loop_packages().iter().any(|package| {
+                state
+                    .mods
+                    .override_source(Path::new(package))
+                    .is_some_and(|source| Some(source) == index_source)
+                    || state.mods.snapshot().mods.iter().any(|module| {
+                        Some(&module.folder) == index_source.as_ref()
+                            && module
+                                .package_overrides
+                                .iter()
+                                .any(|path| file_name(Path::new(path)) == package)
+                    })
+            })
     } else {
         state.diagnostics.dlc_loop_active(file_name(&relative))
     };
@@ -685,6 +711,7 @@ async fn serve_dlc(
             INDEX_CACHE_CONTROL,
             &state.diagnostics,
             file_name(&relative),
+            Some(&relative.to_string_lossy().replace('\\', "/")),
         )
         .await
     {
@@ -703,6 +730,7 @@ async fn serve_dlc(
             cache_control,
             &state.diagnostics,
             file_name(&relative),
+            None,
         )
         .await
     {
@@ -936,6 +964,9 @@ struct FileStream {
     /// Agregace dokončených/přerušených stažení (bez IP).
     diagnostics: std::sync::Arc<crate::diagnostics::Diagnostics>,
     name: String,
+    /// Relativní DLC cesta, když jde o override modu;
+    /// jen takové stažení vstupuje do loop breakeru.
+    override_relative: Option<String>,
     is_range: bool,
     finished: bool,
 }
@@ -953,8 +984,15 @@ impl Drop for FileStream {
         } else {
             "interrupted"
         };
-        self.diagnostics
-            .record_dlc(result, dlc_kind(&self.name), &self.name);
+        match &self.override_relative {
+            Some(relative) => {
+                self.diagnostics
+                    .record_dlc_override(result, dlc_kind(&self.name), relative)
+            }
+            None => self
+                .diagnostics
+                .record_dlc(result, dlc_kind(&self.name), &self.name),
+        }
     }
 }
 

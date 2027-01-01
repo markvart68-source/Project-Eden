@@ -3326,16 +3326,55 @@ async fn database_action(
     .await
 }
 
-fn asset(content_type: &'static str, body: &'static [u8]) -> Response {
+/// Statický asset dashboardu (CSS/JSON/obrázek/ikona):
+/// silný ETag z otisku obsahu, `If-None-Match` vrátí
+/// 304 bez těla, jinak hodinová veřejná cache. Assety
+/// jsou vestavěné v binárce, takže se mění jen s verzí.
+fn asset(headers: &HeaderMap, content_type: &'static str, body: &[u8]) -> Response {
+    use sha2::{Digest, Sha256};
+    let etag = format!("\"{:x}\"", Sha256::digest(body));
+    let not_modified = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| crate::routes::dlc::etag_matches(value, &etag));
+    if not_modified {
+        return (
+            StatusCode::NOT_MODIFIED,
+            [
+                (header::ETAG, etag),
+                (header::CACHE_CONTROL, "public, max-age=3600".to_owned()),
+            ],
+        )
+            .into_response();
+    }
     (
         StatusCode::OK,
         [
-            (header::CONTENT_TYPE, content_type),
-            (header::CACHE_CONTROL, "public, max-age=3600"),
+            (header::CONTENT_TYPE, content_type.to_owned()),
+            (header::CACHE_CONTROL, "public, max-age=3600".to_owned()),
+            (header::ETAG, etag),
         ],
-        body,
+        body.to_owned(),
     )
         .into_response()
+}
+
+/// Dekóduje base64 asset uložený jako text (aby šel nahrát
+/// přes textový snapshot push na GitHub).
+fn decode_b64_asset(encoded: &str) -> Vec<u8> {
+    use base64::Engine;
+    let cleaned: String = encoded.chars().filter(|c| !c.is_whitespace()).collect();
+    base64::engine::general_purpose::STANDARD
+        .decode(cleaned)
+        .unwrap_or_default()
+}
+
+/// GET /favicon.ico i /dashboard/assets/favicon.ico –
+/// donut ikona, ať prohlížeč nedostává 404.
+pub async fn favicon(headers: HeaderMap) -> Response {
+    static ICO: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let bytes = ICO.get_or_init(|| decode_b64_asset(include_str!("../../assets/favicon.ico.b64")));
+    asset(&headers, "image/x-icon", bytes)
 }
 
 pub fn router() -> Router<AppState> {
@@ -3423,8 +3462,9 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/assets/dashboard.css",
-            get(|| async {
+            get(|headers: HeaderMap| async move {
                 asset(
+                    &headers,
                     "text/css; charset=utf-8",
                     include_bytes!("../../assets/dashboard.css"),
                 )
@@ -3432,8 +3472,9 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/assets/userdash.css",
-            get(|| async {
+            get(|headers: HeaderMap| async move {
                 asset(
+                    &headers,
                     "text/css; charset=utf-8",
                     include_bytes!("../../assets/userdash.css"),
                 )
@@ -3441,8 +3482,9 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/assets/events.json",
-            get(|| async {
+            get(|headers: HeaderMap| async move {
                 asset(
+                    &headers,
                     "application/json",
                     include_bytes!("../../assets/events.json"),
                 )
@@ -3452,28 +3494,14 @@ pub fn router() -> Router<AppState> {
             "/assets/userdash.jpg",
             // Obrázek je uložený jako base64 text (assets/userdash.jpg.b64),
             // aby šel nahrát přes textový snapshot push na GitHub.
-            get(|| async {
-                use base64::Engine;
+            get(|headers: HeaderMap| async move {
                 static JPG: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
                 let bytes = JPG.get_or_init(|| {
-                    let encoded: String = include_str!("../../assets/userdash.jpg.b64")
-                        .chars()
-                        .filter(|c| !c.is_whitespace())
-                        .collect();
-                    base64::engine::general_purpose::STANDARD
-                        .decode(encoded)
-                        .unwrap_or_default()
+                    decode_b64_asset(include_str!("../../assets/userdash.jpg.b64"))
                 });
-                (
-                    StatusCode::OK,
-                    [
-                        (header::CONTENT_TYPE, "image/jpeg"),
-                        (header::CACHE_CONTROL, "public, max-age=3600"),
-                    ],
-                    bytes.clone(),
-                )
-                    .into_response()
+                asset(&headers, "image/jpeg", bytes)
             }),
         )
+        .route("/assets/favicon.ico", get(favicon))
         .nest("/api", super::dashboard_api::router())
 }

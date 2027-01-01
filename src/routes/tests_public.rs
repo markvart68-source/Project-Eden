@@ -156,7 +156,7 @@ async fn register_player(fx: &Fixture, email: &str, username: &str) -> (String, 
         &fx.app,
         "/public/api/register",
         &[],
-        json!({ "email": email, "username": username, "acceptTerms": true, "tosVersion": "1" }),
+        json!({ "email": email, "username": username, "acceptTerms": true, "tosVersion": crate::legal::TERMS_VERSION }),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -237,7 +237,7 @@ async fn registration_and_public_dashboard_hide_sensitive_data() {
         fx.state
             .config
             .data_directory
-            .join(&mayhem_id)
+            .join(format!("lisa@example.test--{mayhem_id}"))
             .join(format!("{mayhem_id}.land"))
             .exists()
     );
@@ -316,7 +316,7 @@ async fn town_upload_validates_and_preserves_original() {
         .state
         .config
         .data_directory
-        .join(&mayhem_id)
+        .join(format!("bart@example.test--{mayhem_id}"))
         .join(format!("{mayhem_id}.land"));
 
     // Bez přihlášení upload nejde.
@@ -839,7 +839,7 @@ async fn tos_disabled_with_empty_version_and_userdash_signup_gate() {
         &fx.app,
         "/userdash/api/signup",
         &[],
-        json!({ "email": "nelson@example.test", "acceptTerms": true, "tosVersion": "1" }),
+        json!({ "email": "nelson@example.test", "acceptTerms": true, "tosVersion": crate::legal::TERMS_VERSION }),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -854,7 +854,10 @@ async fn tos_disabled_with_empty_version_and_userdash_signup_gate() {
         .db
         .player_access(user.mayhem_id.as_deref().unwrap())
         .unwrap();
-    assert_eq!(access.tos_version.as_deref(), Some("1"));
+    assert_eq!(
+        access.tos_version.as_deref(),
+        Some(crate::legal::TERMS_VERSION)
+    );
 }
 
 #[tokio::test]
@@ -1125,4 +1128,80 @@ async fn latest_logins_and_users_ui_buttons() {
     ] {
         assert!(template.contains(needle), "{needle}");
     }
+}
+
+#[tokio::test]
+async fn terms_without_public_mode_are_not_required() {
+    // Signup stránka user dashboardu se na podmínky ptá vždy;
+    // vypnutý veřejný režim vrací required=false, ne 404.
+    let fx = fixture(|_| {});
+    let (status, bytes, _) = call(&fx.app, "GET", "/public/api/terms", &[], Body::empty()).await;
+    assert_eq!(status, StatusCode::OK);
+    let terms: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(terms["required"], false);
+    assert_eq!(terms["version"], Value::Null);
+}
+
+#[tokio::test]
+async fn legal_documents_are_served_in_czech_and_english() {
+    let fx = fixture(|config| {
+        config.public_mode_enabled = true;
+        config.public_operator_name = "Example Operator".to_owned();
+        config.public_operator_contact = "operator@example.test".to_owned();
+        config.public_operator_jurisdiction = "Czechia".to_owned();
+    });
+    for (path, needles) in [
+        (
+            "/public/terms",
+            &[
+                "Podmínky používání Project Eden",
+                "neoficiální fanouškovský projekt",
+                "Example Operator",
+                "operator@example.test",
+            ][..],
+        ),
+        (
+            "/public/terms?lang=en",
+            &[
+                "Project Eden Terms of Use",
+                "unofficial fan project",
+                "must not claim or",
+            ][..],
+        ),
+        (
+            "/public/privacy",
+            &["Zásady soukromí Project Eden", "GDPR", "72 hodin"][..],
+        ),
+        (
+            "/public/privacy?lang=en",
+            &["Project Eden Privacy Policy", "GDPR", "72 hours"][..],
+        ),
+    ] {
+        let (status, bytes, headers) = call(&fx.app, "GET", path, &[], Body::empty()).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let html = String::from_utf8(bytes).unwrap();
+        for needle in needles {
+            assert!(html.contains(needle), "{path}: {needle}\n{html}");
+        }
+        assert!(!html.contains("{{"), "{path}: {html}");
+        assert!(
+            headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("content-security-policy")),
+            "{path}: chybí CSP"
+        );
+    }
+    let (status, bytes, _) = call(&fx.app, "GET", "/public/api/terms", &[], Body::empty()).await;
+    assert_eq!(status, StatusCode::OK);
+    let terms: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(terms["version"], crate::legal::TERMS_VERSION);
+    assert_eq!(terms["privacyVersion"], crate::legal::PRIVACY_VERSION);
+    assert_eq!(terms["termsUrl"], "/public/terms");
+    assert_eq!(terms["privacyUrl"], "/public/privacy");
+    assert_eq!(terms["operatorName"], "Example Operator");
+    let (status, bytes, _) = call(&fx.app, "GET", "/public", &[], Body::empty()).await;
+    assert_eq!(status, StatusCode::OK);
+    let html = String::from_utf8(bytes).unwrap();
+    assert!(html.contains("/public/terms"), "{html}");
+    assert!(html.contains("/public/privacy"), "{html}");
 }

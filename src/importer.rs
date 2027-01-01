@@ -396,7 +396,8 @@ fn town_file(
     land_save_path: Option<&str>,
 ) -> Option<PathBuf> {
     if avatar::safe_mayhem_id(mayhem_id) {
-        let standard = data_root.join(mayhem_id).join(format!("{mayhem_id}.land"));
+        let standard = crate::mayhem_id::player_file(data_root, mayhem_id, "land")
+            .unwrap_or_else(|| data_root.join(mayhem_id).join(format!("{mayhem_id}.land")));
         if let Some(path) = inside_source(source, &standard) {
             return Some(path);
         }
@@ -421,7 +422,9 @@ fn avatar_file(source: &Path, data_root: &Path, mayhem_id: &str) -> Option<PathB
         return None;
     }
     for ext in ["png", "jpg", "jpeg", "webp"] {
-        let candidate = data_root.join(mayhem_id).join(format!("avatar.{ext}"));
+        let candidate = crate::mayhem_id::player_dir(data_root, mayhem_id)
+            .unwrap_or_else(|| data_root.join(mayhem_id))
+            .join(format!("avatar.{ext}"));
         if let Some(path) = inside_source(source, &candidate) {
             return Some(path);
         }
@@ -607,9 +610,11 @@ struct PlannedFriend {
 }
 
 fn target_town_path(data_directory: &Path, mayhem_id: &str) -> PathBuf {
-    data_directory
-        .join(mayhem_id)
-        .join(format!("{mayhem_id}.land"))
+    crate::mayhem_id::player_file(data_directory, mayhem_id, "land").unwrap_or_else(|| {
+        data_directory
+            .join(mayhem_id)
+            .join(format!("{mayhem_id}.land"))
+    })
 }
 
 fn existing_nonempty(path: &Path) -> bool {

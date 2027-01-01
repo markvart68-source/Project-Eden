@@ -2,13 +2,15 @@
 <html lang="{{ ui.lang }}" data-theme="{{ ui.theme }}">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>{{ ui.t.ud_title }} | {% block title %}{{ ui.t.ud_account }}{% endblock %}</title>
+<link rel="icon" href="/dashboard/assets/favicon.ico">
 <link rel="stylesheet" href="/dashboard/assets/userdash.css">
 </head>
-<body>
+<body data-ud-mode="{% block ud_mode %}full{% endblock %}">
 <header class="ud-topbar">
   <a class="ud-brand" href="/userdash">Project Eden</a>
+  {% block mode_switch %}{% endblock %}
   {% include "dashboard/prefs.html" %}
 </header>
 <main class="ud-main">

@@ -1,5 +1,16 @@
 {% extends "userdash/base.html" %}
 {% block title %}{{ ui.t.ud_account }}{% endblock %}
+{% block ud_mode %}{{ mode }}{% endblock %}
+{% block mode_switch %}
+  <div class="dash-prefs ud-mode-switch">
+    <label>{{ ui.t.ud_mode }}
+      <select id="ud-mode" onchange="setUdMode(this.value)">
+        <option value="simple"{% if mode == "simple" %} selected{% endif %}>{{ ui.t.ud_mode_simple }}</option>
+        <option value="full"{% if mode == "full" %} selected{% endif %}>{{ ui.t.ud_mode_full }}</option>
+      </select>
+    </label>
+  </div>
+{% endblock %}
 {% block content %}
 <section class="ud-hero">
   <img class="ud-avatar ud-avatar-img" id="avatar-img" alt="" hidden>
@@ -20,14 +31,14 @@
     <div class="ud-field">
       <label for="new-username">{{ ui.t.col_username }}</label>
       <div class="ud-row">
-        <input id="new-username" type="text" placeholder="{{ ui.t.ud_new_username_ph }}">
+        <input id="new-username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="{{ ui.t.ud_new_username_ph }}">
         <button class="btn" onclick="changeUsername()">{{ ui.t.ud_change_username }}</button>
       </div>
     </div>
     <div class="ud-field">
       <label for="new-email">{{ ui.t.email }}</label>
       <div class="ud-row">
-        <input id="new-email" type="email" placeholder="{{ ui.t.ud_new_email_ph }}">
+        <input id="new-email" type="email" autocomplete="email" inputmode="email" autocapitalize="none" spellcheck="false" placeholder="{{ ui.t.ud_new_email_ph }}">
         <button class="btn" onclick="changeEmail()">{{ ui.t.ud_change_email }}</button>
       </div>
     </div>
@@ -58,23 +69,23 @@
     </div>
   </section>
 
-  <section class="ud-card ud-card-wide">
+  <section class="ud-card ud-card-wide ud-advanced">
     <h2>{{ ui.t.ud_currencies }}</h2>
     <p class="ud-muted">{{ ui.t.ud_currencies_intro }}</p>
     <p class="dash-msg" id="ce-warning"></p>
     <div class="ud-table-wrap">
-      <table class="dash-table"><thead><tr>
+      <table class="dash-table currency-table"><thead><tr>
         <th></th><th>{{ ui.t.currency_amount }}</th><th>{{ ui.t.currency_amount }}</th><th></th>
       </tr></thead><tbody>
         <tr><td>{{ ui.t.col_donuts }}</td><td id="ce-donuts">–</td>
-          <td><input id="ce-donuts-amount" type="number" min="0" step="1"></td>
+          <td><input id="ce-donuts-amount" type="number" inputmode="numeric" min="0" step="1"></td>
           <td>
             <button class="btn btn-small" onclick="currencyChange('donuts','set')">{{ ui.t.set }}</button>
             <button class="btn btn-small" onclick="currencyChange('donuts','add')">{{ ui.t.add }}</button>
             <button class="btn btn-secondary btn-small" onclick="currencyChange('donuts','subtract')">{{ ui.t.remove }}</button>
           </td></tr>
         <tr><td>{{ ui.t.money }}</td><td id="ce-money">–</td>
-          <td><input id="ce-money-amount" type="number" min="0" step="1"></td>
+          <td><input id="ce-money-amount" type="number" inputmode="numeric" min="0" step="1"></td>
           <td>
             <button class="btn btn-small" onclick="currencyChange('money','set')">{{ ui.t.set }}</button>
             <button class="btn btn-small" onclick="currencyChange('money','add')">{{ ui.t.add }}</button>
@@ -84,7 +95,7 @@
     </div>
     <h3>{{ ui.t.spendables }}</h3>
     <div class="ud-table-wrap">
-      <table class="dash-table"><thead><tr>
+      <table class="dash-table currency-table spendable-table"><thead><tr>
         <th>{{ ui.t.currency_type }}</th><th>{{ ui.t.currency_amount }}</th>
         <th>{{ ui.t.currency_next_time }}</th><th>{{ ui.t.currency_amount }}</th><th></th>
       </tr></thead><tbody id="ce-spendables"></tbody></table>
@@ -99,14 +110,14 @@
     </div>
   </section>
 
-  <section class="ud-card ud-card-wide">
+  <section class="ud-card ud-card-wide ud-advanced">
     <h2>{{ ui.t.ud_town_editor }}</h2>
     <p class="ud-muted">{{ ui.t.ud_town_editor_intro }}</p>
     <script>window.TE_CONFIG = {mode: 'user'};</script>
     {% include "town_editor_fragment.html" %}
   </section>
 
-  <section class="ud-card ud-card-wide">
+  <section class="ud-card ud-card-wide ud-advanced">
     <h2>{{ ui.t.ud_town_history }}</h2>
     <p class="ud-muted">{{ ui.t.ud_town_history_intro }}</p>
     <script>window.TH_CONFIG = {mode: 'user'};</script>
@@ -142,7 +153,7 @@
   <section class="ud-card ud-card-wide">
     <h2>{{ ui.t.ud_friends }}</h2>
     <div class="ud-row">
-      <input id="friend-search" type="text" placeholder="{{ ui.t.ud_friend_search_ph }}">
+      <input id="friend-search" type="search" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="search" placeholder="{{ ui.t.ud_friend_search_ph }}">
       <button class="btn" onclick="searchFriend()">{{ ui.t.search }}</button>
     </div>
     <div class="ud-search-result" id="search-result" hidden></div>
@@ -168,7 +179,7 @@
     </div>
   </section>
 
-  <section class="ud-card ud-card-wide">
+  <section class="ud-card ud-card-wide ud-advanced">
     <h2>{{ ui.t.gamedata_title }}</h2>
     <p class="ud-muted">{{ ui.t.gamedata_intro }}</p>
     <div class="ud-row">
@@ -181,7 +192,7 @@
         <option value="quests">{{ ui.t.gamedata_quests }}</option>
         <option value="currencies">{{ ui.t.gamedata_currencies }}</option>
       </select>
-      <input id="gd-q" type="search" placeholder="{{ ui.t.gamedata_search_ph }}">
+      <input id="gd-q" type="search" autocomplete="off" enterkeyhint="search" placeholder="{{ ui.t.gamedata_search_ph }}">
       <button class="btn btn-small" onclick="gdSearch(0)">{{ ui.t.search }}</button>
       <button class="btn btn-secondary btn-small" onclick="gdSearch(Math.max(0, gdOffset - gdLimit))">{{ ui.t.prev }}</button>
       <button class="btn btn-secondary btn-small" onclick="gdSearch(gdOffset + gdLimit)">{{ ui.t.next }}</button>
@@ -197,6 +208,15 @@
     <pre class="dash-pre" id="gd-detail"></pre>
   </section>
 
+  <section class="ud-card ud-card-wide">
+    <h2>{{ ui.t.ud_terms }}</h2>
+    <p class="ud-muted">
+      <a href="/public/terms{% if ui.lang == "en" %}?lang=en{% endif %}" target="_blank" rel="noopener">{{ ui.t.ud_terms }}</a>
+      ·
+      <a href="/public/privacy{% if ui.lang == "en" %}?lang=en{% endif %}" target="_blank" rel="noopener">{{ ui.t.ud_privacy }}</a>
+    </p>
+  </section>
+
   <section class="ud-card ud-card-wide ud-danger">
     <h2>{{ ui.t.ud_danger_zone }}</h2>
     <p class="ud-muted">{{ ui.t.ud_delete_intro }}</p>
@@ -209,6 +229,13 @@
 {% block scripts %}
 <script>
 function msg(t){ document.getElementById('msg').textContent = t; }
+const UD_SIMPLE = document.body.dataset.udMode === 'simple';
+async function setUdMode(mode){
+  const r = await api('/userdash/api/mode', {method:'POST', body: JSON.stringify({mode})});
+  if (r.ok) { location.reload(); return; }
+  msg((r.data && r.data.error) || r.text);
+  document.getElementById('ud-mode').value = UD_SIMPLE ? 'simple' : 'full';
+}
 function avatarImg(url, cls){
   return url ? `<img class="${cls || 'ud-avatar-small'}" src="${esc(url)}" alt="" loading="lazy">` : '';
 }
@@ -299,7 +326,7 @@ async function uploadTown(input){
   const res = await fetch('/userdash/api/uploadTown', {method:'POST', body: form});
   msg(await res.text());
   input.value = '';
-  if (res.ok) thLoad();
+  if (res.ok && !UD_SIMPLE) thLoad();
 }
 async function logout(){
   await api('/userdash/api/logout', {method:'POST', body:'{}'});
@@ -540,6 +567,9 @@ function tvSelectTown(select){
   tvHeading(town);
   window.tvLoad('/userdash/api/town-layout?mayhemId=' + encodeURIComponent(town.mayhemId));
 }
-loadAccount(); loadFriends(); loadTownViewerTowns(); loadLeaderboard(); loadCurrencies(); teLoad(); thLoad(); gdSearch(0);
+loadAccount(); loadFriends(); loadTownViewerTowns(); loadLeaderboard();
+// Pokročilé sekce (editor měn, editor města, historie,
+// herní data) se ve zjednodušeném režimu ani nenačítají.
+if (!UD_SIMPLE) { loadCurrencies(); teLoad(); thLoad(); gdSearch(0); }
 </script>
 {% endblock %}

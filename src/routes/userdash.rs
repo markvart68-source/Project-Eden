@@ -22,6 +22,20 @@
 //! pozadí (obrázek jen jako banner s překryvem), čeština/
 //! angličtina a světlý/tmavý režim přes cookies `dash_lang`
 //! a `dash_theme` (viz [`super::dashboard_ui`]).
+//!
+//! Režim dashboardu: zjednodušený (`simple`, výchozí pro
+//! nové hráče) nechá účet, město, avatar, přátele, základní
+//! prohlížeč měst, žebříček a právní odkazy; plný (`full`)
+//! navíc ukáže editor měn, editor města, historii verzí
+//! a herní data. Hráč si režim přepíná v horní liště
+//! (`POST /userdash/api/mode`), volba se drží v účtu
+//! (`PlayerAccess.userdash_mode`) a cookie `dash_ud_mode`;
+//! bez vlastní volby platí `userdash_default_mode`
+//! z konfigurace. Skrytí je jen vizuální – API oprávnění,
+//! rate limity, audit, zálohy města ani moderace se nemění
+//! a právní/bezpečnostní akce (přijetí podmínek, stav
+//! moderace avataru, import města, odhlášení, smazání
+//! účtu) jsou vidět v obou režimech.
 
 use askama::Template;
 use axum::Router;
@@ -43,6 +57,7 @@ use super::dashboard_api::{
 };
 use super::dashboard_ui::Ui;
 use crate::app::AppState;
+use crate::config::UserdashMode;
 use crate::db::UserRecord;
 
 /// Cookie user dashboardu s platností z konfigurace
@@ -75,6 +90,26 @@ fn render<T: Template>(template: T) -> Response {
 #[template(path = "userdash/userdash.html")]
 struct UserdashPage {
     ui: Ui,
+    /// Účinný režim dashboardu (`simple`/`full`).
+    mode: &'static str,
+}
+
+/// Cookie s volbou režimu user dashboardu (stejná životnost
+/// jako jazyk/vzhled; rozhodující je volba v účtu).
+pub const MODE_COOKIE: &str = "dash_ud_mode";
+
+/// Účinný režim hráče: volba v účtu (přenáší se mezi
+/// zařízeními) > cookie tohoto prohlížeče > výchozí režim
+/// z konfigurace provozovatele.
+fn resolve_mode(state: &AppState, headers: &HeaderMap, mayhem_id: &str) -> UserdashMode {
+    let account = state
+        .db
+        .player_access(mayhem_id)
+        .ok()
+        .and_then(|access| UserdashMode::parse_stored(access.userdash_mode.as_deref()));
+    account
+        .or_else(|| UserdashMode::parse_stored(cookie_value(headers, MODE_COOKIE).as_deref()))
+        .unwrap_or(state.config.userdash_default_mode)
 }
 
 #[derive(Template)]
@@ -113,11 +148,76 @@ fn user_from_cookie(state: &AppState, headers: &HeaderMap) -> Option<UserRecord>
 
 async fn index(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let ui = Ui::from_headers(&headers);
+    blocking(move || match user_from_cookie(&state, &headers) {
+        Some(user) => {
+            let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
+            let mode = resolve_mode(&state, &headers, &mayhem_id);
+            render(UserdashPage {
+                ui,
+                mode: mode.as_str(),
+            })
+        }
+        None => render(UnauthedPage { ui }),
+    })
+    .await
+}
+
+/// POST /userdash/api/mode – přepnutí režimu dashboardu
+/// (`{"mode": "simple"|"full"}`). Volba se uloží do účtu
+/// hráče (přenese se mezi telefonem a počítačem) i do
+/// cookie tohoto prohlížeče. Jen přihlášený hráč a vždy
+/// jen vlastní účet; cizí mayhemId v těle se ignoruje.
+async fn set_mode(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    let body = json_body(&body);
+    let Some(mode) = body
+        .get("mode")
+        .and_then(Value::as_str)
+        .and_then(|v| UserdashMode::parse_stored(Some(v)))
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"success": false, "error": "Mode must be simple or full"})),
+        )
+            .into_response();
+    };
     blocking(move || {
-        if user_from_cookie(&state, &headers).is_some() {
-            render(UserdashPage { ui })
-        } else {
-            render(UnauthedPage { ui })
+        let Some(user) = user_from_cookie(&state, &headers) else {
+            return not_logged_in();
+        };
+        let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
+        match state
+            .db
+            .set_userdash_mode(&mayhem_id, mode.as_str(), now_secs())
+        {
+            Ok(Some(_)) => {
+                let actor = format!(
+                    "player:{mayhem_id} ({})",
+                    user.user_name.clone().unwrap_or_default()
+                );
+                if let Err(err) = state.db.insert_audit_log(
+                    &actor,
+                    "player",
+                    "userdash_mode",
+                    &format!("mayhemId={mayhem_id} mode={}", mode.as_str()),
+                    now_secs(),
+                ) {
+                    tracing::error!(%err, "zápis do audit logu selhal");
+                }
+                (
+                    StatusCode::OK,
+                    [(
+                        header::SET_COOKIE,
+                        format!(
+                            "{MODE_COOKIE}={}; Path=/; Max-Age=31536000; SameSite=Lax{}",
+                            mode.as_str(),
+                            cookie_secure_suffix(&state)
+                        ),
+                    )],
+                    axum::Json(json!({"success": true, "mode": mode.as_str()})),
+                )
+                    .into_response()
+            }
+            _ => (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response(),
         }
     })
     .await
@@ -190,11 +290,14 @@ async fn signup(State(state): State<AppState>, body: Bytes) -> Response {
         };
         let local = signup_email.split('@').next().unwrap_or("player");
         let suffix: u16 = rand::rng().random();
-        let (land_save_path, currency_save_path) =
-            match super::connect::initialize_player_data(&signup_state, &mayhem_id) {
-                Some((land, currency)) => (Some(land), Some(currency)),
-                None => (None, None),
-            };
+        let (land_save_path, currency_save_path) = match super::connect::initialize_player_data(
+            &signup_state,
+            &mayhem_id,
+            Some(&signup_email),
+        ) {
+            Some((land, currency)) => (Some(land), Some(currency)),
+            None => (None, None),
+        };
         let user = UserRecord {
             mayhem_id: Some(mayhem_id),
             user_id: Some(user_id),
@@ -537,6 +640,8 @@ async fn get_account_info(State(state): State<AppState>, headers: HeaderMap) -> 
                 "tosVersion": tos_version,
                 "tosAccepted": tos_version
                     .is_none_or(|version| access.tos_accepted(version)),
+                "dashboardMode": resolve_mode(&state, &headers, &mayhem_id).as_str(),
+                "dashboardModeDefault": state.config.userdash_default_mode.as_str(),
             }))
             .into_response()
         }
@@ -764,11 +869,26 @@ async fn change_email(State(state): State<AppState>, headers: HeaderMap, body: B
         let Some(token) = cookie_value(&headers, "userToken") else {
             return (StatusCode::BAD_REQUEST, "No user found with that token").into_response();
         };
-        if user_from_cookie(&state, &headers).is_none() {
+        let Some(user) = user_from_cookie(&state, &headers) else {
             return (StatusCode::BAD_REQUEST, "No user found with that token").into_response();
-        }
+        };
         match state.db.update_email_by_token(&token, &email) {
-            Ok(_) => (StatusCode::OK, "Updated email").into_response(),
+            Ok(_) => {
+                // Adresář hráče přejmenuj na nový
+                // <email>--<mayhemId>; selhání migrace
+                // změnu e-mailu neruší, zkusí se při startu.
+                if let Some(mayhem_id) = &user.mayhem_id {
+                    crate::app::migrate_one_player_folder(
+                        &state.config,
+                        &state.db,
+                        Some(&email),
+                        mayhem_id,
+                        user.land_save_path.as_deref(),
+                        user.currency_save_path.as_deref(),
+                    );
+                }
+                (StatusCode::OK, "Updated email").into_response()
+            }
             Err(err) => {
                 if err.to_string().contains("UNIQUE constraint failed") {
                     (StatusCode::BAD_REQUEST, "Email already in use").into_response()
@@ -844,20 +964,19 @@ async fn upload_town(
             return (StatusCode::BAD_REQUEST, "No user found with that token").into_response();
         };
         let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
-        let path = match user.land_save_path.as_deref().filter(|p| !p.is_empty()) {
-            Some(path) => std::path::PathBuf::from(path),
-            None => {
-                let Some(path) =
-                    crate::mayhem_id::player_file(&state.config.data_directory, &mayhem_id, "land")
-                else {
-                    return (StatusCode::BAD_REQUEST, "Invalid mayhemId").into_response();
-                };
-                let _ = state
-                    .db
-                    .update_land_save_path(&mayhem_id, &path.to_string_lossy());
-                path
-            }
+        let Some(path) = crate::mayhem_id::resolve_player_file(
+            &state.config.data_directory,
+            &mayhem_id,
+            "land",
+            user.land_save_path.as_deref(),
+        ) else {
+            return (StatusCode::BAD_REQUEST, "Invalid mayhemId").into_response();
         };
+        if user.land_save_path.as_deref() != Some(path.to_string_lossy().as_ref()) {
+            let _ = state
+                .db
+                .update_land_save_path(&mayhem_id, &path.to_string_lossy());
+        }
         match write_town_file(
             &path,
             &bytes,
@@ -881,8 +1000,13 @@ async fn export_town(State(state): State<AppState>, headers: HeaderMap) -> Respo
             return (StatusCode::BAD_REQUEST, "No user found with that token").into_response();
         };
         let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
-        match user.land_save_path.as_deref().filter(|p| !p.is_empty()) {
-            Some(path) => export_town_file(&state, &mayhem_id, std::path::Path::new(path)),
+        match crate::mayhem_id::resolve_player_file(
+            &state.config.data_directory,
+            &mayhem_id,
+            "land",
+            user.land_save_path.as_deref(),
+        ) {
+            Some(path) => export_town_file(&state, &mayhem_id, &path),
             None => (StatusCode::INTERNAL_SERVER_ERROR, "Land not found").into_response(),
         }
     })
@@ -898,16 +1022,13 @@ const LEADERBOARD_LIMIT: usize = 50;
 /// README. Land se jen čte, nikdy nemění.
 pub(crate) fn land_level(state: &AppState, mayhem_id: &str, land_save_path: Option<&str>) -> i64 {
     use prost::Message;
-    let path = match land_save_path.filter(|p| !p.is_empty()) {
-        Some(path) => std::path::PathBuf::from(path),
-        None => {
-            let Some(path) =
-                crate::mayhem_id::player_file(&state.config.data_directory, mayhem_id, "land")
-            else {
-                return 1;
-            };
-            path
-        }
+    let Some(path) = crate::mayhem_id::resolve_player_file(
+        &state.config.data_directory,
+        mayhem_id,
+        "land",
+        land_save_path,
+    ) else {
+        return 1;
     };
     let Ok(bytes) = state.town_cache.read(mayhem_id, &path) else {
         return 1;
@@ -1407,6 +1528,7 @@ pub fn router() -> Router<AppState> {
         .route("/revokeToken", post(logout_all))
         .route("/sendCode", post(send_code))
         .route("/getAccountInfo", get(get_account_info))
+        .route("/mode", post(set_mode))
         .route("/currencies", get(currencies))
         .route("/town-layout", get(town_layout))
         .route("/town-viewer/towns", get(town_viewer_towns))

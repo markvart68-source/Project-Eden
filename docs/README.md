@@ -9,6 +9,7 @@ Technická a vývojová dokumentace je v této složce a verzuje se spolu s kód
 - [Provoz a odolnost](operations.md) — autorestart, crash logy a diagnostický memory dump.
 - [APK patcher](apk-patcher.md) — vlastní Rust patcher klienta, podpis a omezení.
 - [Import z jiného serveru](import.md) — náhled, konflikty, záloha a pravidla importu účtů/měst/přátel/avatarů.
+- [Právní šablony EU](legal/README.md) — Terms of Use, Privacy Policy, checklist provozovatele a právní rámec.
 - [Veřejný režim](public-mode.md) — veřejný dashboard, registrace, town uploader, TOS, moderace avatarů a účtů, role Town Operator a oprava účtů.
 - [Obnovený event](event-restore.md) — descriptor-driven restore historického eventu, časový model, gameplay položky a title screen politika.
 - [Mody](mods.md) — přepsání vybraných DLC komponent z mods/ složky, priorita, konflikty a bezpečnostní pravidla.

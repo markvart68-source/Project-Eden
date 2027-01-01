@@ -11,7 +11,7 @@
     <option value="info">{{ ui.t.console_level_info }}</option>
     <option value="friends">{{ ui.t.console_level_friends }}</option>
   </select>
-  <input type="search" id="console-search" placeholder="{{ ui.t.console_search_ph }}" oninput="applyFilter()" style="flex:1;min-width:10rem">
+  <input type="search" id="console-search" placeholder="{{ ui.t.console_search_ph }}" oninput="applyFilter()" class="command-search">
   <label><input type="checkbox" id="console-autoscroll" checked> {{ ui.t.autoscroll }}</label>
   <button id="console-pause" onclick="togglePause()">{{ ui.t.console_pause }}</button>
   <button onclick="clearView()">{{ ui.t.console_clear_view }}</button>
@@ -55,7 +55,7 @@
   .console-dot.cat-friends{background:var(--c-friends)}
   .console-dot.cat-error{background:var(--c-error)}
   .console-dot.cat-other{background:var(--c-other);border:1px solid var(--border-strong)}
-  @media (max-width:768px){.console-view{height:58vh;font-size:.8rem}}
+  @media (max-width:768px){.console-view{height:58dvh;min-height:16rem;font-size:.85rem}.console-legend{gap:.35rem .75rem}}
 </style>
 {% endblock %}
 {% block scripts %}

@@ -749,6 +749,24 @@ async fn admin_api_users_savefiles_config_and_logs() {
     assert!(saved.contains(&format!("admin_key = \"{ADMIN_KEY}\"")));
     assert!(!saved.contains("unknown_field"));
 
+    // Po uložení ukazuje formulář uložené hodnoty ze souboru,
+    // ne startovní účinnou konfiguraci (dřív se po uložení
+    // znovu zobrazila stará hodnota).
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/config/get",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let body = response.json();
+    assert_eq!(body["starting_donuts"], 77);
+    assert!(body["_env_overrides"].is_array());
+    assert!(body["_live_mods_enabled"].is_boolean());
+    assert!(body["event_restore"]["title_screen_policy"].is_string());
+
     // Restart se v testu nikdy nevolá úspěšně, jen bez auth.
     let response = call_json(
         &fx.app,
@@ -974,6 +992,131 @@ async fn user_dashboard_account_and_town_flow() {
     )
     .await;
     assert_eq!(response.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn user_dashboard_simple_mode_toggle() {
+    let fx = fixture();
+    let cookie = user_cookie(&fx.app, "homer@example.test").await;
+    let auth = [("cookie", cookie.as_str())];
+
+    // Nový hráč bez vlastní volby: výchozí zjednodušený režim
+    // z konfigurace, přepínač v horní liště, pokročilé sekce
+    // označené k skrytí a právní odkazy viditelné.
+    let response = call(&fx.app, "GET", "/userdash", &auth, Body::empty()).await;
+    let text = response.text();
+    assert!(text.contains(r#"<body data-ud-mode="simple">"#), "{text}");
+    assert!(text.contains(r#"id="ud-mode""#));
+    assert!(text.contains("Zjednodušený"));
+    assert!(text.contains("ud-card-wide ud-advanced"));
+    assert!(text.contains("/public/terms"));
+    assert!(text.contains("/public/privacy"));
+    assert!(text.contains("Nebezpečná zóna"));
+    // Pokročilé API se v simple režimu nenačítá.
+    assert!(text.contains("if (!UD_SIMPLE)"));
+
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/getAccountInfo",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.json()["dashboardMode"], "simple");
+    assert_eq!(response.json()["dashboardModeDefault"], "simple");
+
+    // Cookie volba platí, dokud hráč nemá volbu v účtu.
+    let with_cookie = format!("{cookie}; dash_ud_mode=full");
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash",
+        &[("cookie", with_cookie.as_str())],
+        Body::empty(),
+    )
+    .await;
+    assert!(response.text().contains(r#"<body data-ud-mode="full">"#));
+
+    // Přepnutí uloží volbu do účtu i cookie; cizí mayhemId
+    // v těle se ignoruje (mění se jen vlastní účet).
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/userdash/api/mode",
+        &auth,
+        json!({"mode": "full", "mayhemId": "222"}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.json()["mode"], "full");
+    assert!(response.set_cookie().contains("dash_ud_mode=full"));
+    assert_eq!(
+        fx.state
+            .db
+            .player_access("111")
+            .unwrap()
+            .userdash_mode
+            .as_deref(),
+        Some("full")
+    );
+    assert_eq!(
+        fx.state.db.player_access("222").unwrap().userdash_mode,
+        None
+    );
+
+    // Volba v účtu má přednost před cookie (jiné zařízení).
+    let with_cookie = format!("{cookie}; dash_ud_mode=simple");
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash",
+        &[("cookie", with_cookie.as_str())],
+        Body::empty(),
+    )
+    .await;
+    assert!(response.text().contains(r#"<body data-ud-mode="full">"#));
+
+    // Zpět na simple a neplatný režim / bez přihlášení.
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/userdash/api/mode",
+        &auth,
+        json!({"mode": "simple"}),
+    )
+    .await;
+    assert_eq!(response.json()["mode"], "simple");
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/userdash/api/mode",
+        &auth,
+        json!({"mode": "advanced"}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/userdash/api/mode",
+        &[],
+        json!({"mode": "full"}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+
+    // Skrytí je jen vizuální: API pokročilých sekcí dál
+    // funguje pro vlastní účet i ve zjednodušeném režimu.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/currencies",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -2496,6 +2639,63 @@ async fn dashboards_send_security_headers_game_api_does_not() {
     let response = call(&fx.app, "GET", "/health", &[], Body::empty()).await;
     assert!(response.headers.get("content-security-policy").is_none());
     assert!(response.headers.get("x-frame-options").is_none());
+}
+
+#[tokio::test]
+async fn dashboard_fallback_404_has_security_headers_and_trailing_slash_redirects() {
+    // Neznámé cesty pod dashboardy neobslouží vnořený
+    // router, takže CSP a spol. musí doplnit fallback;
+    // dřív chodily jako plain-text 404 bez hlaviček.
+    let fx = fixture();
+    for uri in [
+        "/dashboard/neexistuje",
+        "/dashboard/assets/neexistuje.css",
+        "/userdash/neexistuje",
+        "/public/neexistuje",
+    ] {
+        let response = call(&fx.app, "GET", uri, &[], Body::empty()).await;
+        assert_eq!(response.status, StatusCode::NOT_FOUND, "{uri}");
+        let csp = response
+            .headers
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        assert!(csp.contains("default-src 'self'"), "{uri}: {csp}");
+        assert_eq!(
+            response.headers.get("x-content-type-options").unwrap(),
+            "nosniff",
+            "{uri}"
+        );
+        assert_eq!(
+            response.headers.get("x-frame-options").unwrap(),
+            "DENY",
+            "{uri}"
+        );
+    }
+    // Holé /dashboard/ přesměruje na /dashboard (query
+    // se zachová), stejně userdash/public.
+    for (uri, location) in [
+        ("/dashboard/", "/dashboard"),
+        ("/dashboard/?lang=en", "/dashboard?lang=en"),
+        ("/userdash/", "/userdash"),
+        ("/public/", "/public"),
+    ] {
+        let response = call(&fx.app, "GET", uri, &[], Body::empty()).await;
+        assert_eq!(response.status, StatusCode::PERMANENT_REDIRECT, "{uri}");
+        assert_eq!(
+            response.headers.get(header::LOCATION).unwrap(),
+            location,
+            "{uri}"
+        );
+        assert!(
+            response.headers.contains_key("content-security-policy"),
+            "{uri}"
+        );
+    }
+    // Neznámá herní cesta zůstává bez CSP jako dosud.
+    let response = call(&fx.app, "GET", "/neexistuje", &[], Body::empty()).await;
+    assert_eq!(response.status, StatusCode::NOT_FOUND);
+    assert!(response.headers.get("content-security-policy").is_none());
 }
 
 #[tokio::test]
@@ -4214,9 +4414,38 @@ async fn sprite_catalog_atlas_and_mod_sprites() {
         }
         bytes
     };
-    // DLC balíček se Simpsonovým domem 4x2.
+    // DLC balíček se Simpsonovým domem 4x2 a Homerem
+    // jako .bcell kompozicí (hlavní obrázek 6x3, stín
+    // 4x1 posunutý o (-1, 2) -> plátno 7x3).
     let dlc_house = rgb(4, 2, 0xfe2f);
-    let nested = zip_bytes(&[("simpsonshouse.rgb", &dlc_house)]);
+    let bcell = {
+        let mut bytes = b"bcell13".to_vec();
+        bytes.push(1);
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        let name = |bytes: &mut Vec<u8>, value: &str| {
+            bytes.push((value.len() + 1) as u8);
+            bytes.extend_from_slice(value.as_bytes());
+            bytes.push(0);
+        };
+        name(&mut bytes, "homer_idle_image_1.rgb");
+        bytes.extend_from_slice(&41.666f32.to_le_bytes());
+        bytes.extend_from_slice(&[0xf5, 0xff, 0xce, 0xff, 0x00]);
+        bytes.push(1);
+        name(&mut bytes, "SHADOW");
+        name(&mut bytes, "SHADOW.rgb");
+        for value in [-1.0f32, 2.0, 1.0, 0.0, 0.0, 0.5, 1.0] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes
+    };
+    let homer_main = rgb(6, 3, 0xfe2f);
+    let shadow = rgb(4, 1, 0x000f);
+    let nested = zip_bytes(&[
+        ("simpsonshouse.rgb", &dlc_house),
+        ("homer_idle.bcell", &bcell),
+        ("homer_idle_image_1.rgb", &homer_main),
+        ("SHADOW.rgb", &shadow),
+    ]);
     let package = zip_bytes(&[("0", b"BGrm"), ("1", &nested)]);
     let dlc_dir = fx.state.config.dlc_directory.join("4.69");
     std::fs::create_dir_all(&dlc_dir).unwrap();
@@ -4287,6 +4516,39 @@ async fn sprite_catalog_atlas_and_mod_sprites() {
         .clone();
     assert_eq!(home["source"], "dlc", "{home}");
     assert_eq!(home["width"], 4);
+    // Postava s .bcell kandidátem: katalog hlásí rozměry
+    // složeného rámce (7x3), ne null, a sprite endpoint
+    // vrací PNG o stejných rozměrech.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/town-viewer/catalog?category=characters&q=homer&limit=200",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    let homer = response.json()["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == 3)
+        .unwrap()
+        .clone();
+    assert_eq!(homer["hasSprite"], true, "{homer}");
+    assert_eq!(homer["width"], 7, "{homer}");
+    assert_eq!(homer["height"], 3, "{homer}");
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/gamedata/sprite?category=characters&id=3",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert!(response.body.starts_with(b"\x89PNG"));
+    assert_eq!(&response.body[16..20], &7u32.to_be_bytes());
+    assert_eq!(&response.body[20..24], &3u32.to_be_bytes());
     assert!(json["summary"]["buildings"].as_u64().unwrap() > 100);
     assert!(json["summary"]["decorations"].as_u64().unwrap() > 100);
     assert!(json["summary"]["characters"].as_u64().unwrap() > 100);
@@ -4350,18 +4612,33 @@ async fn sprite_catalog_atlas_and_mod_sprites() {
         .unwrap()
         .to_owned();
     assert!(etag.contains("mod-"), "{etag}");
-    let response = call(
-        &fx.app,
-        "GET",
-        sprite_uri,
-        &[
-            ("cookie", cookie.as_str()),
-            ("if-none-match", etag.as_str()),
-        ],
-        Body::empty(),
-    )
-    .await;
-    assert_eq!(response.status, StatusCode::NOT_MODIFIED);
+    // 304 i pro slabý W/ ETag, seznam a `*` (jako
+    // statické assety) a vždy s Cache-Control.
+    for value in [
+        etag.clone(),
+        format!("W/{etag}"),
+        format!("\"other\", {etag}"),
+        "*".to_owned(),
+    ] {
+        let response = call(
+            &fx.app,
+            "GET",
+            sprite_uri,
+            &[
+                ("cookie", cookie.as_str()),
+                ("if-none-match", value.as_str()),
+            ],
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::NOT_MODIFIED, "{value}");
+        assert_eq!(
+            response.headers.get(header::CACHE_CONTROL).unwrap(),
+            "private, max-age=86400",
+            "{value}"
+        );
+        assert_eq!(response.headers.get(header::ETAG).unwrap(), etag.as_str());
+    }
     // Game-data prohlížeč: zdroj mod.
     let response = call(
         &fx.app,
@@ -4397,18 +4674,30 @@ async fn sprite_catalog_atlas_and_mod_sprites() {
         .to_str()
         .unwrap()
         .to_owned();
-    let response = call(
-        &fx.app,
-        "GET",
-        atlas_uri,
-        &[
-            ("cookie", cookie.as_str()),
-            ("if-none-match", atlas_etag.as_str()),
-        ],
-        Body::empty(),
-    )
-    .await;
-    assert_eq!(response.status, StatusCode::NOT_MODIFIED);
+    for value in [
+        atlas_etag.clone(),
+        format!("W/{atlas_etag}"),
+        format!("\"other\", {atlas_etag}"),
+        "*".to_owned(),
+    ] {
+        let response = call(
+            &fx.app,
+            "GET",
+            atlas_uri,
+            &[
+                ("cookie", cookie.as_str()),
+                ("if-none-match", value.as_str()),
+            ],
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::NOT_MODIFIED, "{value}");
+        assert_eq!(
+            response.headers.get(header::CACHE_CONTROL).unwrap(),
+            "private, max-age=86400",
+            "{value}"
+        );
+    }
     let page_uri =
         "/dashboard/api/town-viewer/atlas/page?sprites=simpsonshouse,novy_sprite_modu,chybi&page=0";
     let response = call(&fx.app, "GET", page_uri, &player, Body::empty()).await;
@@ -4418,6 +4707,33 @@ async fn sprite_catalog_atlas_and_mod_sprites() {
         response.headers.get("x-town-viewer-source").unwrap(),
         "atlas"
     );
+    // Stránka atlasu: stejné 304 chování jako sprite.
+    let page_etag = response
+        .headers
+        .get(header::ETAG)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    for value in [format!("W/{page_etag}"), "*".to_owned()] {
+        let response = call(
+            &fx.app,
+            "GET",
+            page_uri,
+            &[
+                ("cookie", cookie.as_str()),
+                ("if-none-match", value.as_str()),
+            ],
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::NOT_MODIFIED, "{value}");
+        assert_eq!(
+            response.headers.get(header::CACHE_CONTROL).unwrap(),
+            "private, max-age=86400",
+            "{value}"
+        );
+    }
     let response = call(
         &fx.app,
         "GET",
@@ -5682,4 +5998,115 @@ async fn event_restore_active_window_precedence_and_title_screen() {
             ))
             .is_some()
     );
+}
+
+#[tokio::test]
+async fn dashboard_assets_have_etag_304_and_favicon() {
+    let fx = fixture();
+    for path in [
+        "/dashboard/assets/dashboard.css",
+        "/dashboard/assets/userdash.css",
+        "/dashboard/assets/userdash.jpg",
+        "/dashboard/assets/events.json",
+        "/dashboard/assets/favicon.ico",
+        "/favicon.ico",
+    ] {
+        let response = call(&fx.app, "GET", path, &[], Body::empty()).await;
+        assert_eq!(response.status, StatusCode::OK, "{path}");
+        assert!(!response.body.is_empty(), "{path}");
+        let etag = response
+            .headers
+            .get(header::ETAG)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        assert!(etag.starts_with('"'), "{path}: {etag}");
+        let cached = call(
+            &fx.app,
+            "GET",
+            path,
+            &[("if-none-match", etag.as_str())],
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(cached.status, StatusCode::NOT_MODIFIED, "{path}");
+        assert!(cached.body.is_empty(), "{path}");
+    }
+    // Town viewer nesmí volat api() dřív, než ho base
+    // šablona definuje (pageerror v prohlížeči).
+    let cookie = admin_cookie(&fx.app).await;
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/townviewer",
+        &[("cookie", cookie.as_str())],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let html = response.text();
+    assert!(
+        html.contains("addEventListener('DOMContentLoaded', tvLoadPlayers)"),
+        "{html}"
+    );
+    assert!(html.contains("/dashboard/assets/favicon.ico"), "{html}");
+}
+
+#[tokio::test]
+async fn dashboards_work_with_email_player_folders() {
+    let fx = fixture();
+    // Migrace při startu: data/111 -> data/homer@example.test--111,
+    // DB cesty se aktualizují.
+    crate::app::migrate_player_folders(&fx.state.config, &fx.state.db);
+    let email_dir = fx
+        .state
+        .config
+        .data_directory
+        .join("homer@example.test--111");
+    assert!(email_dir.join("111.land").is_file());
+    assert!(!fx.state.config.data_directory.join("111").exists());
+    let homer = fx.state.db.user_by_mayhem_id("111").unwrap().unwrap();
+    assert_eq!(
+        homer.land_save_path.as_deref(),
+        Some(email_dir.join("111.land").to_string_lossy().as_ref())
+    );
+
+    // Admin dashboard: land/currency cesty i town viewer
+    // souhrn míří do e-mailové složky.
+    assert_eq!(
+        super::dashboard_api::land_path(&fx.state, &homer),
+        Some(email_dir.join("111.land"))
+    );
+    assert_eq!(
+        super::dashboard_api::currency_path(&fx.state, &homer),
+        Some(email_dir.join("111.currency"))
+    );
+    let summary = super::dashboard_api::town_viewer_summary(
+        &fx.state,
+        "111",
+        Some("Homer"),
+        homer.land_save_path.as_deref(),
+        true,
+    );
+    assert_eq!(summary["mayhemId"], "111");
+
+    // Avatar se ukládá do e-mailové složky.
+    let png: &[u8] = b"\x89PNG\r\n\x1a\n";
+    crate::avatar::store_avatar(&fx.state.config.data_directory, "111", png).unwrap();
+    assert!(crate::avatar::has_avatar(
+        &fx.state.config.data_directory,
+        "111"
+    ));
+    assert!(email_dir.join("avatar.png").is_file());
+
+    // Záloha vezme celou datovou složku včetně
+    // e-mailových adresářů hráčů.
+    let backup = fx.state.backups.create_backup("manual").unwrap();
+    assert!(fx.backup_dir.join(format!("{}.zip", backup.name)).is_file());
+
+    // User dashboard: úroveň města se čte i se
+    // zastaralou cestou v DB na starou složku.
+    let stale = fx.state.config.data_directory.join("111/111.land");
+    let level = super::userdash::land_level(&fx.state, "111", Some(&stale.to_string_lossy()));
+    assert!(level >= 1);
 }

@@ -126,6 +126,12 @@ async fn run_server() -> anyhow::Result<()> {
         "databáze připravena"
     );
 
+    // Adresáře hráčů: staré data/<mayhemId> se bezpečně
+    // přejmenují na data/<email>--<mayhemId>, aby bylo
+    // poznat, čí město ve složce je; anonymní hráči bez
+    // e-mailu zůstávají. Selhání start neshodí.
+    project_eden::app::migrate_player_folders(&config, &db);
+
     // Nouzový reset účtů dashboardu (zapomenuté heslo/2FA):
     // admin_reset = true v configu při startu smaže VŠECHNY
     // účty (adminy i moderátory) a dashboard znovu nabídne

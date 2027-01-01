@@ -166,6 +166,15 @@ pub struct EventRestoreConfig {
     pub title_screen_policy: TitleScreenPolicy,
 }
 
+/// Jedna položka checklistu obnovy eventu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChecklistItem {
+    pub key: &'static str,
+    /// `ok`, `warn`, `missing` nebo `manual`.
+    pub status: &'static str,
+    pub detail: String,
+}
+
 /// Stav restore vůči času `now`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RestoreState {
@@ -569,6 +578,174 @@ impl ResolvedRestore {
         }
     }
 
+    /// Checklist obnovy eventu podle zkušeností
+    /// z historických eventů (akty, prize track,
+    /// rush/spawn rates, úklid po eventu, title
+    /// screen). Server hodnotí jen to, co vidí
+    /// v deskriptoru; položky `manual` musí
+    /// provozovatel ověřit ve svých DLC datech
+    /// a v reálném klientovi, server gamescript
+    /// sémantiku nehádá. Stav: `ok`, `warn`,
+    /// `missing`, `manual`.
+    pub fn checklist(&self, now: i64, eden_title_mod_active: bool) -> Vec<ChecklistItem> {
+        let item = |key: &'static str, status: &'static str, detail: String| ChecklistItem {
+            key,
+            status,
+            detail,
+        };
+        if !self.enabled {
+            return vec![item(
+                "descriptor",
+                "missing",
+                "event restore je vypnuté".to_owned(),
+            )];
+        }
+        let mut items = Vec::new();
+        items.push(if self.issues.is_empty() {
+            item("descriptor", "ok", "deskriptor je platný".to_owned())
+        } else {
+            item(
+                "descriptor",
+                "missing",
+                format!("deskriptor má chyby: {}", self.issues.join("; ")),
+            )
+        });
+        items.push(match self.event_time_in_catalog_window(now) {
+            Some(true) => item(
+                "catalog_window",
+                "ok",
+                "herní čas leží v katalogovém okně eventu".to_owned(),
+            ),
+            Some(false) => item(
+                "catalog_window",
+                "warn",
+                "herní čas je mimo katalogové okno, klient event nejspíš neuvidí".to_owned(),
+            ),
+            None => item(
+                "catalog_window",
+                "manual",
+                "katalog okno eventu nezná, ověř herní čas ručně".to_owned(),
+            ),
+        });
+        let acts_with_gameplay = self
+            .acts
+            .iter()
+            .filter(|act| !act.gameplay_name.trim().is_empty())
+            .count();
+        items.push(if self.acts.is_empty() {
+            item("acts", "missing", "chybí data aktů".to_owned())
+        } else if acts_with_gameplay == 0 {
+            item(
+                "acts",
+                "warn",
+                format!(
+                    "{} aktů jen v přehledu, bez gameplay položek se klientovi neposílají",
+                    self.acts.len()
+                ),
+            )
+        } else {
+            item(
+                "acts",
+                "ok",
+                format!(
+                    "{} aktů, z toho {acts_with_gameplay} s gameplay položkou",
+                    self.acts.len()
+                ),
+            )
+        });
+        let prize_with_gameplay = self
+            .prize_track
+            .iter()
+            .filter(|entry| !entry.gameplay_name.trim().is_empty())
+            .count();
+        items.push(if self.prize_track.is_empty() {
+            item(
+                "prize_track",
+                "missing",
+                "chybí prahy prize tracku".to_owned(),
+            )
+        } else if prize_with_gameplay == 0 {
+            item(
+                "prize_track",
+                "warn",
+                format!(
+                    "{} prahů jen v přehledu, bez gameplay položek se klientovi neposílají",
+                    self.prize_track.len()
+                ),
+            )
+        } else {
+            item(
+                "prize_track",
+                "ok",
+                format!(
+                    "{} prahů, z toho {prize_with_gameplay} s gameplay položkou",
+                    self.prize_track.len()
+                ),
+            )
+        });
+        let rate_names: Vec<&str> = self
+            .gameplay_overrides
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .filter(|name| {
+                let lower = name.to_ascii_lowercase();
+                lower.contains("rush") || lower.contains("spawn")
+            })
+            .collect();
+        items.push(if rate_names.is_empty() {
+            item(
+                "rush_spawn_rates",
+                "manual",
+                "rush/spawn rates nejsou v gameplay položkách, ověř je v DLC datech eventu"
+                    .to_owned(),
+            )
+        } else {
+            item(
+                "rush_spawn_rates",
+                "ok",
+                format!("gameplay položky rates: {}", rate_names.join(", ")),
+            )
+        });
+        items.push(item(
+            "shop_cleanup",
+            "manual",
+            "po eventu ověř úklid obchodu: bundle a kategorie eventu mají z obchodu zmizet"
+                .to_owned(),
+        ));
+        items.push(item(
+            "quest_cleanup",
+            "manual",
+            "po eventu ověř úklid questů eventu a že nezůstávají nedokončitelné questy".to_owned(),
+        ));
+        items.push(item(
+            "past_event_items",
+            "manual",
+            "ověř přesun předmětů z minulých eventů do Past Event Items".to_owned(),
+        ));
+        items.push(match self.title_screen_policy {
+            TitleScreenPolicy::Event if self.title_screen_package.is_empty() => item(
+                "title_screen",
+                "warn",
+                "politika event, ale chybí title_screen_package pro diagnostiku".to_owned(),
+            ),
+            TitleScreenPolicy::Event => item(
+                "title_screen",
+                "ok",
+                format!(
+                    "politika event, balíček {}, očekávaný title screen {}",
+                    self.title_screen_package,
+                    self.expected_title_screen(now, eden_title_mod_active)
+                ),
+            ),
+            TitleScreenPolicy::Eden => item(
+                "title_screen",
+                "warn",
+                "politika eden: Eden title screen se může prát s eventovým".to_owned(),
+            ),
+        });
+        items
+    }
+
     /// Přehled pro dashboard API a CLI (JSON). Bez
     /// tajemství; gameplay hodnoty jsou provozovatelova
     /// herní data, v přehledu se ukazují jen názvy položek.
@@ -613,6 +790,11 @@ impl ResolvedRestore {
             })).collect::<Vec<_>>(),
             "gameplayOverrideNames": self.gameplay_overrides.iter()
                 .map(|item| item.name.clone()).collect::<Vec<_>>(),
+            "checklist": self.checklist(now, eden_title_mod_active).iter().map(|item| serde_json::json!({
+                "key": item.key,
+                "status": item.status,
+                "detail": item.detail,
+            })).collect::<Vec<_>>(),
             "titleScreen": {
                 "policy": self.title_screen_policy.as_str(),
                 "package": self.title_screen_package,
@@ -781,6 +963,69 @@ mod tests {
         config.gameplay_overrides[0].name = "Example_GameConfig:MTX:Enabled".to_owned();
         config.acts[1].gameplay_name = "Example_GameConfig:Dates:ActTwo".to_owned();
         assert!(!config.resolve().issues.is_empty());
+    }
+
+    #[test]
+    fn checklist_covers_acts_prize_rates_cleanup_and_title_screen() {
+        // Vypnuté restore: jediná položka missing.
+        let mut config = descriptor();
+        config.enabled = false;
+        let items = config.resolve().checklist(1_800_000_000, true);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].status, "missing");
+
+        // Katalogové akty bez gameplay a bez prize tracku.
+        let items = descriptor().resolve().checklist(1_800_000_000, true);
+        let by_key = |key: &str| items.iter().find(|item| item.key == key).unwrap();
+        assert_eq!(by_key("descriptor").status, "ok");
+        assert_eq!(by_key("catalog_window").status, "ok");
+        assert_eq!(by_key("acts").status, "warn");
+        assert_eq!(by_key("prize_track").status, "missing");
+        assert_eq!(by_key("rush_spawn_rates").status, "manual");
+        assert_eq!(by_key("shop_cleanup").status, "manual");
+        assert_eq!(by_key("quest_cleanup").status, "manual");
+        assert_eq!(by_key("past_event_items").status, "manual");
+        assert_eq!(by_key("title_screen").status, "warn");
+
+        // Úplný deskriptor: akty, prize track, rates
+        // i title screen balíček jsou ok.
+        let mut config = descriptor();
+        config.acts = vec![EventAct {
+            name: "Act 1".to_owned(),
+            starts_at: 1_723_042_860,
+            gameplay_name: "Example_GameConfig:Dates:ActOne".to_owned(),
+            gameplay_value: "2024-08-07 8:00".to_owned(),
+        }];
+        config.prize_track = vec![PrizeTrackEntry {
+            name: "První cena".to_owned(),
+            threshold: 100,
+            gameplay_name: "Example_GameConfig:PrizeTrack:First".to_owned(),
+            gameplay_value: "100".to_owned(),
+            ..PrizeTrackEntry::default()
+        }];
+        config.gameplay_overrides = vec![
+            GameplayOverride {
+                name: "Example_GameConfig:RushRate".to_owned(),
+                value: "1".to_owned(),
+            },
+            GameplayOverride {
+                name: "Example_GameConfig:SpawnRate".to_owned(),
+                value: "2".to_owned(),
+            },
+        ];
+        config.title_screen_package = "4_69_EventMenu-iphone.zip".to_owned();
+        let resolved = config.resolve();
+        assert!(resolved.issues.is_empty(), "{:?}", resolved.issues);
+        let items = resolved.checklist(1_800_000_000, true);
+        let by_key = |key: &str| items.iter().find(|item| item.key == key).unwrap();
+        assert_eq!(by_key("acts").status, "ok");
+        assert_eq!(by_key("prize_track").status, "ok");
+        assert_eq!(by_key("rush_spawn_rates").status, "ok");
+        assert_eq!(by_key("title_screen").status, "ok");
+        // Checklist je i v JSON přehledu pro dashboard.
+        let status = resolved.status_json(1_800_000_000, true);
+        assert_eq!(status["checklist"].as_array().unwrap().len(), items.len());
+        assert_eq!(status["checklist"][0]["key"], "descriptor");
     }
 
     #[test]

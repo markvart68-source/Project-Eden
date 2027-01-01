@@ -48,7 +48,7 @@ a přepis parseru bez odpovídajícího přínosu.
 | `backup create/list/verify` | Záloha, seznam a ověření archivu bez obnovy. |
 | `user list/search` | Hráči bez tokenů a tajemství. |
 | `user ban/unban` | Destruktivní: `--yes`, důvod u banu, záloha předem, audit. |
-| `town analyze/export/import` | Analýza, export a import města; import bez `--yes` jen náhled, s `--yes` záloha původního města a validovaný atomický zápis. |
+| `town analyze/softlock/export/import` | Analýza města, softlock kontroly tutorialu, export a import města; import bez `--yes` jen náhled, s `--yes` záloha původního města a validovaný atomický zápis. |
 | `town safety` | Přehled karantény měst, pending fronty a chráněných záloh (jen čtení). |
 | `backup protect/unprotect <název>` | Označení zálohy jako chráněné proti rotaci/smazání a zrušení ochrany. |
 | `dlc check/index/build` | Kontrola úplnosti DLC včetně validátoru balíčků (BGrm, vnořený ZIP, názvy, duplicity, velikosti, jazyk, verze, počáteční balíčky; jen hlášení), předindexování spritů town vieweru a sestavení nového DLC z úplného DLC + opravených gamescriptů/textpoolů do nového adresáře s přegenerovaným manifestem a ověřením úplnosti (vstupy jen čtení, výstup je nesmí přepsat). |

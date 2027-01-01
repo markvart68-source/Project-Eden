@@ -106,6 +106,83 @@ impl BackupRemoteType {
     }
 }
 
+/// Režim ověřovacích kódů přes TSTO API (viz `tsto`):
+/// `send` (výchozí) používá `sendCode`, kód se vrátí
+/// serveru a ukládá se jen jeho hash s lokální expirací
+/// a limitem pokusů. `generate` používá partner režim
+/// `generateCode` + `validateCode`: kód se serveru
+/// nevrací, schválený partner klíč použije partner
+/// e-mail šablonu s `teamName` z konfigurace a platnost
+/// i ověření drží TSTO (lokálně zůstává jen značka
+/// poskytovatele, expirace a limit pokusů).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TstoCodeMode {
+    Send,
+    Generate,
+}
+
+impl std::str::FromStr for TstoCodeMode {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "send" => Ok(Self::Send),
+            "generate" => Ok(Self::Generate),
+            other => Err(format!("neznámý tsto_code_mode {other:?}")),
+        }
+    }
+}
+
+impl TstoCodeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Send => "send",
+            Self::Generate => "generate",
+        }
+    }
+}
+
+/// Režim user dashboardu: `simple` (zjednodušený, výchozí
+/// pro nové hráče) nechá účet, město, avatar, přátele,
+/// základní prohlížeč měst, žebříček a právní odkazy;
+/// `full` navíc ukáže editor měn, editor města, historii
+/// verzí a herní data. Hráč si režim přepíná sám (volba
+/// v účtu a cookie), `userdash_default_mode` v konfiguraci
+/// je jen výchozí hodnota pro hráče bez vlastní volby.
+/// Skrytí je jen vizuální – API oprávnění se nemění.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UserdashMode {
+    Simple,
+    Full,
+}
+
+impl std::str::FromStr for UserdashMode {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "simple" => Ok(Self::Simple),
+            "full" => Ok(Self::Full),
+            other => Err(format!("neznámý userdash režim {other:?}")),
+        }
+    }
+}
+
+impl UserdashMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Simple => "simple",
+            Self::Full => "full",
+        }
+    }
+
+    /// Režim z uložené hodnoty (účet/cookie); neplatná
+    /// hodnota znamená žádnou volbu.
+    pub fn parse_stored(value: Option<&str>) -> Option<Self> {
+        value.and_then(|v| v.parse().ok())
+    }
+}
+
 /// Režim autentizace čtení přátel a pozvánek (dávka 4):
 /// endpointy, které dřív četly seznam přátel/pozvánek jen
 /// podle ID v cestě bez tokenu. `log` (výchozí) = chybějící
@@ -256,6 +333,17 @@ pub struct Config {
     pub tsto_api_base_url: String,
     pub tsto_api_key: String,
     pub tsto_api_team: String,
+    /// Režim ověřovacích kódů přes TSTO API: `send`
+    /// (výchozí, `sendCode`) nebo `generate` (partner
+    /// režim `generateCode` + `validateCode`, vyžaduje
+    /// schválený partner klíč pro partner e-mail šablonu).
+    pub tsto_code_mode: TstoCodeMode,
+    /// Jen pro `tsto_code_mode = "generate"`: posílat
+    /// `skipCooldown=true`, tedy aktivní kód nahradit
+    /// novým pětiminutovým. Výchozí false; náhrada je
+    /// u TSTO omezená na jednou za 10 minut na příjemce
+    /// (jinak 429 s `retryAfter`).
+    pub tsto_generate_skip_cooldown: bool,
     /// Při smazání hráčského účtu poslat přes TSTO API
     /// wipeNotice e-mail (jen když je use_tsto_api zapnuté).
     pub tsto_wipe_notice_enabled: bool,
@@ -350,6 +438,12 @@ pub struct Config {
     /// z land dat, žádné e-maily ani MayhemId). Výchozí true;
     /// false sekci i API žebříčku skryje (bez dat).
     pub leaderboard_enabled: bool,
+    /// Výchozí režim user dashboardu pro hráče bez vlastní
+    /// volby: `simple` (výchozí) nebo `full`. Hráč si režim
+    /// přepne v horní liště user dashboardu; volba se drží
+    /// v účtu a cookie a má přednost před touhle hodnotou.
+    /// Změna platí po restartu.
+    pub userdash_default_mode: UserdashMode,
     /// Avatary hráčů: true (výchozí) = hráč si v user
     /// dashboardu nahraje vlastní obrázek (`data/<mayhemId>/
     /// avatar.<ext>`), server ho servíruje na
@@ -584,18 +678,33 @@ pub struct Config {
     /// na hráče i IP (0 = vypnuto).
     pub rate_limit_public_upload_per_hour: u32,
     /// Verze podmínek použití (TOS) veřejného režimu.
-    /// Neprázdná (výchozí `"1"`) = hráč musí aktuální verzi
+    /// Neprázdná (výchozí právní šablona `2027-01-01`) =
+    /// hráč musí aktuální verzi
     /// přijmout při registraci a před použitím veřejného
     /// režimu (upload města/avataru, přihlášení do hry
     /// účtem s e-mailem); přijetí se ukládá s verzí a časem.
     /// Změna verze vynutí nové přijetí. Prázdná = TOS se
     /// nevynucuje. Jen při zapnutém veřejném režimu.
     pub public_tos_version: String,
-    /// Text podmínek použití zobrazený na `/public`
-    /// a v `GET /public/api/terms`. Výchozí je obecný text;
-    /// provozovatel si nastaví vlastní a při změně zvýší
+    /// Krátký text podmínek použití zobrazený na `/public`
+    /// a v `GET /public/api/terms`. Úplné znění servíruje
+    /// `/public/terms` ze šablony `docs/legal/`; provozovatel
+    /// si nastaví vlastní shrnutí a při změně zvýší
     /// `public_tos_version`.
     pub public_tos_text: String,
+    /// Verze zásad soukromí veřejného režimu zobrazená na
+    /// `/public/privacy` a v `GET /public/api/terms`.
+    pub public_privacy_version: String,
+    /// Právní jméno/název provozovatele pro právní šablony.
+    /// Prázdné = dokument viditelně ukáže `[DOPLNIT: …]`.
+    pub public_operator_name: String,
+    /// Veřejný kontaktní e-mail provozovatele pro podmínky,
+    /// soukromí, hlášení obsahu a odvolání.
+    pub public_operator_contact: String,
+    /// Stát/jurisdikce provozovatele pro právní šablony.
+    pub public_operator_jurisdiction: String,
+    /// Datum účinnosti právních dokumentů (např. 2027-01-01).
+    pub public_legal_effective_date: String,
     /// Moderace avatarů ve veřejném režimu: true (výchozí)
     /// = nahraný avatar čeká ve frontě na schválení
     /// moderátorem/adminem a do té doby se servíruje starý,
@@ -840,6 +949,8 @@ impl Default for Config {
             tsto_api_base_url: "https://tsto.app".to_owned(),
             tsto_api_key: String::new(),
             tsto_api_team: String::new(),
+            tsto_code_mode: TstoCodeMode::Send,
+            tsto_generate_skip_cooldown: false,
             tsto_wipe_notice_enabled: true,
             use_smtp: false,
             smtp_host: "mail.example.com".to_owned(),
@@ -872,6 +983,7 @@ impl Default for Config {
             welcome_donuts: 0,
             daily_reward_donuts: 0,
             leaderboard_enabled: true,
+            userdash_default_mode: UserdashMode::Simple,
             avatars_enabled: true,
             backup_remote_type: BackupRemoteType::Off,
             backup_remote_url: String::new(),
@@ -921,16 +1033,21 @@ impl Default for Config {
             rate_limit_public_per_minute: 120,
             rate_limit_public_registration_per_hour: 5,
             rate_limit_public_upload_per_hour: 10,
-            public_tos_version: "1".to_owned(),
-            public_tos_text: "Používáním tohoto serveru souhlasíš s pravidly \
-                provozovatele: žádný nevhodný obsah (včetně avatarů), žádné \
-                podvádění ani zneužívání chyb, respekt k ostatním hráčům. \
-                Provozovatel může účet omezit nebo zablokovat při porušení \
-                pravidel. / By using this server you agree to the operator's \
-                rules: no inappropriate content (including avatars), no \
-                cheating or exploiting bugs, respect other players. The \
-                operator may restrict or block accounts that break the rules."
+            public_tos_version: crate::legal::TERMS_VERSION.to_owned(),
+            public_tos_text: "Úplné podmínky použití jsou na /public/terms \
+                a zásady soukromí na /public/privacy. Žádný nevhodný obsah \
+                (včetně avatarů), žádné podvádění ani zneužívání chyb, \
+                respekt k ostatním hráčům. / Full Terms of Use are at \
+                /public/terms?lang=en and the Privacy Policy at \
+                /public/privacy?lang=en. No inappropriate content \
+                (including avatars), no cheating or exploiting bugs, \
+                respect other players."
                 .to_owned(),
+            public_privacy_version: crate::legal::PRIVACY_VERSION.to_owned(),
+            public_operator_name: String::new(),
+            public_operator_contact: String::new(),
+            public_operator_jurisdiction: String::new(),
+            public_legal_effective_date: crate::legal::EFFECTIVE_DATE.to_owned(),
             public_avatar_moderation_enabled: true,
             public_avatar_cooldown_secs: 300,
             client_disconnect_tracking_enabled: true,
@@ -1036,7 +1153,9 @@ impl Config {
         Ok(config)
     }
 
-    fn load_file(path: &Path) -> Result<Self, ConfigError> {
+    /// Načte jen souborovou konfiguraci bez env přepisů
+    /// (dashboard ji ukazuje jako uložený stav po restartu).
+    pub fn load_file(path: &Path) -> Result<Self, ConfigError> {
         if path.exists() {
             let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
                 path: path.to_owned(),
@@ -1265,8 +1384,23 @@ impl Config {
         if let Ok(v) = std::env::var("GSR_USE_SMTP") {
             self.use_smtp = parse_env("GSR_USE_SMTP", &v)?;
         }
+        if let Ok(v) = std::env::var("GSR_USE_TSTO_API") {
+            self.use_tsto_api = parse_env("GSR_USE_TSTO_API", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TSTO_API_KEY") {
+            self.tsto_api_key = v;
+        }
+        if let Ok(v) = std::env::var("GSR_TSTO_API_TEAM") {
+            self.tsto_api_team = v;
+        }
         if let Ok(v) = std::env::var("GSR_TSTO_API_BASE_URL") {
             self.tsto_api_base_url = v;
+        }
+        if let Ok(v) = std::env::var("GSR_TSTO_CODE_MODE") {
+            self.tsto_code_mode = parse_env("GSR_TSTO_CODE_MODE", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TSTO_GENERATE_SKIP_COOLDOWN") {
+            self.tsto_generate_skip_cooldown = parse_env("GSR_TSTO_GENERATE_SKIP_COOLDOWN", &v)?;
         }
         if let Ok(v) = std::env::var("GSR_VERIFICATION_CODE_TTL_SECS") {
             self.verification_code_ttl_secs = parse_env("GSR_VERIFICATION_CODE_TTL_SECS", &v)?;
@@ -1336,6 +1470,9 @@ impl Config {
         }
         if let Ok(v) = std::env::var("GSR_LEADERBOARD_ENABLED") {
             self.leaderboard_enabled = parse_env("GSR_LEADERBOARD_ENABLED", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_USERDASH_DEFAULT_MODE") {
+            self.userdash_default_mode = parse_env("GSR_USERDASH_DEFAULT_MODE", &v)?;
         }
         if let Ok(v) = std::env::var("GSR_AVATARS_ENABLED") {
             self.avatars_enabled = parse_env("GSR_AVATARS_ENABLED", &v)?;
@@ -1486,6 +1623,21 @@ impl Config {
         }
         if let Ok(v) = std::env::var("GSR_PUBLIC_TOS_TEXT") {
             self.public_tos_text = v;
+        }
+        if let Ok(v) = std::env::var("GSR_PUBLIC_PRIVACY_VERSION") {
+            self.public_privacy_version = v;
+        }
+        if let Ok(v) = std::env::var("GSR_PUBLIC_OPERATOR_NAME") {
+            self.public_operator_name = v;
+        }
+        if let Ok(v) = std::env::var("GSR_PUBLIC_OPERATOR_CONTACT") {
+            self.public_operator_contact = v;
+        }
+        if let Ok(v) = std::env::var("GSR_PUBLIC_OPERATOR_JURISDICTION") {
+            self.public_operator_jurisdiction = v;
+        }
+        if let Ok(v) = std::env::var("GSR_PUBLIC_LEGAL_EFFECTIVE_DATE") {
+            self.public_legal_effective_date = v;
         }
         if let Ok(v) = std::env::var("GSR_PUBLIC_AVATAR_MODERATION_ENABLED") {
             self.public_avatar_moderation_enabled =
@@ -1647,6 +1799,9 @@ mod tests {
         assert_eq!(c.welcome_donuts, 0);
         assert_eq!(c.daily_reward_donuts, 0);
         assert!(c.leaderboard_enabled);
+        assert_eq!(c.userdash_default_mode, UserdashMode::Simple);
+        assert_eq!(c.tsto_code_mode, TstoCodeMode::Send);
+        assert!(!c.tsto_generate_skip_cooldown);
         assert!(c.avatars_enabled);
         assert_eq!(c.backup_remote_type, BackupRemoteType::Off);
         assert!(c.backup_remote_url.is_empty());
@@ -1673,7 +1828,9 @@ mod tests {
         assert_eq!(c.rate_limit_public_per_minute, 120);
         assert_eq!(c.rate_limit_public_registration_per_hour, 5);
         assert_eq!(c.rate_limit_public_upload_per_hour, 10);
-        assert_eq!(c.public_tos_version, "1");
+        assert_eq!(c.public_tos_version, crate::legal::TERMS_VERSION);
+        assert_eq!(c.public_privacy_version, crate::legal::PRIVACY_VERSION);
+        assert!(c.public_operator_name.is_empty());
         assert!(!c.public_tos_text.is_empty());
         assert!(c.public_avatar_moderation_enabled);
         assert_eq!(c.public_avatar_cooldown_secs, 300);

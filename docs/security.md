@@ -110,8 +110,12 @@ Admin a hráčské účty, oprávnění, rate limiting, audit a HTTPS.
   zdroje, žádný cizí rám – clickjacking; inline skripty šablon
   jsou povolené), `X-Content-Type-Options: nosniff`,
   `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`
-  a střídmou `Permissions-Policy`. Herní API je nemá, aby se
-  nerozbil klient. Hesla, kódy a TOTP secret se v paměti drží
+  a střídmou `Permissions-Policy`. Hlavičky nesou i 404
+  odpovědi na neznámé cesty pod `/dashboard/`, `/userdash/`
+  a `/public/` (fallback je doplní, vnořený router je
+  neobslouží) a přesměrování holého `/dashboard/` na
+  `/dashboard` (stejně userdash/public, query se zachová).
+  Herní API je nemá, aby se nerozbil klient. Hesla, kódy a TOTP secret se v paměti drží
   jako `Zeroizing` a po použití přepíšou; kód serveru
   i launcheru zakazuje `unsafe` (`#![forbid(unsafe_code)]`).
 - Cookies mají příznak `Secure` jen při zapnutém HTTPS

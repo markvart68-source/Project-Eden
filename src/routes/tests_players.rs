@@ -202,11 +202,11 @@ async fn rewards_disabled_by_default_change_nothing() {
         .unwrap();
     assert!(user.land_save_path.is_some());
     assert!(user.currency_save_path.is_some());
-    let player_dir = fx
-        .state
-        .config
-        .data_directory
-        .join(user.mayhem_id.as_deref().unwrap());
+    // Složka hráče je pojmenovaná email--mayhemId.
+    let player_dir = fx.state.config.data_directory.join(format!(
+        "lisa@example.test--{}",
+        user.mayhem_id.as_deref().unwrap()
+    ));
     assert!(player_dir.join("donuts.txt").exists());
     assert_eq!(
         fx.state

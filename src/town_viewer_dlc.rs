@@ -1656,6 +1656,59 @@ pub fn decode_entry(
     }
 }
 
+/// Rozměry výsledného obrázku položky bez dekódování
+/// pixelů: `.rgb` je má v indexu z hlavičky, `.bcell`
+/// kompozice se spočítá z prvního rámce stejně jako
+/// v [`compose_bcell`] (hlavní obrázek na (0, 0), subcelly
+/// podle transformací; chybějící subcell obrázky se
+/// přeskočí, stejně jako při skládání). Sprite katalog
+/// tak u postav s `.bcell` kandidátem nemusí hlásit
+/// `width`/`height` null, když sprite endpoint PNG
+/// o těchto rozměrech vrací. `None` pro rastrové sprity
+/// modů a nečitelné/chybějící hlavní obrázky.
+pub fn entry_dimensions(dlc_dir: &Path, index: &DlcIndex, entry: &DlcEntry) -> Option<(u32, u32)> {
+    if let (Some(width), Some(height)) = (entry.width, entry.height) {
+        return Some((width, height));
+    }
+    if entry.extension() != "bcell" {
+        return None;
+    }
+    let bytes = read_entry_bytes(dlc_dir, entry).ok()?;
+    let frames = parse_bcell(&bytes).ok()?;
+    let frame = frames.first()?;
+    // Stejné hledání obrázků jako decode_entry: položka
+    // podle základu názvu, rozměry jen z `.rgb` hlavičky
+    // v indexu (jiná položka by při dekódování selhala).
+    let image_dimensions = |file_name: &str| {
+        let sub_entry = index.entry_for_file(file_name)?;
+        match (sub_entry.width, sub_entry.height) {
+            (Some(width), Some(height)) => Some((width, height)),
+            _ => None,
+        }
+    };
+    let (main_width, main_height) = image_dimensions(&frame.image)?;
+    let (mut min_x, mut min_y) = (0f32, 0f32);
+    let (mut max_x, mut max_y) = (main_width as f32, main_height as f32);
+    for subcell in &frame.subcells {
+        let Some((width, height)) = image_dimensions(&subcell.image) else {
+            continue;
+        };
+        min_x = min_x.min(subcell.x);
+        min_y = min_y.min(subcell.y);
+        max_x = max_x.max(subcell.x + width as f32 * subcell.scale);
+        max_y = max_y.max(subcell.y + height as f32 * subcell.scale);
+    }
+    let width = (max_x - min_x).ceil().max(1.0) as u32;
+    let height = (max_y - min_y).ceil().max(1.0) as u32;
+    if width > MAX_IMAGE_DIMENSION
+        || height > MAX_IMAGE_DIMENSION
+        || u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS
+    {
+        return None;
+    }
+    Some((width, height))
+}
+
 /// Převedený sprite z DLC nebo modu.
 pub struct ConvertedSprite {
     pub bytes: Vec<u8>,
@@ -2196,6 +2249,50 @@ mod tests {
 
         assert!(parse_bcell(b"nope").is_err());
         assert!(compose_bcell(&bcell_bytes(), |_| None).is_err());
+    }
+
+    #[test]
+    fn entry_dimensions_from_bcell_first_frame() {
+        // .bcell položka rozměry v indexu nemá; spočítají
+        // se z hlavního obrázku a subcell stejně jako
+        // plátno compose_bcell (stín -1,1 -> 3x2).
+        let dir = std::env::temp_dir().join(format!("gsr-dims-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("homer_idle.bcell"), bcell_bytes()).unwrap();
+        let entry = |inner: &str, width: Option<u32>, height: Option<u32>| DlcEntry {
+            inner: inner.to_owned(),
+            size: 100,
+            width,
+            height,
+            ..Default::default()
+        };
+        let mut index = DlcIndex::default();
+        index.entries.insert(
+            "homer_idle".to_owned(),
+            vec![entry("homer_idle.bcell", None, None)],
+        );
+        index.entries.insert(
+            "main_image_1".to_owned(),
+            vec![entry("main_image_1.rgb", Some(2), Some(2))],
+        );
+        index.entries.insert(
+            "shadow".to_owned(),
+            vec![entry("SHADOW.rgb", Some(2), Some(1))],
+        );
+        let bcell = index.entries["homer_idle"][0].clone();
+        assert_eq!(entry_dimensions(&dir, &index, &bcell), Some((3, 2)));
+        // .rgb vrací rozměry z indexu, rastrový mod null.
+        let rgb = index.entries["main_image_1"][0].clone();
+        assert_eq!(entry_dimensions(&dir, &index, &rgb), Some((2, 2)));
+        let raster = entry("novy.png", None, None);
+        assert_eq!(entry_dimensions(&dir, &index, &raster), None);
+        // Chybějící hlavní obrázek: None, ne panika.
+        let mut empty = DlcIndex::default();
+        empty
+            .entries
+            .insert("homer_idle".to_owned(), vec![bcell.clone()]);
+        assert_eq!(entry_dimensions(&dir, &empty, &bcell), None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     fn zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {

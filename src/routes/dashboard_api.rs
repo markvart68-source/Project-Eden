@@ -67,6 +67,11 @@ async fn tsto_handshake(State(state): State<AppState>, headers: HeaderMap) -> Re
             "message": "Chybí tsto_api_key v config.toml."}))
         .into_response();
     }
+    if state.config.tsto_api_team.trim().is_empty() {
+        return axum::Json(json!({"enabled": true, "valid": false,
+            "message": "Chybí tsto_api_team v config.toml – ověřovací kódy se bez názvu týmu neodešlou."}))
+        .into_response();
+    }
     use std::sync::{Mutex, OnceLock};
     static CACHE: OnceLock<Mutex<Option<(Instant, bool)>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(None));
@@ -75,6 +80,8 @@ async fn tsto_handshake(State(state): State<AppState>, headers: HeaderMap) -> Re
         && at.elapsed() < std::time::Duration::from_secs(300)
     {
         return axum::Json(json!({"enabled": true, "valid": valid, "cached": true,
+            "codeMode": state.config.tsto_code_mode.as_str(),
+            "team": state.config.tsto_api_team.trim(),
             "message": if valid { "TSTO API klíč je platný." } else { "TSTO API klíč není platný." }})).into_response();
     }
     match crate::tsto::handshake_at(&state.config.tsto_api_base_url, &state.config.tsto_api_key)
@@ -91,6 +98,8 @@ async fn tsto_handshake(State(state): State<AppState>, headers: HeaderMap) -> Re
                 if valid { "valid" } else { "invalid" },
             );
             axum::Json(json!({"enabled": true, "valid": valid, "cached": false,
+                "codeMode": state.config.tsto_code_mode.as_str(),
+                "team": state.config.tsto_api_team.trim(),
                 "message": if valid { "TSTO API klíč je platný." } else { "TSTO API klíč není platný." }})).into_response()
         }
         Err(err) => axum::Json(json!({"enabled": true, "valid": false,
@@ -718,6 +727,21 @@ async fn users_update(State(state): State<AppState>, headers: HeaderMap, body: B
     blocking(
         move || match state.db.update_user_field(&mayhem_id, &field, &new_value) {
             Ok(_) => {
+                // Změna e-mailu přejmenuje i adresář hráče
+                // na <email>--<mayhemId> (best effort,
+                // migrace při startu to případně dorovná).
+                if field == "UserEmail"
+                    && let Ok(Some(user)) = state.db.user_by_mayhem_id(&mayhem_id)
+                {
+                    crate::app::migrate_one_player_folder(
+                        &state.config,
+                        &state.db,
+                        Some(&new_value),
+                        &mayhem_id,
+                        user.land_save_path.as_deref(),
+                        user.currency_save_path.as_deref(),
+                    );
+                }
                 // Detail bez nové hodnoty (může být e-mail hráče).
                 audit(
                     &state,
@@ -1856,30 +1880,34 @@ async fn users_logout_others(
 
 pub(super) fn currency_path(state: &AppState, user: &UserRecord) -> Option<PathBuf> {
     let mayhem_id = user.mayhem_id.as_deref()?;
-    match user.currency_save_path.as_deref().filter(|p| !p.is_empty()) {
-        Some(path) => Some(PathBuf::from(path)),
-        None => {
-            let path = user_dir(state, mayhem_id)?.join(format!("{mayhem_id}.currency"));
-            let _ = state
-                .db
-                .update_currency_save_path(mayhem_id, &path.to_string_lossy());
-            Some(path)
-        }
+    let path = crate::mayhem_id::resolve_player_file(
+        &state.config.data_directory,
+        mayhem_id,
+        "currency",
+        user.currency_save_path.as_deref(),
+    )?;
+    if user.currency_save_path.as_deref() != Some(path.to_string_lossy().as_ref()) {
+        let _ = state
+            .db
+            .update_currency_save_path(mayhem_id, &path.to_string_lossy());
     }
+    Some(path)
 }
 
 pub(super) fn land_path(state: &AppState, user: &UserRecord) -> Option<PathBuf> {
     let mayhem_id = user.mayhem_id.as_deref()?;
-    match user.land_save_path.as_deref().filter(|p| !p.is_empty()) {
-        Some(path) => Some(PathBuf::from(path)),
-        None => {
-            let path = user_dir(state, mayhem_id)?.join(format!("{mayhem_id}.land"));
-            let _ = state
-                .db
-                .update_land_save_path(mayhem_id, &path.to_string_lossy());
-            Some(path)
-        }
+    let path = crate::mayhem_id::resolve_player_file(
+        &state.config.data_directory,
+        mayhem_id,
+        "land",
+        user.land_save_path.as_deref(),
+    )?;
+    if user.land_save_path.as_deref() != Some(path.to_string_lossy().as_ref()) {
+        let _ = state
+            .db
+            .update_land_save_path(mayhem_id, &path.to_string_lossy());
     }
+    Some(path)
 }
 
 async fn savefiles_set_donuts(
@@ -4085,11 +4113,35 @@ async fn config_get(State(state): State<AppState>, headers: HeaderMap) -> Respon
         return response;
     }
     blocking(move || {
-        let mut value = serde_json::to_value(&*state.config).unwrap_or_else(|_| json!({}));
+        // Formulář edituje uložený soubor, takže ukazuje jeho
+        // hodnoty (platí po restartu), ne startovní účinnou
+        // konfiguraci s env přepisy. Dřív se po uložení znovu
+        // zobrazily staré hodnoty a ruční editace config.toml
+        // za běhu nebyla vidět. Rozdíly účinné konfigurace
+        // (env přepisy, živý stav modů) jdou zvlášť v meta
+        // klíčích s podtržítkem, formulář je needituje.
+        let file_config =
+            Config::load_file(&state.config_path).unwrap_or_else(|_| (*state.config).clone());
+        let mut value = serde_json::to_value(&file_config).unwrap_or_else(|_| json!({}));
+        let effective = serde_json::to_value(&*state.config).unwrap_or_else(|_| json!({}));
         if let Some(object) = value.as_object_mut() {
-            // mods_enabled jde přepnout živě v sekci Mody;
-            // config stránka ukazuje aktuální stav, ne startovní.
-            object.insert("mods_enabled".to_owned(), json!(state.mods.is_enabled()));
+            let mut env_overrides: Vec<String> = Vec::new();
+            if let Some(effective_object) = effective.as_object() {
+                for (key, effective_value) in effective_object {
+                    if SECRET_CONFIG_FIELDS.contains(&key.as_str()) {
+                        continue;
+                    }
+                    if object.get(key) != Some(effective_value) {
+                        env_overrides.push(key.clone());
+                    }
+                }
+            }
+            env_overrides.sort();
+            object.insert("_env_overrides".to_owned(), json!(env_overrides));
+            object.insert(
+                "_live_mods_enabled".to_owned(),
+                json!(state.mods.is_enabled()),
+            );
             for field in SECRET_CONFIG_FIELDS {
                 if object.contains_key(field) {
                     object.insert(field.to_owned(), json!(""));
@@ -5490,12 +5542,13 @@ pub(super) fn town_viewer_summary(
     land_save_path: Option<&str>,
     is_self: bool,
 ) -> Value {
-    let path = match land_save_path.filter(|p| !p.is_empty()) {
-        Some(path) => PathBuf::from(path),
-        None => user_dir(state, mayhem_id)
-            .map(|dir| dir.join(format!("{mayhem_id}.land")))
-            .unwrap_or_default(),
-    };
+    let path = crate::mayhem_id::resolve_player_file(
+        &state.config.data_directory,
+        mayhem_id,
+        "land",
+        land_save_path,
+    )
+    .unwrap_or_default();
     // Stav a úroveň se cachují podle mtime+velikosti souboru:
     // seznam přátel pak při nezměněných městech nic nečte
     // ani nedekóduje, jen statuje soubory.
@@ -5614,8 +5667,18 @@ fn sprite_image_response(
     source: &str,
     if_none_match: Option<&str>,
 ) -> Response {
-    if if_none_match == Some(etag.as_str()) {
-        return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+    // Stejné slabé porovnání jako statické assety/DLC
+    // (`W/`, seznam i `*`) a 304 nese i Cache-Control,
+    // jinak si prohlížeč platnost uložené kopie neobnoví.
+    if if_none_match.is_some_and(|value| crate::routes::dlc::etag_matches(value, &etag)) {
+        return (
+            StatusCode::NOT_MODIFIED,
+            [
+                (header::ETAG, etag),
+                (header::CACHE_CONTROL, "private, max-age=86400".to_owned()),
+            ],
+        )
+            .into_response();
     }
     (
         StatusCode::OK,
@@ -5861,10 +5924,21 @@ fn sprite_catalog_cached(
     {
         return (std::sync::Arc::clone(entries), status);
     }
-    let entries = std::sync::Arc::new(crate::sprite_catalog::build_catalog(
-        ready.as_ref().map(|(index, _)| index.as_ref()),
+    // Rozměry `.bcell` kandidátů (postavy) se doplní
+    // z prvního rámce kompozice; katalog se cachuje
+    // podle otisku indexu, takže se DLC čte jen při
+    // stavbě katalogu, ne při každém dotazu.
+    let dlc_directory = state.config.dlc_directory.clone();
+    let index_ref = ready.as_ref().map(|(index, _)| index.as_ref());
+    let entries = std::sync::Arc::new(crate::sprite_catalog::build_catalog_with_dimensions(
+        index_ref,
         supplied.catalog.as_deref(),
         status.state == "indexing",
+        &|entry| {
+            index_ref.and_then(|index| {
+                crate::town_viewer_dlc::entry_dimensions(&dlc_directory, index, entry)
+            })
+        },
     ));
     if let Ok(mut guard) = cache.lock() {
         *guard = Some((key, std::sync::Arc::clone(&entries)));
@@ -6076,8 +6150,18 @@ async fn town_viewer_atlas(
     blocking(
         move || match build_sprite_atlas(&state, &sprites, snow, flipped) {
             Ok((manifest, etag, _pages)) => {
-                if if_none_match.as_deref() == Some(etag.as_str()) {
-                    return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+                if if_none_match
+                    .as_deref()
+                    .is_some_and(|value| crate::routes::dlc::etag_matches(value, &etag))
+                {
+                    return (
+                        StatusCode::NOT_MODIFIED,
+                        [
+                            (header::ETAG, etag),
+                            (header::CACHE_CONTROL, "private, max-age=86400".to_owned()),
+                        ],
+                    )
+                        .into_response();
                 }
                 (
                     StatusCode::OK,
@@ -6315,6 +6399,22 @@ async fn import_run(State(state): State<AppState>, headers: HeaderMap, body: Byt
     .await
 }
 
+/// Snapshot modů doplněný o stav loop breakeru a poslední
+/// skutečná stažení override souborů z diagnostiky:
+/// aktivní override znamená jen nabídnuto serverem, ne
+/// staženo ani zobrazeno klientem.
+fn mods_snapshot(state: &AppState) -> crate::mods::ModsSnapshot {
+    let mut snapshot = state.mods.snapshot();
+    snapshot.last_downloads = state.diagnostics.override_download_snapshot();
+    snapshot.loop_breaker = snapshot
+        .last_downloads
+        .iter()
+        .filter(|row| row.loop_active)
+        .cloned()
+        .collect();
+    snapshot
+}
+
 /// GET /dashboard/api/mods – seznam modů, stav, priority,
 /// konflikty a co přepisují. Jen plný admin jako konfigurace
 /// (mody mění, co server servíruje klientovi); moderátor 403.
@@ -6322,7 +6422,7 @@ async fn mods_list(State(state): State<AppState>, headers: HeaderMap) -> Respons
     if let Err(response) = require_full_admin(&state, &headers) {
         return response;
     }
-    axum::Json(json!({"success": true, "data": state.mods.snapshot()})).into_response()
+    axum::Json(json!({"success": true, "data": mods_snapshot(&state)})).into_response()
 }
 
 /// POST /dashboard/api/mods/reload – obnoví index modů
@@ -6333,7 +6433,14 @@ async fn mods_reload(State(state): State<AppState>, headers: HeaderMap) -> Respo
         Err(response) => return response,
     };
     blocking(move || {
-        let snapshot = state.mods.reload();
+        let mut snapshot = state.mods.reload();
+        snapshot.last_downloads = state.diagnostics.override_download_snapshot();
+        snapshot.loop_breaker = snapshot
+            .last_downloads
+            .iter()
+            .filter(|row| row.loop_active)
+            .cloned()
+            .collect();
         audit(
             &state,
             &actor,
@@ -6371,7 +6478,14 @@ async fn mods_toggle(State(state): State<AppState>, headers: HeaderMap, body: By
             .into_response();
     };
     blocking(move || match state.mods.set_mod_enabled(&folder, enabled) {
-        Ok(snapshot) => {
+        Ok(mut snapshot) => {
+            snapshot.last_downloads = state.diagnostics.override_download_snapshot();
+            snapshot.loop_breaker = snapshot
+                .last_downloads
+                .iter()
+                .filter(|row| row.loop_active)
+                .cloned()
+                .collect();
             audit(
                 &state,
                 &actor,
@@ -6426,7 +6540,7 @@ async fn mods_set_enabled(
                     "mods_enabled",
                     &format!("enabled={enabled}"),
                 );
-                axum::Json(json!({"success": true, "data": state.mods.snapshot()})).into_response()
+                axum::Json(json!({"success": true, "data": mods_snapshot(&state)})).into_response()
             }
             Err(err) => {
                 tracing::error!(%err, "uložení mods_enabled selhalo");

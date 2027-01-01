@@ -148,6 +148,24 @@ pub fn save_town(path: &Path, bytes: &[u8]) -> Result<bool, TownSaveError> {
     Ok(true)
 }
 
+/// Jako [`save_town`], ale pro neprázdné město, které
+/// volající právě ověřil přes [`validate_town`] (herní
+/// uložení ho dekóduje kvůli konfliktům a karanténě).
+/// Dekódování celého města podruhé je zbytečná práce;
+/// limit velikosti se kontroluje znovu a zápis je
+/// stejný atomický jako u [`save_town`]. Prázdné tělo
+/// jde stejnou cestou jako u [`save_town`].
+pub fn save_town_prevalidated(path: &Path, bytes: &[u8]) -> Result<bool, TownSaveError> {
+    if bytes.is_empty() {
+        return save_town(path, bytes);
+    }
+    if bytes.len() > MAX_TOWN_BYTES {
+        return Err(TownSaveError::TooLarge(bytes.len()));
+    }
+    atomic_write(path, bytes)?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,5 +270,27 @@ mod tests {
         // Žádné tmp soubory nezůstaly.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(&dir).ok();
+    }
+    #[test]
+    fn prevalidated_save_matches_save_town_rules() {
+        let dir = fixture_dir();
+        let path = dir.join("111.land");
+        let bytes = town_bytes(7);
+        validate_town(&bytes).unwrap();
+        assert!(save_town_prevalidated(&path, &bytes).unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        // Prázdné tělo nad existujícím městem odmítne
+        // stejně jako save_town a limit velikosti platí.
+        assert!(matches!(
+            save_town_prevalidated(&path, &[]),
+            Err(TownSaveError::EmptyOverExisting)
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let big = vec![0u8; MAX_TOWN_BYTES + 1];
+        assert!(matches!(
+            save_town_prevalidated(&path, &big),
+            Err(TownSaveError::TooLarge(_))
+        ));
+        std::fs::remove_dir_all(dir).ok();
     }
 }
