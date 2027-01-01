@@ -19,12 +19,14 @@
 
 ### Added
 
-- TSTO integration rechecked against https://tsto.app/docs:
-  `handshake` (GET, only `apikey`), `sendCode` (POST,
-  `apikey` in query params, `emailAddress`, `teamName` from
-  `tsto_api_team` and `username` as JSON body data) and
-  `wipeNotice` (POST JSON body `emailAddress`, `wipedBy`,
-  `source` from `tsto_api_team`, `deletedItems`); `generateCode`/`validateCode`, quotes,
+- TSTO integration rechecked against https://tsto.app/docs
+  and live: `handshake` (GET, only `apikey`), `sendCode`
+  (POST, all parameters in query: `apikey`, `emailAddress`,
+  `teamName` from `tsto_api_team`, `username`; JSON and
+  form-urlencoded bodies return 400 Missing emailAddress)
+  and `wipeNotice` (POST query `emailAddress`, `wipedBy`,
+  `source` from `tsto_api_team`, `deletedItems`);
+  `generateCode`/`validateCode`, quotes,
   sprites and town upload e-mails are not used. Hardening:
   the handshake key and wipeNotice source are trimmed like
   `sendCode`, a non-success HTTP status is no longer masked
@@ -34,7 +36,7 @@
 - TSTO API env overrides `GSR_USE_TSTO_API`,
   `GSR_TSTO_API_KEY` and `GSR_TSTO_API_TEAM` (the team
   name from `tsto_api_team` is sent as `teamName` in the
-  `sendCode` JSON body, trimmed; the handshake
+  `sendCode` query parameters, trimmed; the handshake
   endpoint takes only the API key per the TSTO docs).
   The dashboard TSTO check now also reports a missing
   `tsto_api_team` instead of only validating the key.

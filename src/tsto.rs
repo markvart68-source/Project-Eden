@@ -8,11 +8,14 @@
 //! `generateCode` + `validateCode` bez vrácení kódu, ale
 //! sendCode umožňuje ověření i při výpadku TSTO API a stejný
 //! životní cyklus kódu jako SMTP. API klíč se nikdy neloguje
-//! (chyby reqwestu se logují bez URL). `apikey` jde vždy
-//! v query parametrech, ostatní pole POST volání
-//! (`emailAddress`, `username`, `teamName` apod.) v JSON těle.
+//! (chyby reqwestu se logují bez URL). Živý test 2027-01-01
+//! ukázal, že sendCode přijímá parametry jen v query
+//! (`apikey`, `emailAddress`, `teamName`, `username`);
+//! JSON i form-urlencoded tělo vrací 400 Missing
+//! emailAddress. Branding e-mailu (Kind regards, …) určuje
+//! šablona TSTO a partner schválení klíče, ne formát.
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::app::AppState;
 
@@ -55,25 +58,37 @@ pub fn base_url(configured: &str) -> Option<String> {
     Some(value.to_owned())
 }
 
-/// JSON tělo sendCode. `apikey` sem nepatří, jde v query
-/// parametrech; e-mail, uživatelské jméno a název týmu
-/// z konfigurace provozovatele jdou v těle.
-pub fn send_code_body(email: &str, team: &str, username: &str) -> Value {
-    json!({
-        "emailAddress": email,
-        "teamName": team,
-        "username": username,
-    })
+/// Query parametry sendCode. Všechny parametry jdou v query,
+/// tělo se neposílá; název týmu je z konfigurace
+/// provozovatele.
+pub fn send_code_params<'a>(
+    api_key: &'a str,
+    email: &'a str,
+    team: &'a str,
+    username: &'a str,
+) -> [(&'static str, &'a str); 4] {
+    [
+        ("apikey", api_key),
+        ("emailAddress", email),
+        ("teamName", team),
+        ("username", username),
+    ]
 }
 
-/// JSON tělo wipeNotice (bez apikey, endpoint ho nemá).
-pub fn wipe_notice_body(email: &str, wiped_by: &str, source: &str) -> Value {
-    json!({
-        "emailAddress": email,
-        "wipedBy": wiped_by,
-        "source": source,
-        "deletedItems": ["Town save data", "Login tokens"],
-    })
+/// Query parametry wipeNotice (bez apikey, endpoint ho nemá).
+/// Konzervativně query jako sendCode; živý test těla by
+/// poslal skutečný e-mail o smazání účtu.
+pub fn wipe_notice_params<'a>(
+    email: &'a str,
+    wiped_by: &'a str,
+    source: &'a str,
+) -> [(&'static str, &'a str); 4] {
+    [
+        ("emailAddress", email),
+        ("wipedBy", wiped_by),
+        ("source", source),
+        ("deletedItems", "Town save data,Login tokens"),
+    ]
 }
 
 /// Vytáhne kód z odpovědi sendCode (`code` jako číslo i string).
@@ -122,8 +137,8 @@ pub async fn send_code(state: &AppState, email: &str) -> Result<i64, TstoError> 
     };
     let response = client()
         .post(format!("{base}/api/auth/sendCode"))
-        .query(&[("apikey", state.config.tsto_api_key.trim())])
-        .json(&send_code_body(
+        .query(&send_code_params(
+            state.config.tsto_api_key.trim(),
             email,
             state.config.tsto_api_team.trim(),
             &username,
@@ -203,7 +218,7 @@ pub async fn wipe_notice(state: &AppState, email: &str, wiped_by: &str) {
     };
     let result = client()
         .post(format!("{base}/api/account/wipeNotice"))
-        .json(&wipe_notice_body(email, wiped_by, &source))
+        .query(&wipe_notice_params(email, wiped_by, &source))
         .timeout(std::time::Duration::from_secs(TIMEOUT_SECS))
         .send()
         .await;
@@ -224,24 +239,26 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn post_bodies_carry_fields_not_apikey() {
-        // apikey jde v query parametrech, ostatní pole v JSON těle.
+    fn send_code_params_are_all_query() {
+        // Živý test: tělo vrací 400 Missing emailAddress,
+        // fungují jen všechny parametry v query.
         assert_eq!(
-            send_code_body("a@b.cz", "Projekt Eden", "homer"),
-            json!({
-                "emailAddress": "a@b.cz",
-                "teamName": "Projekt Eden",
-                "username": "homer",
-            })
+            send_code_params("key", "a@b.cz", "Projekt Eden", "homer"),
+            [
+                ("apikey", "key"),
+                ("emailAddress", "a@b.cz"),
+                ("teamName", "Projekt Eden"),
+                ("username", "homer"),
+            ]
         );
         assert_eq!(
-            wipe_notice_body("a@b.cz", "admin", "Projekt Eden"),
-            json!({
-                "emailAddress": "a@b.cz",
-                "wipedBy": "admin",
-                "source": "Projekt Eden",
-                "deletedItems": ["Town save data", "Login tokens"],
-            })
+            wipe_notice_params("a@b.cz", "admin", "Projekt Eden"),
+            [
+                ("emailAddress", "a@b.cz"),
+                ("wipedBy", "admin"),
+                ("source", "Projekt Eden"),
+                ("deletedItems", "Town save data,Login tokens"),
+            ]
         );
     }
 

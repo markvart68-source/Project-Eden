@@ -664,20 +664,16 @@ async fn game_registration_dedupes_converts_anonymous_and_code_is_one_time() {
     );
     assert_eq!(requests.lock().unwrap().len(), 1);
     let request = requests.lock().unwrap()[0].clone();
-    // apikey jde v query parametrech, ostatní pole v JSON těle.
+    // Všechny parametry jdou v query, tělo se neposílá
+    // (živý test: tělo vrací 400 Missing emailAddress).
     assert!(request.contains("/api/auth/sendCode?apikey="), "{request}");
-    assert!(!request.contains("emailAddress="), "{request}");
-    assert!(!request.contains("teamName="), "{request}");
     assert!(
-        request.contains(r#""emailAddress":"homer@example.cz""#),
+        request.contains("emailAddress=homer%40example.cz"),
         "{request}"
     );
-    // Název týmu z konfigurace jde v těle jako teamName.
-    assert!(
-        request.contains(r#""teamName":"Project Eden Test""#),
-        "{request}"
-    );
-    assert!(request.contains(r#""username":"#), "{request}");
+    // Název týmu z konfigurace jde jako teamName v query.
+    assert!(request.contains("teamName=Project+Eden+Test"), "{request}");
+    assert!(request.contains("username="), "{request}");
 
     // Opakovaná registrace se stejnou vazbou nevytvoří účet,
     // bez vazby tokeny existujícího účtu nevydá.

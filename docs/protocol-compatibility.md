@@ -162,16 +162,29 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
     posílá se jen `apikey` (tlačítko „Ověřit TSTO klíč“
     v dashboardu).
   - `POST /api/auth/sendCode` – odeslání ověřovacího kódu;
-    `apikey` v query parametrech, `emailAddress`,
-    `teamName` a `username` v JSON těle.
+    všechny parametry v query (`apikey`, `emailAddress`,
+    `teamName`, `username`), tělo se neposílá. Živý test
+    2027-01-01: JSON i form-urlencoded tělo vrací 400
+    Missing emailAddress, funguje jen query formát.
     `teamName` se bere vždy z konfigurace provozovatele
     (`tsto_api_team`, případně `GSR_TSTO_API_TEAM`), nikdy
     není natvrdo „Project Springfield“; prázdný název týmu
     odeslání zablokuje. Z odpovědi se ukládá jen hash kódu.
+    Branding e-mailu (podpis Kind regards, …) určuje
+    šablona TSTO a partner schválení klíče u TSTO, ne
+    formát požadavku.
   - `POST /api/account/wipeNotice` – upozornění na smazání
-    účtu (`tsto_wipe_notice_enabled`); JSON tělo
-    `emailAddress`, `wipedBy`, `source` (název týmu
-    z `tsto_api_team`) a `deletedItems`.
+    účtu (`tsto_wipe_notice_enabled`); konzervativně
+    query parametry `emailAddress`, `wipedBy`, `source`
+    (název týmu z `tsto_api_team`) a `deletedItems`.
 - Ostatní endpointy z dokumentace (`generateCode`,
   `validateCode`, quotes, sprites, town upload e-maily)
-  Project Eden nepoužívá.
+  Project Eden nepoužívá. Poznámka k body data: vývojáři
+  TSTO API uvádějí apikey v parametrech a
+  email/username/teamName v body data; živý test ale
+  ukázal, že to pro `sendCode` neplatí (JSON i form body
+  400 Missing emailAddress, query funguje). Body data
+  možná platí pro `generateCode`, který Eden nepoužívá;
+  generateCode režim se bez rozhodnutí provozovatele
+  neimplementuje, sendCode zůstává na query, aby kódy
+  fungovaly.
