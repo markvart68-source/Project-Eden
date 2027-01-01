@@ -111,6 +111,7 @@ pub fn router(config: &crate::config::Config) -> Router<AppState> {
             "/rest/agerequirements/ip/",
             get(identity::age_requirements_ip_alias),
         )
+        .route("/favicon.ico", get(dashboard::favicon))
         .route("/mh/link/{mayhem_id}/users", post(link_users_stub))
         .route("/mh/link/{mayhem_id}/users/", post(link_users_stub))
         .nest("/mh/games", games_router())

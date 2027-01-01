@@ -852,7 +852,18 @@ async fn api_terms(
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
 ) -> Response {
     if !state.config.public_mode_enabled {
-        return disabled();
+        // Signup stránka user dashboardu se na podmínky ptá
+        // vždy; vypnutý veřejný režim = podmínky nejsou
+        // vyžadované, ne 404 (chyba v konzoli prohlížeče).
+        return axum::Json(json!({
+            "success": true,
+            "required": false,
+            "version": Value::Null,
+            "text": "",
+            "accepted": Value::Null,
+            "acceptedAt": Value::Null,
+        }))
+        .into_response();
     }
     if let Some(response) = read_rate_limited(&state, &headers, connect_info.as_ref()) {
         return response;

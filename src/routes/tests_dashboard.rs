@@ -5683,3 +5683,55 @@ async fn event_restore_active_window_precedence_and_title_screen() {
             .is_some()
     );
 }
+
+#[tokio::test]
+async fn dashboard_assets_have_etag_304_and_favicon() {
+    let fx = fixture();
+    for path in [
+        "/dashboard/assets/dashboard.css",
+        "/dashboard/assets/userdash.css",
+        "/dashboard/assets/userdash.jpg",
+        "/dashboard/assets/events.json",
+        "/dashboard/assets/favicon.ico",
+        "/favicon.ico",
+    ] {
+        let response = call(&fx.app, "GET", path, &[], Body::empty()).await;
+        assert_eq!(response.status, StatusCode::OK, "{path}");
+        assert!(!response.body.is_empty(), "{path}");
+        let etag = response
+            .headers
+            .get(header::ETAG)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        assert!(etag.starts_with('"'), "{path}: {etag}");
+        let cached = call(
+            &fx.app,
+            "GET",
+            path,
+            &[("if-none-match", etag.as_str())],
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(cached.status, StatusCode::NOT_MODIFIED, "{path}");
+        assert!(cached.body.is_empty(), "{path}");
+    }
+    // Town viewer nesmí volat api() dřív, než ho base
+    // šablona definuje (pageerror v prohlížeči).
+    let cookie = admin_cookie(&fx.app).await;
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/townviewer",
+        &[("cookie", cookie.as_str())],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let html = response.text();
+    assert!(
+        html.contains("addEventListener('DOMContentLoaded', tvLoadPlayers)"),
+        "{html}"
+    );
+    assert!(html.contains("/dashboard/assets/favicon.ico"), "{html}");
+}

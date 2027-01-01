@@ -1126,3 +1126,15 @@ async fn latest_logins_and_users_ui_buttons() {
         assert!(template.contains(needle), "{needle}");
     }
 }
+
+#[tokio::test]
+async fn terms_without_public_mode_are_not_required() {
+    // Signup stránka user dashboardu se na podmínky ptá vždy;
+    // vypnutý veřejný režim vrací required=false, ne 404.
+    let fx = fixture(|_| {});
+    let (status, bytes, _) = call(&fx.app, "GET", "/public/api/terms", &[], Body::empty()).await;
+    assert_eq!(status, StatusCode::OK);
+    let terms: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(terms["required"], false);
+    assert_eq!(terms["version"], Value::Null);
+}

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Fixed
+
+- Dashboard asset loading verified in a headless browser
+  (admin and user dashboards, Czech/English, light/dark,
+  desktop and mobile widths): no external CDN requests
+  and no broken images. The town viewer no longer throws
+  `api is not defined` on load, the user dashboard signup
+  page no longer gets a 404 from `/public/api/terms`
+  when public mode is off (it now answers
+  `required: false`), static dashboard assets (CSS,
+  events JSON, banner image, favicon) carry a strong
+  ETag and answer `If-None-Match` with 304, and the
+  donut favicon is served at `/favicon.ico` instead of
+  a 404.
+
 ### Changed
 
 - Dashboards are adapted for mobile use on the dev branch:
