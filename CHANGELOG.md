@@ -1,6 +1,26 @@
 # Changelog
 
-## Unreleased
+## v0.1.0-alpha.34 — 2027-01-01
+
+### Fixed
+
+- Town viewer sprites no longer stay schematic in the
+  admin and user dashboards while the DLC sprite index
+  is still building: the same town now reloads itself
+  until indexing finishes, previously failed sprite
+  images are retried on the new layout, schematic and
+  indexing sprites are not requested as broken images,
+  and sprites load even when the whole town is fitted
+  at a small zoom. DLC sprite lookup also accepts
+  first-frame and idle/default file names
+  (`<sprite>_image_1`, `<sprite>_idle`,
+  `<sprite>_default`, …), so a known building or
+  decoration ID is not dropped from the synthetic DLC
+  catalog just because the package has no exact
+  `<sprite>.rgb`. Indexing start, finish (packages,
+  entries, catalog size, errors, duration) and failure
+  are now logged, and the BGrm entry `0` of DLC
+  packages is no longer read whole during indexing.
 
 ## v0.1.0-alpha.33 — 2027-01-01
 

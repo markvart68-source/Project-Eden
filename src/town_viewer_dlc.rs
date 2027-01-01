@@ -600,7 +600,13 @@ pub struct DlcIndex {
 /// Kandidátní základy názvů pro sprite a variantu, v pořadí
 /// preference. Snow varianta bývá stejný název v zimním
 /// balíčku, případně se sufixem/prefixem snow; flipped bývá
-/// `<sprite>flipped` (BSv2 flippedname).
+/// `<sprite>flipped` (BSv2 flippedname). Některé sprity
+/// v DLC nemají přesný `<sprite>.rgb`, ale jen první rámec
+/// nebo klidovou variantu (`<sprite>_image_1`,
+/// `<sprite>_idle`, `<sprite>_default` apod.); bez těchto
+/// kandidátů se známé ID budovy/dekorace do syntetického
+/// katalogu vůbec nedostalo a viewer ho kreslil
+/// schematicky, jako by ID neznal.
 pub fn candidate_stems(sprite: &str, snow: bool, flipped: bool) -> Vec<String> {
     let sprite = sprite.to_ascii_lowercase();
     let mut stems = Vec::new();
@@ -612,21 +618,40 @@ pub fn candidate_stems(sprite: &str, snow: bool, flipped: bool) -> Vec<String> {
     if flipped && snow {
         push(format!("{sprite}flippedsnow"));
         push(format!("{sprite}snowflipped"));
+        push(format!("{sprite}_flipped_snow"));
+        push(format!("{sprite}_snow_flipped"));
         push(format!("{sprite}flipped"));
         push(format!("{sprite}_flipped"));
+        push(format!("{sprite}_flipped_image_1"));
     } else if flipped {
         push(format!("{sprite}flipped"));
         push(format!("{sprite}_flipped"));
         push(format!("{sprite}flip"));
+        push(format!("{sprite}_flipped_image_1"));
+        push(format!("{sprite}_image_1_flipped"));
     } else if snow {
         push(format!("{sprite}snow"));
         push(format!("{sprite}_snow"));
         push(format!("snow{sprite}"));
+        push(format!("{sprite}_snow_image_1"));
+        push(format!("{sprite}_image_1_snow"));
         push(sprite.clone());
+        push(format!("{sprite}_neutral"));
+        push(format!("{sprite}_image_1"));
     } else {
         push(sprite.clone());
-        push(format!("{sprite}neutral"));
         push(format!("{sprite}_neutral"));
+        push(format!("{sprite}neutral"));
+        push(format!("{sprite}_normal"));
+        push(format!("{sprite}_default"));
+        push(format!("{sprite}_idle"));
+        push(format!("{sprite}_stand"));
+        push(format!("{sprite}_standing"));
+        push(format!("{sprite}_image_1"));
+        push(format!("{sprite}_image_01"));
+        push(format!("{sprite}_front"));
+        push(format!("{sprite}_back"));
+        push(format!("{sprite}_main"));
     }
     stems
 }
@@ -1117,6 +1142,30 @@ fn index_zip_entries<R: Read + std::io::Seek>(
     }
 }
 
+/// Přečte vnořený zip jen tehdy, když položka opravdu
+/// začíná `PK`. Položka `0` v DLC balíčku je BGrm index,
+/// ne zip; dřív se při indexaci celá četla do paměti
+/// a teprve potom zahodila, což u úplného DLC zbytečně
+/// prodlužovalo první indexaci town vieweru.
+fn read_nested_zip_bytes<R: Read>(reader: &mut R, size: u64) -> Option<Vec<u8>> {
+    if size == 0 || size > MAX_NESTED_ZIP_BYTES {
+        return None;
+    }
+    let mut prefix = [0u8; 2];
+    reader.read_exact(&mut prefix).ok()?;
+    if prefix != *b"PK" {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(size as usize);
+    bytes.extend_from_slice(&prefix);
+    reader
+        .by_ref()
+        .take(MAX_NESTED_ZIP_BYTES + 1 - prefix.len() as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= MAX_NESTED_ZIP_BYTES).then_some(bytes)
+}
+
 fn index_package(
     file: &PackageFile,
     relevant: &HashSet<String>,
@@ -1187,17 +1236,9 @@ fn index_package(
         let Ok(mut outer_entry) = archive.by_name(&outer_name) else {
             continue;
         };
-        let mut bytes = Vec::with_capacity(outer_size as usize);
-        if outer_entry
-            .by_ref()
-            .take(MAX_NESTED_ZIP_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .is_err()
-            || bytes.len() as u64 > MAX_NESTED_ZIP_BYTES
-            || !bytes.starts_with(b"PK")
-        {
+        let Some(bytes) = read_nested_zip_bytes(&mut outer_entry, outer_size) else {
             continue;
-        }
+        };
         match zip::ZipArchive::new(Cursor::new(bytes)) {
             Ok(mut nested) => {
                 index_zip_entries(
@@ -1428,17 +1469,9 @@ fn scan_mod_source(source: &ModSpriteSource, index: &mut DlcIndex) {
         let Ok(mut outer_entry) = archive.by_name(&outer_name) else {
             continue;
         };
-        let mut bytes = Vec::with_capacity(outer_size as usize);
-        if outer_entry
-            .by_ref()
-            .take(MAX_NESTED_ZIP_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .is_err()
-            || bytes.len() as u64 > MAX_NESTED_ZIP_BYTES
-            || !bytes.starts_with(b"PK")
-        {
+        let Some(bytes) = read_nested_zip_bytes(&mut outer_entry, outer_size) else {
             continue;
-        }
+        };
         match zip::ZipArchive::new(Cursor::new(bytes)) {
             Ok(mut nested) => {
                 if nested.len() <= MAX_MOD_ZIP_ENTRIES {
@@ -2064,6 +2097,13 @@ impl DlcIndexManager {
         let extra = extra.clone();
         let mods = mods.to_vec();
         std::thread::spawn(move || {
+            let started = Instant::now();
+            tracing::info!(
+                dlc_directory = %dlc_dir.display(),
+                cache_directory = %cache_dir.display(),
+                mod_sources = mods.len(),
+                "town viewer: indexuji DLC sprity na pozadí"
+            );
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut index = load_or_build_index(&dlc_dir, &cache_dir, &extra);
                 // Overlay modů až nad DLC indexem z cache;
@@ -2083,16 +2123,35 @@ impl DlcIndexManager {
                 return;
             }
             *state = match result {
-                Ok((index, catalog)) => ManagerState::Ready {
-                    key,
-                    index: Arc::new(index),
-                    catalog: Arc::new(catalog),
-                },
-                Err(_) => ManagerState::Error {
-                    key,
-                    message: "DLC indexing failed".to_owned(),
-                    retry_after: Instant::now() + Duration::from_secs(60),
-                },
+                Ok((index, catalog)) => {
+                    tracing::info!(
+                        packages = index.packages,
+                        entries = index.entries_total,
+                        mod_entries = index.mod_entries,
+                        mod_sources = index.mod_sources,
+                        catalog_entries = catalog.len(),
+                        errors = index.errors.len(),
+                        first_error = index.errors.first().map(String::as_str),
+                        elapsed_ms = started.elapsed().as_millis(),
+                        "town viewer: indexace DLC spritů hotová"
+                    );
+                    ManagerState::Ready {
+                        key,
+                        index: Arc::new(index),
+                        catalog: Arc::new(catalog),
+                    }
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        elapsed_ms = started.elapsed().as_millis(),
+                        "town viewer: indexace DLC spritů selhala"
+                    );
+                    ManagerState::Error {
+                        key,
+                        message: "DLC indexing failed".to_owned(),
+                        retry_after: Instant::now() + Duration::from_secs(60),
+                    }
+                }
             };
         });
         DlcIndexStatus {
@@ -2422,6 +2481,35 @@ mod tests {
         assert_eq!(
             candidate_stems("simpsonshouse", true, false)[0],
             "simpsonshousesnow"
+        );
+    }
+
+    #[test]
+    fn candidate_finds_first_frame_suffix_and_catalog_keeps_id() {
+        // Známé ID 1 (simpsonshouse) má v DLC jen první
+        // rámec, ne přesný simpsonshouse.rgb. ID se přesto
+        // musí dostat do syntetického katalogu.
+        let mut index = DlcIndex::default();
+        index.entries.insert(
+            "simpsonshouse_image_1".to_owned(),
+            vec![DlcEntry {
+                package: "BuildDecoGame-25-r497432.zip".to_owned(),
+                outer: "1".to_owned(),
+                inner: "simpsonshouse_image_1.rgb".to_owned(),
+                size: 100,
+                width: Some(10),
+                height: Some(8),
+                revision: 497_432,
+                snow_package: false,
+                ..Default::default()
+            }],
+        );
+        let entry = index.candidate("simpsonshouse", false, false).unwrap();
+        assert_eq!(entry.inner, "simpsonshouse_image_1.rgb");
+        let catalog = synthetic_catalog(&index);
+        assert_eq!(
+            catalog.entry(1).expect("ID 1 v katalogu").sprite,
+            "simpsonshouse"
         );
     }
 

@@ -11,24 +11,24 @@ Technical and developer documentation lives in [`docs/`](docs/README.md).
 The GitHub Wiki is a landing page for operators, players and developers
 and links into `docs/`, the versioned source of truth.
 
-## Alpha release v0.1.0-alpha.33
+## Alpha release v0.1.0-alpha.34
 
 The current alpha (1 Jan 2027) is compiled and packaged for Windows and
 Ubuntu, with no need to install Rust:
 
-- `Project-Eden-v0.1.0-alpha.33-windows-x64.zip` – unzip and double-click
+- `Project-Eden-v0.1.0-alpha.34-windows-x64.zip` – unzip and double-click
   `Project-Eden.exe`; the dashboard opens in your browser.
-- `Project-Eden-v0.1.0-alpha.33-ubuntu-x64.tar.gz` – unzip and run
+- `Project-Eden-v0.1.0-alpha.34-ubuntu-x64.tar.gz` – unzip and run
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – package checksums.
 - `sbom-server.cdx.json` and `sbom-launcher.cdx.json` – SBOM files;
   packages and SBOMs carry GitHub build-provenance attestation.
 
 Packages are in Releases:
-[v0.1.0-alpha.33](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.33).
+[v0.1.0-alpha.34](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.34).
 Changes and known limitations are in [CHANGELOG.md](CHANGELOG.md).
 
-New in alpha.33: mobile dashboards and a simple mode for the user dashboard, player folders `data/<email>--<mayhemId>/`, EU legal templates for public mode, an event restore checklist and tutorial softlock checks, safe town load/save speedups, the TSTO generateCode partner mode with the team name from config, and mods hardening (atomic package + index groups, loop breaker and a truthful Mods dashboard). Alpha.32 before it fixed duplicate friends: friends no longer show twice in game as neighbors and Origin Friends not in game at the same time, and the avatar binds to the neighbor. Alpha.31 before it brought seven batches of findings from
+New in alpha.34: town viewer sprite fix in the admin and user dashboards (the town reloads itself while DLC indexing runs and sprites appear without a manual refresh). Alpha.33 before it brought mobile dashboards and a simple mode for the user dashboard, player folders `data/<email>--<mayhemId>/`, EU legal templates for public mode, an event restore checklist and tutorial softlock checks, safe town load/save speedups, the TSTO generateCode partner mode with the team name from config, and mods hardening (atomic package + index groups, loop breaker and a truthful Mods dashboard). Alpha.32 before it fixed duplicate friends: friends no longer show twice in game as neighbors and Origin Friends not in game at the same time, and the avatar binds to the neighbor. Alpha.31 before it brought seven batches of findings from
 client analysis and operations. Quick wins (custom
 config aliases, empty offers, telemetrylog and an
 unknown-path overview with last-seen times),

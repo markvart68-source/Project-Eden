@@ -1799,6 +1799,19 @@ mod tests {
             "{town_viewer}"
         );
         assert!(town_viewer.contains("62dvh"), "{town_viewer}");
+        // Během indexace DLC se stejné město samo znovu
+        // načte; jinak admin i user dashboard zůstanou
+        // schematické bez spritů i po doběhnutí indexace.
+        assert!(
+            town_viewer.contains("data.dlcIndexStatus === 'indexing'"),
+            "{town_viewer}"
+        );
+        assert!(town_viewer.contains("resetFailedImages"), "{town_viewer}");
+        assert!(
+            town_viewer.contains("['assets', 'mod', 'dlc'].includes(sprite.source)"),
+            "{town_viewer}"
+        );
+        assert!(!town_viewer.contains("cam.zoom > 0.08"), "{town_viewer}");
         let commands = std::fs::read_to_string(root.join("templates/dashboard/commands.html"))
             .expect("read commands template");
         assert!(!commands.contains("min-width:280px"), "{commands}");
