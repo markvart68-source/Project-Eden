@@ -243,6 +243,87 @@ impl AppState {
     }
 }
 
+/// Migrace adresáře jednoho hráče na
+/// `<email>--<mayhemId>` včetně aktualizace uložených
+/// cest v DB. Cesty se přepíšou jen tehdy, když míří
+/// do standardního adresáře hráče (starý `<mayhemId>`
+/// i e-mailový) nebo chybí; vlastní cesty mimo datový
+/// adresář se nemění. E-mail se neloguje.
+pub fn migrate_one_player_folder(
+    config: &Config,
+    db: &Database,
+    email: Option<&str>,
+    mayhem_id: &str,
+    land_save_path: Option<&str>,
+    currency_save_path: Option<&str>,
+) -> Option<crate::mayhem_id::FolderMigration> {
+    let report = crate::mayhem_id::migrate_player_folder(&config.data_directory, email, mayhem_id)?;
+    let standard = |stored: Option<&str>| -> bool {
+        let Some(stored) = stored.filter(|p| !p.trim().is_empty()) else {
+            return true;
+        };
+        std::path::Path::new(stored)
+            .parent()
+            .and_then(|parent| parent.file_name())
+            .and_then(|name| name.to_str())
+            .and_then(crate::mayhem_id::mayhem_id_from_folder_name)
+            == Some(mayhem_id)
+    };
+    let land = report.dir.join(format!("{mayhem_id}.land"));
+    let currency = report.dir.join(format!("{mayhem_id}.currency"));
+    if standard(land_save_path)
+        && land_save_path != Some(land.to_string_lossy().as_ref())
+        && let Err(err) = db.update_land_save_path(mayhem_id, &land.to_string_lossy())
+    {
+        tracing::warn!(%err, mayhem_id, "aktualizace LandSavePath po migraci adresáře selhala");
+    }
+    if standard(currency_save_path)
+        && currency_save_path != Some(currency.to_string_lossy().as_ref())
+        && let Err(err) = db.update_currency_save_path(mayhem_id, &currency.to_string_lossy())
+    {
+        tracing::warn!(%err, mayhem_id, "aktualizace CurrencySavePath po migraci adresáře selhala");
+    }
+    Some(report)
+}
+
+/// Migrace adresářů všech hráčů při startu serveru:
+/// staré `data/<mayhemId>` se přejmenují na
+/// `data/<email>--<mayhemId>`, anonymní hráči bez
+/// e-mailu zůstávají. Selhání jednoho hráče start
+/// neshodí a data zůstanou na místě.
+pub fn migrate_player_folders(config: &Config, db: &Database) {
+    let records = match db.player_folder_records() {
+        Ok(records) => records,
+        Err(err) => {
+            tracing::warn!(%err, "migrace adresářů hráčů: výpis hráčů selhal");
+            return;
+        }
+    };
+    let (mut renamed, mut merged, mut conflicts) = (0usize, 0usize, 0usize);
+    for record in &records {
+        if let Some(report) = migrate_one_player_folder(
+            config,
+            db,
+            record.email.as_deref(),
+            &record.mayhem_id,
+            record.land_save_path.as_deref(),
+            record.currency_save_path.as_deref(),
+        ) {
+            renamed += usize::from(report.renamed);
+            merged += report.merged_files;
+            conflicts += report.conflicts;
+        }
+    }
+    if renamed > 0 || merged > 0 || conflicts > 0 {
+        tracing::info!(
+            renamed,
+            merged,
+            conflicts,
+            "adresáře hráčů migrovány na email--mayhemId"
+        );
+    }
+}
+
 /// Span HTTP požadavku bez citlivých query parametrů
 /// (e-mail/datum narození z registrace, sig, tokeny).
 #[derive(Clone, Copy)]

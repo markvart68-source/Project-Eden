@@ -244,14 +244,16 @@ async fn get_land(
         }
 
         let auth_ms = record_phase("load", "auth", auth_started);
-        let Some(save_path) = owner.land_save_path.filter(|p| !p.is_empty()) else {
+        let Some(save_path) = crate::mayhem_id::resolve_player_file(
+            &state.config.data_directory,
+            &owner_mayhem_id,
+            "land",
+            owner.land_save_path.as_deref(),
+        ) else {
             return land_not_found();
         };
         let read_started = Instant::now();
-        let bytes = match state
-            .town_cache
-            .read(&owner_mayhem_id, Path::new(&save_path))
-        {
+        let bytes = match state.town_cache.read(&owner_mayhem_id, &save_path) {
             Ok(bytes) if !bytes.is_empty() => bytes,
             _ => return land_not_found(),
         };
@@ -518,24 +520,22 @@ async fn save_land(
         }
 
         let auth_ms = record_phase("save", "auth", auth_started);
-        let save_path: PathBuf = match user.land_save_path.filter(|p| !p.is_empty()) {
-            Some(path) => PathBuf::from(path),
-            None => {
-                let Some(path) =
-                    crate::mayhem_id::player_file(&state.config.data_directory, &land_id, "land")
-                else {
-                    return not_found_mayhem();
-                };
-                if let Err(err) = state
-                    .db
-                    .update_land_save_path(&land_id, &path.to_string_lossy())
-                {
-                    tracing::error!(%err, land_id, "uložení LandSavePath selhalo");
-                    return internal_error();
-                }
-                path
-            }
+        let Some(save_path) = crate::mayhem_id::resolve_player_file(
+            &state.config.data_directory,
+            &land_id,
+            "land",
+            user.land_save_path.as_deref(),
+        ) else {
+            return not_found_mayhem();
         };
+        if user.land_save_path.as_deref() != Some(save_path.to_string_lossy().as_ref())
+            && let Err(err) = state
+                .db
+                .update_land_save_path(&land_id, &save_path.to_string_lossy())
+        {
+            tracing::error!(%err, land_id, "uložení LandSavePath selhalo");
+            return internal_error();
+        }
 
         // Originál vytváří adresář hráče bez recursive; tady recursive,
         // aby čerstvá instalace bez data/ nespadla (vědomá odchylka).

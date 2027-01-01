@@ -727,6 +727,21 @@ async fn users_update(State(state): State<AppState>, headers: HeaderMap, body: B
     blocking(
         move || match state.db.update_user_field(&mayhem_id, &field, &new_value) {
             Ok(_) => {
+                // Změna e-mailu přejmenuje i adresář hráče
+                // na <email>--<mayhemId> (best effort,
+                // migrace při startu to případně dorovná).
+                if field == "UserEmail"
+                    && let Ok(Some(user)) = state.db.user_by_mayhem_id(&mayhem_id)
+                {
+                    crate::app::migrate_one_player_folder(
+                        &state.config,
+                        &state.db,
+                        Some(&new_value),
+                        &mayhem_id,
+                        user.land_save_path.as_deref(),
+                        user.currency_save_path.as_deref(),
+                    );
+                }
                 // Detail bez nové hodnoty (může být e-mail hráče).
                 audit(
                     &state,
@@ -1865,30 +1880,34 @@ async fn users_logout_others(
 
 pub(super) fn currency_path(state: &AppState, user: &UserRecord) -> Option<PathBuf> {
     let mayhem_id = user.mayhem_id.as_deref()?;
-    match user.currency_save_path.as_deref().filter(|p| !p.is_empty()) {
-        Some(path) => Some(PathBuf::from(path)),
-        None => {
-            let path = user_dir(state, mayhem_id)?.join(format!("{mayhem_id}.currency"));
-            let _ = state
-                .db
-                .update_currency_save_path(mayhem_id, &path.to_string_lossy());
-            Some(path)
-        }
+    let path = crate::mayhem_id::resolve_player_file(
+        &state.config.data_directory,
+        mayhem_id,
+        "currency",
+        user.currency_save_path.as_deref(),
+    )?;
+    if user.currency_save_path.as_deref() != Some(path.to_string_lossy().as_ref()) {
+        let _ = state
+            .db
+            .update_currency_save_path(mayhem_id, &path.to_string_lossy());
     }
+    Some(path)
 }
 
 pub(super) fn land_path(state: &AppState, user: &UserRecord) -> Option<PathBuf> {
     let mayhem_id = user.mayhem_id.as_deref()?;
-    match user.land_save_path.as_deref().filter(|p| !p.is_empty()) {
-        Some(path) => Some(PathBuf::from(path)),
-        None => {
-            let path = user_dir(state, mayhem_id)?.join(format!("{mayhem_id}.land"));
-            let _ = state
-                .db
-                .update_land_save_path(mayhem_id, &path.to_string_lossy());
-            Some(path)
-        }
+    let path = crate::mayhem_id::resolve_player_file(
+        &state.config.data_directory,
+        mayhem_id,
+        "land",
+        user.land_save_path.as_deref(),
+    )?;
+    if user.land_save_path.as_deref() != Some(path.to_string_lossy().as_ref()) {
+        let _ = state
+            .db
+            .update_land_save_path(mayhem_id, &path.to_string_lossy());
     }
+    Some(path)
 }
 
 async fn savefiles_set_donuts(
@@ -5523,12 +5542,13 @@ pub(super) fn town_viewer_summary(
     land_save_path: Option<&str>,
     is_self: bool,
 ) -> Value {
-    let path = match land_save_path.filter(|p| !p.is_empty()) {
-        Some(path) => PathBuf::from(path),
-        None => user_dir(state, mayhem_id)
-            .map(|dir| dir.join(format!("{mayhem_id}.land")))
-            .unwrap_or_default(),
-    };
+    let path = crate::mayhem_id::resolve_player_file(
+        &state.config.data_directory,
+        mayhem_id,
+        "land",
+        land_save_path,
+    )
+    .unwrap_or_default();
     // Stav a úroveň se cachují podle mtime+velikosti souboru:
     // seznam přátel pak při nezměněných městech nic nečte
     // ani nedekóduje, jen statuje soubory.

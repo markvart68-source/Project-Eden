@@ -206,7 +206,7 @@ fn new_player_gets_minimal_town_not_someone_elses() {
     // nový hráč dostane vlastní minimální šablonu.
     let fixture_minimal = fixture(|_| {});
     let (land_path, _) =
-        super::connect::initialize_player_data(&fixture_minimal.state, "555").unwrap();
+        super::connect::initialize_player_data(&fixture_minimal.state, "555", None).unwrap();
     let bytes = std::fs::read(&land_path).unwrap();
     let land = data::LandMessage::decode(&bytes[..]).unwrap();
     assert_eq!(land.id.as_deref(), Some("555"));
@@ -219,7 +219,7 @@ fn new_player_gets_minimal_town_not_someone_elses() {
         config.new_player_town_template = NewPlayerTownTemplate::Copy;
     });
     let (land_path, _) =
-        super::connect::initialize_player_data(&fixture_copy.state, "555").unwrap();
+        super::connect::initialize_player_data(&fixture_copy.state, "555", None).unwrap();
     let bytes = std::fs::read(&land_path).unwrap();
     let land = data::LandMessage::decode(&bytes[..]).unwrap();
     assert_eq!(land.friend_data.unwrap().name.as_deref(), Some("Homer"));
@@ -229,7 +229,7 @@ fn new_player_gets_minimal_town_not_someone_elses() {
         config.new_player_town_template = NewPlayerTownTemplate::Empty;
     });
     let (land_path, _) =
-        super::connect::initialize_player_data(&fixture_empty.state, "555").unwrap();
+        super::connect::initialize_player_data(&fixture_empty.state, "555", None).unwrap();
     assert!(std::fs::read(&land_path).unwrap().is_empty());
     let _ = &fixture_empty.data_dir;
 }

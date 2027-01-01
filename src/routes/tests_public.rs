@@ -237,7 +237,7 @@ async fn registration_and_public_dashboard_hide_sensitive_data() {
         fx.state
             .config
             .data_directory
-            .join(&mayhem_id)
+            .join(format!("lisa@example.test--{mayhem_id}"))
             .join(format!("{mayhem_id}.land"))
             .exists()
     );
@@ -316,7 +316,7 @@ async fn town_upload_validates_and_preserves_original() {
         .state
         .config
         .data_directory
-        .join(&mayhem_id)
+        .join(format!("bart@example.test--{mayhem_id}"))
         .join(format!("{mayhem_id}.land"));
 
     // Bez přihlášení upload nejde.

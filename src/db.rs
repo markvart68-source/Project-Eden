@@ -38,6 +38,16 @@ pub enum DbError {
     },
 }
 
+/// Záznam hráče pro migraci adresáře
+/// (`<email>--<mayhemId>`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerFolderRecord {
+    pub mayhem_id: String,
+    pub email: Option<String>,
+    pub land_save_path: Option<String>,
+    pub currency_save_path: Option<String>,
+}
+
 /// Jeden řádek tabulky `UserData` (sloupce jako v originálu).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UserRecord {
@@ -829,6 +839,26 @@ impl Database {
             params![path, mayhem_id],
         )?;
         Ok(())
+    }
+
+    /// Všichni hráči pro migraci adresářů
+    /// (`<email>--<mayhemId>`): MayhemId, e-mail
+    /// a uložené cesty k městu/měně.
+    pub fn player_folder_records(&self) -> Result<Vec<PlayerFolderRecord>, DbError> {
+        let conn = self.read_lock();
+        let mut stmt = conn.prepare(
+            "SELECT MayhemId, UserEmail, LandSavePath, CurrencySavePath
+             FROM UserData WHERE MayhemId IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(PlayerFolderRecord {
+                mayhem_id: row.get(0)?,
+                email: row.get(1)?,
+                land_save_path: row.get(2)?,
+                currency_save_path: row.get(3)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
     }
 
     pub fn update_last_played(&self, mayhem_id: &str, when_ms: i64) -> Result<(), DbError> {

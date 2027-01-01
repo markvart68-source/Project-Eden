@@ -100,9 +100,16 @@ fn sig_string(sig: &Value, key: &str) -> Option<String> {
 pub(crate) fn initialize_player_data(
     state: &AppState,
     mayhem_id: &str,
+    email: Option<&str>,
 ) -> Option<(String, String)> {
     let data_dir = &state.config.data_directory;
-    let player_dir = crate::mayhem_id::player_dir(data_dir, mayhem_id)?;
+    // Nový účet rovnou do adresáře <email>--<mayhemId>
+    // (anonymní jen <mayhemId>); existující adresář po
+    // dřívější registraci se najde podle přípony.
+    let player_dir = crate::mayhem_id::player_dir_for_email(data_dir, email, mayhem_id)
+        .filter(|dir| dir.exists())
+        .or_else(|| crate::mayhem_id::player_dir(data_dir, mayhem_id).filter(|dir| dir.exists()))
+        .or_else(|| crate::mayhem_id::player_dir_for_email(data_dir, email, mayhem_id))?;
     let land_path = player_dir.join(format!("{mayhem_id}.land"));
     let currency_path = player_dir.join(format!("{mayhem_id}.currency"));
     let result = (|| -> std::io::Result<()> {
@@ -139,8 +146,12 @@ pub(crate) fn initialize_player_data(
                     if dir == player_dir {
                         continue;
                     }
-                    if let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
-                        let candidate = dir.join(format!("{name}.land"));
+                    if let Some(id) = dir
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .and_then(crate::mayhem_id::mayhem_id_from_folder_name)
+                    {
+                        let candidate = dir.join(format!("{id}.land"));
                         if candidate.is_file() {
                             template = Some(candidate);
                             break;
@@ -197,10 +208,11 @@ fn create_account(
                 tracing::error!(%err, "získání dalšího user id selhalo");
                 internal_error()
             })?;
-        let (land_save_path, currency_save_path) = match initialize_player_data(state, &mayhem_id) {
-            Some((land, currency)) => (Some(land), Some(currency)),
-            None => (None, None),
-        };
+        let (land_save_path, currency_save_path) =
+            match initialize_player_data(state, &mayhem_id, email.as_deref()) {
+                Some((land, currency)) => (Some(land), Some(currency)),
+                None => (None, None),
+            };
         let user = UserRecord {
             mayhem_id: Some(mayhem_id),
             user_id: Some(user_id),

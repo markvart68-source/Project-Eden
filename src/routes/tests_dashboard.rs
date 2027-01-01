@@ -6051,3 +6051,62 @@ async fn dashboard_assets_have_etag_304_and_favicon() {
     );
     assert!(html.contains("/dashboard/assets/favicon.ico"), "{html}");
 }
+
+#[tokio::test]
+async fn dashboards_work_with_email_player_folders() {
+    let fx = fixture();
+    // Migrace při startu: data/111 -> data/homer@example.test--111,
+    // DB cesty se aktualizují.
+    crate::app::migrate_player_folders(&fx.state.config, &fx.state.db);
+    let email_dir = fx
+        .state
+        .config
+        .data_directory
+        .join("homer@example.test--111");
+    assert!(email_dir.join("111.land").is_file());
+    assert!(!fx.state.config.data_directory.join("111").exists());
+    let homer = fx.state.db.user_by_mayhem_id("111").unwrap().unwrap();
+    assert_eq!(
+        homer.land_save_path.as_deref(),
+        Some(email_dir.join("111.land").to_string_lossy().as_ref())
+    );
+
+    // Admin dashboard: land/currency cesty i town viewer
+    // souhrn míří do e-mailové složky.
+    assert_eq!(
+        super::dashboard_api::land_path(&fx.state, &homer),
+        Some(email_dir.join("111.land"))
+    );
+    assert_eq!(
+        super::dashboard_api::currency_path(&fx.state, &homer),
+        Some(email_dir.join("111.currency"))
+    );
+    let summary = super::dashboard_api::town_viewer_summary(
+        &fx.state,
+        "111",
+        Some("Homer"),
+        homer.land_save_path.as_deref(),
+        true,
+    );
+    assert_eq!(summary["mayhemId"], "111");
+
+    // Avatar se ukládá do e-mailové složky.
+    let png: &[u8] = b"\x89PNG\r\n\x1a\n";
+    crate::avatar::store_avatar(&fx.state.config.data_directory, "111", png).unwrap();
+    assert!(crate::avatar::has_avatar(
+        &fx.state.config.data_directory,
+        "111"
+    ));
+    assert!(email_dir.join("avatar.png").is_file());
+
+    // Záloha vezme celou datovou složku včetně
+    // e-mailových adresářů hráčů.
+    let backup = fx.state.backups.create_backup("manual").unwrap();
+    assert!(fx.backup_dir.join(format!("{}.zip", backup.name)).is_file());
+
+    // User dashboard: úroveň města se čte i se
+    // zastaralou cestou v DB na starou složku.
+    let stale = fx.state.config.data_directory.join("111/111.land");
+    let level = super::userdash::land_level(&fx.state, "111", Some(&stale.to_string_lossy()));
+    assert!(level >= 1);
+}

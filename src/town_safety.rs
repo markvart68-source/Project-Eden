@@ -286,10 +286,12 @@ pub fn list_all_quarantine(data_dir: &Path) -> Vec<(String, QuarantineEntry)> {
         if !player.path().is_dir() {
             continue;
         }
-        let mayhem_id = player.file_name().to_string_lossy().into_owned();
-        if mayhem_id.starts_with('.') {
+        let folder = player.file_name().to_string_lossy().into_owned();
+        let Some(mayhem_id) =
+            crate::mayhem_id::mayhem_id_from_folder_name(&folder).map(str::to_owned)
+        else {
             continue;
-        }
+        };
         let Ok(entries) = std::fs::read_dir(player.path()) else {
             continue;
         };

@@ -95,10 +95,14 @@ fn run(args: &[String], config_path: PathBuf, out: &mut dyn Write, err: &mut dyn
                 return 1;
             }
         };
-        config
-            .data_directory
-            .join(mayhem_id)
-            .join(format!("{mayhem_id}.land"))
+        crate::mayhem_id::player_file(&config.data_directory, mayhem_id, "land").unwrap_or_else(
+            || {
+                config
+                    .data_directory
+                    .join(mayhem_id)
+                    .join(format!("{mayhem_id}.land"))
+            },
+        )
     } else if let Some(path) = rest.first() {
         PathBuf::from(path)
     } else {

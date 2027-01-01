@@ -33,12 +33,12 @@ pub fn utc_day(secs: i64) -> String {
 /// podezřelé MayhemId bez uložené cesty (ochrana proti `../`).
 fn currency_path(state: &AppState, user: &UserRecord) -> Option<PathBuf> {
     let mayhem_id = user.mayhem_id.as_deref().filter(|id| !id.is_empty())?;
-    if let Some(path) = user.currency_save_path.as_deref().filter(|p| !p.is_empty()) {
-        return Some(PathBuf::from(path));
-    }
-    let Some(path) =
-        crate::mayhem_id::player_file(&state.config.data_directory, mayhem_id, "currency")
-    else {
+    let Some(path) = crate::mayhem_id::resolve_player_file(
+        &state.config.data_directory,
+        mayhem_id,
+        "currency",
+        user.currency_save_path.as_deref(),
+    ) else {
         tracing::warn!("odměna: neplatné MayhemId, přeskakuji");
         return None;
     };

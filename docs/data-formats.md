@@ -2,10 +2,31 @@
 
 SQLite schéma, soubory měst, donuty, měny a bezpečné úpravy dat.
 
+## Adresáře hráčů
+
+Složka každého hráče v `data/` se jmenuje
+`data/<email>--<mayhemId>/`, aby bylo poznat, čí město
+v ní je; soubory uvnitř si drží jména `<mayhemId>.land`,
+`<mayhemId>.currency`, `donuts.txt`, avatar a další.
+E-mail se do názvu složky očistí pro Windows (malá
+písmena, neplatné znaky `< > : " / \ | ? *` a mezery se
+nahradí `_`, max 96 znaků). Anonymní hráči bez e-mailu
+mají složku jen `data/<mayhemId>/`.
+
+Staré složky `data/<mayhemId>/` se při startu serveru
+bezpečně přejmenují na e-mailový tvar (včetně aktualizace
+`LandSavePath`/`CurrencySavePath` v databázi); při změně
+e-mailu v user dashboardu nebo admin dashboardu se složka
+přejmenuje hned. Když cílový adresář už existuje, soubory
+se sloučí bez přepisování a konfliktní soubory zůstanou
+v původní složce. Server složku hráče vždy najde podle
+přípony `--<mayhemId>`, takže i nepřejmenovaná nebo ručně
+přejmenovaná složka dál funguje.
+
 ## Donuty (donuts.txt)
 
 Zůstatek donutů každého hráče je v čitelném souboru
-`data/<mayhemId>/donuts.txt`, takže jde jednoduše upravit
+`data/<email>--<mayhemId>/donuts.txt`, takže jde jednoduše upravit
 v textovém editoru i za běhu serveru:
 
 ```ini
@@ -98,7 +119,7 @@ Podrobný popis správy databáze je níže v převzaté technické sekci.
   `config.toml`, případně `--config <cesta>`):
 
   ```text
-  project-eden-server town analyze data/<mayhemId>/<mayhemId>.land
+  project-eden-server town analyze data/<email>--<mayhemId>/<mayhemId>.land
   project-eden-server town analyze --player <mayhemId>
   project-eden-server town help
   ```

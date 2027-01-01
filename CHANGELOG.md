@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Added
+
+- Player folders are now named
+  `data/<email>--<mayhemId>/` so the operator can tell
+  whose town is in each folder; files inside keep their
+  `<mayhemId>.land` / `<mayhemId>.currency` names. The
+  e-mail is sanitized for Windows (lowercase, invalid
+  characters and spaces become `_`, max 96 characters).
+  Anonymous players without an e-mail keep
+  `data/<mayhemId>/`. Existing `data/<mayhemId>/` folders
+  are safely renamed at server start (including
+  `LandSavePath`/`CurrencySavePath` updates in the
+  database), an e-mail change in the user or admin
+  dashboard renames the folder immediately, and merging
+  never overwrites existing files (conflicts stay in the
+  original folder). The server always finds a player
+  folder by its `--<mayhemId>` suffix, so legacy or
+  manually renamed folders keep working.
+
+
 ### Dev build
 
 - Dev build 2027-01-01 from dev commit

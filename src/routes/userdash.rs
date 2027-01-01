@@ -290,11 +290,14 @@ async fn signup(State(state): State<AppState>, body: Bytes) -> Response {
         };
         let local = signup_email.split('@').next().unwrap_or("player");
         let suffix: u16 = rand::rng().random();
-        let (land_save_path, currency_save_path) =
-            match super::connect::initialize_player_data(&signup_state, &mayhem_id) {
-                Some((land, currency)) => (Some(land), Some(currency)),
-                None => (None, None),
-            };
+        let (land_save_path, currency_save_path) = match super::connect::initialize_player_data(
+            &signup_state,
+            &mayhem_id,
+            Some(&signup_email),
+        ) {
+            Some((land, currency)) => (Some(land), Some(currency)),
+            None => (None, None),
+        };
         let user = UserRecord {
             mayhem_id: Some(mayhem_id),
             user_id: Some(user_id),
@@ -866,11 +869,26 @@ async fn change_email(State(state): State<AppState>, headers: HeaderMap, body: B
         let Some(token) = cookie_value(&headers, "userToken") else {
             return (StatusCode::BAD_REQUEST, "No user found with that token").into_response();
         };
-        if user_from_cookie(&state, &headers).is_none() {
+        let Some(user) = user_from_cookie(&state, &headers) else {
             return (StatusCode::BAD_REQUEST, "No user found with that token").into_response();
-        }
+        };
         match state.db.update_email_by_token(&token, &email) {
-            Ok(_) => (StatusCode::OK, "Updated email").into_response(),
+            Ok(_) => {
+                // Adresář hráče přejmenuj na nový
+                // <email>--<mayhemId>; selhání migrace
+                // změnu e-mailu neruší, zkusí se při startu.
+                if let Some(mayhem_id) = &user.mayhem_id {
+                    crate::app::migrate_one_player_folder(
+                        &state.config,
+                        &state.db,
+                        Some(&email),
+                        mayhem_id,
+                        user.land_save_path.as_deref(),
+                        user.currency_save_path.as_deref(),
+                    );
+                }
+                (StatusCode::OK, "Updated email").into_response()
+            }
             Err(err) => {
                 if err.to_string().contains("UNIQUE constraint failed") {
                     (StatusCode::BAD_REQUEST, "Email already in use").into_response()
@@ -946,20 +964,19 @@ async fn upload_town(
             return (StatusCode::BAD_REQUEST, "No user found with that token").into_response();
         };
         let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
-        let path = match user.land_save_path.as_deref().filter(|p| !p.is_empty()) {
-            Some(path) => std::path::PathBuf::from(path),
-            None => {
-                let Some(path) =
-                    crate::mayhem_id::player_file(&state.config.data_directory, &mayhem_id, "land")
-                else {
-                    return (StatusCode::BAD_REQUEST, "Invalid mayhemId").into_response();
-                };
-                let _ = state
-                    .db
-                    .update_land_save_path(&mayhem_id, &path.to_string_lossy());
-                path
-            }
+        let Some(path) = crate::mayhem_id::resolve_player_file(
+            &state.config.data_directory,
+            &mayhem_id,
+            "land",
+            user.land_save_path.as_deref(),
+        ) else {
+            return (StatusCode::BAD_REQUEST, "Invalid mayhemId").into_response();
         };
+        if user.land_save_path.as_deref() != Some(path.to_string_lossy().as_ref()) {
+            let _ = state
+                .db
+                .update_land_save_path(&mayhem_id, &path.to_string_lossy());
+        }
         match write_town_file(
             &path,
             &bytes,
@@ -983,8 +1000,13 @@ async fn export_town(State(state): State<AppState>, headers: HeaderMap) -> Respo
             return (StatusCode::BAD_REQUEST, "No user found with that token").into_response();
         };
         let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
-        match user.land_save_path.as_deref().filter(|p| !p.is_empty()) {
-            Some(path) => export_town_file(&state, &mayhem_id, std::path::Path::new(path)),
+        match crate::mayhem_id::resolve_player_file(
+            &state.config.data_directory,
+            &mayhem_id,
+            "land",
+            user.land_save_path.as_deref(),
+        ) {
+            Some(path) => export_town_file(&state, &mayhem_id, &path),
             None => (StatusCode::INTERNAL_SERVER_ERROR, "Land not found").into_response(),
         }
     })
@@ -1000,16 +1022,13 @@ const LEADERBOARD_LIMIT: usize = 50;
 /// README. Land se jen čte, nikdy nemění.
 pub(crate) fn land_level(state: &AppState, mayhem_id: &str, land_save_path: Option<&str>) -> i64 {
     use prost::Message;
-    let path = match land_save_path.filter(|p| !p.is_empty()) {
-        Some(path) => std::path::PathBuf::from(path),
-        None => {
-            let Some(path) =
-                crate::mayhem_id::player_file(&state.config.data_directory, mayhem_id, "land")
-            else {
-                return 1;
-            };
-            path
-        }
+    let Some(path) = crate::mayhem_id::resolve_player_file(
+        &state.config.data_directory,
+        mayhem_id,
+        "land",
+        land_save_path,
+    ) else {
+        return 1;
     };
     let Ok(bytes) = state.town_cache.read(mayhem_id, &path) else {
         return 1;

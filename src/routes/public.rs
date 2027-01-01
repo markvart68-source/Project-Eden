@@ -557,8 +557,11 @@ async fn register(
                 let suffix: u16 = rand::rng().random();
                 format!("{local}_{suffix:04x}")
             });
-            let Some(player_dir) =
-                crate::mayhem_id::player_dir(&state.config.data_directory, &mayhem_id)
+            let Some(player_dir) = crate::mayhem_id::player_dir_for_email(
+                &state.config.data_directory,
+                Some(&email),
+                &mayhem_id,
+            )
             else {
                 return json_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
