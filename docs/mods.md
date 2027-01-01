@@ -195,7 +195,15 @@ balíčků) procházejí **varovným linterem**: vyváženost
 `StartGroup`/`EndGroup`, známá klíčová slova, odkazy na
 grafiku dostupnou v modu a fonty (`eFont_*`). Varování
 je vidět v dashboardu a logu, mod kvůli němu dál funguje
-(grafika může být v původním DLC).
+(grafika může být v původním DLC). Chybějící grafika,
+neznámá klíčová slova a fonty se agregují do souhrnu
+na definici a log hlásí jeden souhrnný řádek na mod,
+aby původní menu nezaplavila log stovkami varování.
+Sestavený title screen balíček se před servírováním
+ověří (struktura `0`/`1`, title komponenty, grafika se
+sidecary, u sloučeného balíčku zachované login menu)
+a výsledek se zaloguje; vizuální zobrazení v klientovi
+tím potvrzené není.
 
 `.rgb` grafika se validuje včetně **obou sidecarů**
 (volný `.txt` vedle `.rgb` i `.txt` uvnitř balíčku):
@@ -313,7 +321,12 @@ enabling itself, with the reason reported. Manifest v2
 adds target packages, a DLC revision range, dependencies
 and opt-in index-override generation with a change
 preview (`mods preview` previews without generating).
-Menu definitions get a warning-only linter, `.rgb`
+Menu definitions get a warning-only linter with
+aggregated missing-graphics/keyword/font summaries (one
+log line per mod), the built title screen package is
+verified before serving (0/1 structure, title
+components, artwork with sidecars, preserved login
+menu when merged), and `.rgb`
 artwork is validated with both sidecars, and
 `rgb check|encode|decode` converts artwork choosing
 RGBA4444 for menus and RGBA8888 for sprites/photos.
