@@ -25,6 +25,20 @@
 ### Dev build
 
 - Dev build 2027-01-01 from dev commit
+  `249673d0e8481df16bf09b3a889671b706ebbe08`:
+  `Project-Eden-dev-2027-01-01-249673d-windows-x64.zip`
+  (SHA256
+  `ce93d83b46ccb95b234847fa1fdafd1c40d0ead993071581029af3458818d685`).
+  Server tests 497/497, package content verified.
+  Player folders named `<email>--<mayhemId>` with safe
+  migration at startup and on e-mail change; dashboards,
+  town viewer, avatars, currencies and backups verified
+  with the new folder names. This is a dev build on the
+  dev branch, not an alpha release; main and the alpha
+  version are unchanged.
+
+
+- Dev build 2027-01-01 from dev commit
   `5d3cd391e65d3a5b54bfae334c438d1b24d4f699`:
   `Project-Eden-dev-2027-01-01-5d3cd39-windows-x64.zip`
   (SHA256
