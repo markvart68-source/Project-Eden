@@ -120,7 +120,12 @@ Override balíček se při instalaci/obnově **sloučí
 s původním balíčkem SystemMenus z DLC složky**: ostatní
 menu (login, vytvoření účtu) zůstanou, nahradí se jen
 title screen komponenty a položka `0` (BGrm index) se
-převezme. Ke sloučení se použije balíček, který v DLC
+převezme bajt po bajtu. Položka `0` se validuje (právě
+jedna, neprázdná; formát BGrm se neparsuje ani
+neregeneruje) a merge minimalizuje změny: pořadí
+i komprese položek se zachovají, nahrazené komponenty
+zůstanou na původní pozici. Neplatná položka `0`
+znamená fallback bez ostatních menu. Ke sloučení se použije balíček, který v DLC
 fyzicky existuje: když nejnovější index odkazuje na
 chybějící balíček, sloučí se nejnovější existující
 revize a tentýž sloučený balíček se servíruje i na

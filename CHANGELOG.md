@@ -4,6 +4,27 @@
 
 ### Added
 
+- Mods research follow-up: package and index overrides
+  now form an atomic group — when different mods win the
+  packages and the indexes, the whole group is blocked
+  and the original DLC is served instead of an index
+  describing a different package. The download loop
+  breaker counts only completed full downloads of
+  override packages (original DLC downloaded by many
+  players no longer triggers it) and binds to the
+  rejected package and indexes of the same mod. The
+  Mods dashboard shows blocked groups, loop breaker
+  state, last real override downloads, SystemMenus
+  discovery, merged vs fallback package and event
+  suppression; active override means offered by the
+  server, not downloaded or shown by the client. Event
+  restore suppression now covers SystemMenus and
+  indexes from every mod. The title screen merge
+  validates entry `0` (exactly one, non-empty; BGrm is
+  not parsed or regenerated), preserves it byte for
+  byte and minimizes package changes (entry order and
+  compression kept, replaced components stay in place).
+
 - Player folders are now named
   `data/<email>--<mayhemId>/` so the operator can tell
   whose town is in each folder; files inside keep their

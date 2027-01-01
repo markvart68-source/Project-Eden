@@ -247,6 +247,21 @@ fn index_xml_texts(path: &Path) -> Vec<String> {
     texts
 }
 
+/// Názvy balíčků uvedených v jednom DLC indexu (zip
+/// s XML nebo holé XML); prázdné při nečitelnosti.
+/// Atomické skupiny modů podle toho poznají, které
+/// balíčky index popisuje.
+pub fn index_package_basenames(path: &Path) -> Vec<String> {
+    let mut names: Vec<String> = index_xml_texts(path)
+        .iter()
+        .flat_map(|text| parse_index_packages(text))
+        .map(|package| package.basename)
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// Přečte všechny DLC indexy z kořene DLC složky a její
 /// podsložky `dlc/` (tam klient stahuje verzované indexy).
 /// Jen čtení; nečitelné indexy se přeskočí.

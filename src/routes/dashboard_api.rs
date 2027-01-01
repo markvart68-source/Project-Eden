@@ -6399,6 +6399,22 @@ async fn import_run(State(state): State<AppState>, headers: HeaderMap, body: Byt
     .await
 }
 
+/// Snapshot modů doplněný o stav loop breakeru a poslední
+/// skutečná stažení override souborů z diagnostiky:
+/// aktivní override znamená jen nabídnuto serverem, ne
+/// staženo ani zobrazeno klientem.
+fn mods_snapshot(state: &AppState) -> crate::mods::ModsSnapshot {
+    let mut snapshot = state.mods.snapshot();
+    snapshot.last_downloads = state.diagnostics.override_download_snapshot();
+    snapshot.loop_breaker = snapshot
+        .last_downloads
+        .iter()
+        .filter(|row| row.loop_active)
+        .cloned()
+        .collect();
+    snapshot
+}
+
 /// GET /dashboard/api/mods – seznam modů, stav, priority,
 /// konflikty a co přepisují. Jen plný admin jako konfigurace
 /// (mody mění, co server servíruje klientovi); moderátor 403.
@@ -6406,7 +6422,7 @@ async fn mods_list(State(state): State<AppState>, headers: HeaderMap) -> Respons
     if let Err(response) = require_full_admin(&state, &headers) {
         return response;
     }
-    axum::Json(json!({"success": true, "data": state.mods.snapshot()})).into_response()
+    axum::Json(json!({"success": true, "data": mods_snapshot(&state)})).into_response()
 }
 
 /// POST /dashboard/api/mods/reload – obnoví index modů
@@ -6417,7 +6433,14 @@ async fn mods_reload(State(state): State<AppState>, headers: HeaderMap) -> Respo
         Err(response) => return response,
     };
     blocking(move || {
-        let snapshot = state.mods.reload();
+        let mut snapshot = state.mods.reload();
+        snapshot.last_downloads = state.diagnostics.override_download_snapshot();
+        snapshot.loop_breaker = snapshot
+            .last_downloads
+            .iter()
+            .filter(|row| row.loop_active)
+            .cloned()
+            .collect();
         audit(
             &state,
             &actor,
@@ -6455,7 +6478,14 @@ async fn mods_toggle(State(state): State<AppState>, headers: HeaderMap, body: By
             .into_response();
     };
     blocking(move || match state.mods.set_mod_enabled(&folder, enabled) {
-        Ok(snapshot) => {
+        Ok(mut snapshot) => {
+            snapshot.last_downloads = state.diagnostics.override_download_snapshot();
+            snapshot.loop_breaker = snapshot
+                .last_downloads
+                .iter()
+                .filter(|row| row.loop_active)
+                .cloned()
+                .collect();
             audit(
                 &state,
                 &actor,
@@ -6510,7 +6540,7 @@ async fn mods_set_enabled(
                     "mods_enabled",
                     &format!("enabled={enabled}"),
                 );
-                axum::Json(json!({"success": true, "data": state.mods.snapshot()})).into_response()
+                axum::Json(json!({"success": true, "data": mods_snapshot(&state)})).into_response()
             }
             Err(err) => {
                 tracing::error!(%err, "uložení mods_enabled selhalo");
