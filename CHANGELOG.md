@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Dev build
+
+- Dev build 2027-01-01 from dev commit
+  `2824dcf92252edf17bfd46f776e72693f7324e3f`:
+  `Project-Eden-dev-2027-01-01-2824dcf-windows-x64.zip`
+  (SHA256
+  `068b256864b7786bed11d06c4896c5f950daba1ebf1e13f1f975c8222f367421`)
+  and
+  `Project-Eden-dev-2027-01-01-2824dcf-ubuntu-x64.tar.gz`
+  (SHA256
+  `8a6d6e3080040e605f865f1efb15467a6a9d95b799e814afdbf39a10a70e19d5`).
+  Server tests 487/487, package content and Ubuntu smoke
+  verified. This is a dev build on the dev branch, not an
+  alpha release; main and the alpha version are unchanged.
+
 ### Added
 
 - TSTO integration rechecked against https://tsto.app/docs:
