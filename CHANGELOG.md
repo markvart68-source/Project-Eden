@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Added
+
+- EU legal templates for public mode: Czech and English
+  Terms of Use and Privacy Policy in `docs/legal/`, served
+  at `/public/terms` and `/public/privacy` (`?lang=en` for
+  English) and linked from the public dashboard and user
+  dashboard signup. The templates cover GDPR, ePrivacy
+  cookies, Digital Services Act moderation/notices,
+  consumer and digital-content rules, copyright/trade
+  marks, children, security, retention and data-subject
+  rights, with operator name/contact/jurisdiction/effective
+  date placeholders from config. Project Eden is stated as
+  an unofficial fan project with no affiliation, sponsorship,
+  endorsement or support from EA, Disney or Fox, and the
+  operator must not claim otherwise. The default TOS and
+  privacy version is `2027-01-01`, so players who accepted
+  the old `"1"` terms must accept the new version.
+
 ### Fixed
 
 - Dashboard asset loading verified in a headless browser
@@ -16,6 +34,35 @@
   ETag and answer `If-None-Match` with 304, and the
   donut favicon is served at `/favicon.ico` instead of
   a 404.
+- DLC asset loading verification fixes: the `dlc_check`
+  tests no longer share one temp file per process (flaky
+  under parallel tests); unknown paths under
+  `/dashboard/`, `/userdash/` and `/public/` return 404
+  with the dashboard security headers (CSP included)
+  instead of a bare plain-text 404, and a bare
+  `/dashboard/` redirects to `/dashboard` (same for
+  userdash/public, query preserved). Sprite, atlas
+  manifest and atlas page responses now compare
+  `If-None-Match` weakly like static assets and DLC
+  (`W/` prefix, value lists and `*` all give 304) and
+  their 304 answers carry `Cache-Control` as well as
+  the ETag. The sprite catalog reports real
+  width/height for characters whose candidate is a
+  `.bcell` composition (computed from the first frame,
+  matching the PNG the sprite endpoint returns) instead
+  of `null`. Title screen mod diagnostics: when no DLC
+  index lists SystemMenus, the highest revision on disk
+  is merged and served at its own path with no index
+  overrides (original indexes unchanged), and that, a
+  separate opt-out disable, and suppression by an active
+  event restore with `title_screen_policy = "event"` are
+  now logged with the explicit reason, so the original
+  SystemMenus being served during an event no longer
+  looks like a silently broken mod. The override index
+  `IndexFileCRC` convention (CRC32 of the whole merged
+  file, not of outer-zip entry `0`) is documented and
+  pinned by tests; it stopped the download loop live in
+  alpha.28 and is unchanged.
 
 ### Changed
 

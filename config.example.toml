@@ -333,8 +333,20 @@ rate_limit_public_upload_per_hour = 10
 # and game login (e-mail accounts); bumping the version
 # forces re-acceptance, an empty version disables TOS.
 # Set your own text.
-public_tos_version = "1"
-public_tos_text = "Používáním tohoto serveru souhlasíš s pravidly provozovatele: žádný nevhodný obsah (včetně avatarů), žádné podvádění ani zneužívání chyb, respekt k ostatním hráčům. Provozovatel může účet omezit nebo zablokovat při porušení pravidel."
+public_tos_version = "2027-01-01"
+public_tos_text = "Úplné podmínky použití jsou na /public/terms a zásady soukromí na /public/privacy. Žádný nevhodný obsah (včetně avatarů), žádné podvádění ani zneužívání chyb, respekt k ostatním hráčům."
+# Právní šablony EU (docs/legal/): před veřejným provozem doplň
+# provozovatele, kontakt, jurisdikci a datum účinnosti. Project Eden
+# je neoficiální fanouškovský projekt bez spojení s EA, Disney či Fox.
+# EN: EU legal templates (docs/legal/): complete the operator,
+# contact, jurisdiction and effective date before public operation.
+# Project Eden is an unofficial fan project with no affiliation with
+# EA, Disney or Fox.
+public_privacy_version = "2027-01-01"
+public_operator_name = ""
+public_operator_contact = ""
+public_operator_jurisdiction = ""
+public_legal_effective_date = "2027-01-01"
 # Moderace avatarů ve veřejném režimu: true = avatar čeká
 # na schválení moderátorem, do té doby platí starý/výchozí.
 # Cooldown změny avataru ve veřejném režimu v sekundách

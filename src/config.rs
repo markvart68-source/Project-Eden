@@ -584,18 +584,33 @@ pub struct Config {
     /// na hráče i IP (0 = vypnuto).
     pub rate_limit_public_upload_per_hour: u32,
     /// Verze podmínek použití (TOS) veřejného režimu.
-    /// Neprázdná (výchozí `"1"`) = hráč musí aktuální verzi
+    /// Neprázdná (výchozí právní šablona `2027-01-01`) =
+    /// hráč musí aktuální verzi
     /// přijmout při registraci a před použitím veřejného
     /// režimu (upload města/avataru, přihlášení do hry
     /// účtem s e-mailem); přijetí se ukládá s verzí a časem.
     /// Změna verze vynutí nové přijetí. Prázdná = TOS se
     /// nevynucuje. Jen při zapnutém veřejném režimu.
     pub public_tos_version: String,
-    /// Text podmínek použití zobrazený na `/public`
-    /// a v `GET /public/api/terms`. Výchozí je obecný text;
-    /// provozovatel si nastaví vlastní a při změně zvýší
+    /// Krátký text podmínek použití zobrazený na `/public`
+    /// a v `GET /public/api/terms`. Úplné znění servíruje
+    /// `/public/terms` ze šablony `docs/legal/`; provozovatel
+    /// si nastaví vlastní shrnutí a při změně zvýší
     /// `public_tos_version`.
     pub public_tos_text: String,
+    /// Verze zásad soukromí veřejného režimu zobrazená na
+    /// `/public/privacy` a v `GET /public/api/terms`.
+    pub public_privacy_version: String,
+    /// Právní jméno/název provozovatele pro právní šablony.
+    /// Prázdné = dokument viditelně ukáže `[DOPLNIT: …]`.
+    pub public_operator_name: String,
+    /// Veřejný kontaktní e-mail provozovatele pro podmínky,
+    /// soukromí, hlášení obsahu a odvolání.
+    pub public_operator_contact: String,
+    /// Stát/jurisdikce provozovatele pro právní šablony.
+    pub public_operator_jurisdiction: String,
+    /// Datum účinnosti právních dokumentů (např. 2027-01-01).
+    pub public_legal_effective_date: String,
     /// Moderace avatarů ve veřejném režimu: true (výchozí)
     /// = nahraný avatar čeká ve frontě na schválení
     /// moderátorem/adminem a do té doby se servíruje starý,
@@ -921,16 +936,21 @@ impl Default for Config {
             rate_limit_public_per_minute: 120,
             rate_limit_public_registration_per_hour: 5,
             rate_limit_public_upload_per_hour: 10,
-            public_tos_version: "1".to_owned(),
-            public_tos_text: "Používáním tohoto serveru souhlasíš s pravidly \
-                provozovatele: žádný nevhodný obsah (včetně avatarů), žádné \
-                podvádění ani zneužívání chyb, respekt k ostatním hráčům. \
-                Provozovatel může účet omezit nebo zablokovat při porušení \
-                pravidel. / By using this server you agree to the operator's \
-                rules: no inappropriate content (including avatars), no \
-                cheating or exploiting bugs, respect other players. The \
-                operator may restrict or block accounts that break the rules."
+            public_tos_version: crate::legal::TERMS_VERSION.to_owned(),
+            public_tos_text: "Úplné podmínky použití jsou na /public/terms \
+                a zásady soukromí na /public/privacy. Žádný nevhodný obsah \
+                (včetně avatarů), žádné podvádění ani zneužívání chyb, \
+                respekt k ostatním hráčům. / Full Terms of Use are at \
+                /public/terms?lang=en and the Privacy Policy at \
+                /public/privacy?lang=en. No inappropriate content \
+                (including avatars), no cheating or exploiting bugs, \
+                respect other players."
                 .to_owned(),
+            public_privacy_version: crate::legal::PRIVACY_VERSION.to_owned(),
+            public_operator_name: String::new(),
+            public_operator_contact: String::new(),
+            public_operator_jurisdiction: String::new(),
+            public_legal_effective_date: crate::legal::EFFECTIVE_DATE.to_owned(),
             public_avatar_moderation_enabled: true,
             public_avatar_cooldown_secs: 300,
             client_disconnect_tracking_enabled: true,
@@ -1487,6 +1507,21 @@ impl Config {
         if let Ok(v) = std::env::var("GSR_PUBLIC_TOS_TEXT") {
             self.public_tos_text = v;
         }
+        if let Ok(v) = std::env::var("GSR_PUBLIC_PRIVACY_VERSION") {
+            self.public_privacy_version = v;
+        }
+        if let Ok(v) = std::env::var("GSR_PUBLIC_OPERATOR_NAME") {
+            self.public_operator_name = v;
+        }
+        if let Ok(v) = std::env::var("GSR_PUBLIC_OPERATOR_CONTACT") {
+            self.public_operator_contact = v;
+        }
+        if let Ok(v) = std::env::var("GSR_PUBLIC_OPERATOR_JURISDICTION") {
+            self.public_operator_jurisdiction = v;
+        }
+        if let Ok(v) = std::env::var("GSR_PUBLIC_LEGAL_EFFECTIVE_DATE") {
+            self.public_legal_effective_date = v;
+        }
         if let Ok(v) = std::env::var("GSR_PUBLIC_AVATAR_MODERATION_ENABLED") {
             self.public_avatar_moderation_enabled =
                 parse_env("GSR_PUBLIC_AVATAR_MODERATION_ENABLED", &v)?;
@@ -1673,7 +1708,9 @@ mod tests {
         assert_eq!(c.rate_limit_public_per_minute, 120);
         assert_eq!(c.rate_limit_public_registration_per_hour, 5);
         assert_eq!(c.rate_limit_public_upload_per_hour, 10);
-        assert_eq!(c.public_tos_version, "1");
+        assert_eq!(c.public_tos_version, crate::legal::TERMS_VERSION);
+        assert_eq!(c.public_privacy_version, crate::legal::PRIVACY_VERSION);
+        assert!(c.public_operator_name.is_empty());
         assert!(!c.public_tos_text.is_empty());
         assert!(c.public_avatar_moderation_enabled);
         assert_eq!(c.public_avatar_cooldown_secs, 300);

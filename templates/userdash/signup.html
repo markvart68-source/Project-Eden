@@ -14,6 +14,7 @@
       </div>
       <div class="ud-field" id="tos-field" hidden>
         <p id="tos-text"></p>
+        <p><a id="tos-link" href="/public/terms" target="_blank" rel="noopener"></a> · <a id="privacy-link" href="/public/privacy" target="_blank" rel="noopener"></a></p>
         <label><input type="checkbox" id="tos-accept"> <span id="tos-label"></span></label>
       </div>
       <button class="btn btn-block" type="submit">{{ ui.t.ud_create_account }}</button>
@@ -49,6 +50,13 @@ fetch('/public/api/terms').then(r => r.ok ? r.json() : null).then(d => {
     tosVersion = d.version;
     document.getElementById('tos-field').hidden = false;
     document.getElementById('tos-text').textContent = d.text;
+    const en = document.documentElement.lang === 'en';
+    const tosLink = document.getElementById('tos-link');
+    tosLink.href = (d.termsUrl || '/public/terms') + (en ? '?lang=en' : '');
+    tosLink.textContent = en ? 'Terms of Use' : 'Podmínky používání';
+    const privacyLink = document.getElementById('privacy-link');
+    privacyLink.href = (d.privacyUrl || '/public/privacy') + (en ? '?lang=en' : '');
+    privacyLink.textContent = en ? 'Privacy Policy' : 'Zásady soukromí';
     document.getElementById('tos-label').textContent =
       (document.documentElement.lang === 'en'
         ? 'I agree to the terms of service (version '
