@@ -5,6 +5,23 @@
 ### Dev build
 
 - Dev build 2027-01-01 from dev commit
+  `5d3cd391e65d3a5b54bfae334c438d1b24d4f699`:
+  `Project-Eden-dev-2027-01-01-5d3cd39-windows-x64.zip`
+  (SHA256
+  `adde7e5be68c07c34d68bc9d8962cf87359e531a84e67163167f4d7447b12c3b`).
+  Server tests 490/490, package content verified,
+  uploaded to the VPS deployment folder under the
+  standard executable names with the previous builds
+  kept as backup and `tsto_code_mode = "generate"` set
+  in the VPS config (team name from `tsto_api_team`).
+  This is a dev build on the dev branch, not an alpha
+  release; main and the alpha version are unchanged.
+  TSTO examples reference
+  https://tsto.app/docs/examples saved in
+  `docs/protocol-compatibility.md` (sendCode POST query
+  parameters confirmed; no generate/validate examples
+  there, main docs apply).
+- Dev build 2027-01-01 from dev commit
   `4a001a84611bd5f0144fd36aca463502a6d02dab`:
   `Project-Eden-dev-2027-01-01-4a001a8-windows-x64.zip`
   (SHA256

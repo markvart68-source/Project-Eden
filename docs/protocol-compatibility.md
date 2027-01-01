@@ -157,9 +157,16 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
 
 ## Reference: TSTO API
 
-- Dokumentace TSTO API: <https://tsto.app/docs> (uloženo jako
-  reference 2027-01-01; obsah se sem nekopíruje, platí vždy
-  aktuální znění na webu).
+- Dokumentace TSTO API: <https://tsto.app/docs> a příklady
+  <https://tsto.app/docs/examples> (uloženo jako reference
+  2027-01-01; obsah se sem nekopíruje, platí vždy aktuální
+  znění na webu). Příklady ukazují jen `sendCode` jako
+  POST s parametry v query stringu (Node/Python/C++),
+  což odpovídá implementaci; příklad `teamName` na
+  stránce je jen ukázková hodnota, Eden bere název týmu
+  výhradně z konfigurace. Pro `generateCode`/
+  `validateCode` příklady na stránce nejsou, platí
+  hlavní dokumentace.
 - Project Eden z ní používá tato volání:
   - `GET /api/handshake` – ověření platnosti API klíče,
     posílá se jen `apikey` (tlačítko „Ověřit TSTO klíč“
