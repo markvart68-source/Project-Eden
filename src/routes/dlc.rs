@@ -639,6 +639,12 @@ async fn serve_dlc(
         state.diagnostics.record_dlc("not_found", "package", &path);
         return not_found_response();
     };
+    // Title screen politika event restore se srovná před
+    // rozhodnutím o override (max. 1×/10 s), aby se Eden
+    // title screen mod přestal/začal servírovat přesně
+    // s oknem obnoveného eventu, ne až dalším během
+    // plánovače.
+    crate::event_schedule::reconcile_throttled(&state);
     let root = dlc_dir(&state);
     let local_path = root.join(&relative);
     let cache_control = cache_control_for_name(file_name(&relative));

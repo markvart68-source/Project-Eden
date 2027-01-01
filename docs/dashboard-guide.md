@@ -6,7 +6,7 @@ Obrázky jsou pořízené na lokálním testovacím serveru se syntetickými hr�
 
 ![Admin dashboard a menu](images/admin-dashboard.png)
 
-Vlevo je hlavní menu. **Přehled** ukazuje stav serveru, průvodce prvním spuštěním, verzi a aktualizace.
+Vlevo je hlavní menu. **Přehled** ukazuje stav serveru, průvodce prvním spuštěním, verzi a aktualizace. Pod nimi jsou neznámé cesty, telemetrie, stahování DLC a **fronty požadavků podle domén** (land/friends/auth/identity/user/game/slow: aktivní, čekající, odmítnuté, timeouty a průměr/max čekání a zpracování; jen počty a časy, detail v [operations.md](operations.md), strojově `GET /dashboard/api/queue-stats`).
 
 ![Uložená města](images/admin-savefiles.png)
 
@@ -22,7 +22,11 @@ Vlevo je hlavní menu. **Přehled** ukazuje stav serveru, průvodce prvním spu�
 
 **Editor inventáře a questů** (tlačítko u hráče v Uložených městech) přidává a odebírá budovy a postavy v inventáři, upravuje questy (stav, scriptState, počet dokončení) a kolekce. Názvy pocházejí z DLC slovníků, neznámé ID vyžaduje potvrzení navíc a deprecated ID je označené. Před každou úpravou vzniká záloha města, zápis je atomický a změna jde do audit logu. Když je hráč online, editor varuje, že klient může úpravu při dalším uložení města přepsat. Moderátor má stejná práva jako u editoru měn.
 
-**Historie verzí města** (tlačítko u hráče v Uložených městech) ukazuje dřívější verze města s časem, velikostí a zdrojem uložení (herní uložení, import, editor měn, editor inventáře a questů, obnova, záloha `.bak`). Snímky vznikají po uložení města; herní uložení se snímkuje nejvýš jednou za `town_history_min_interval_secs` (výchozích 600 s), drží se `town_history_keep` verzí (výchozích 20) a nejvýš `town_history_max_age_days` dní (výchozích 30), nejnovější verze ani současné město se nemaže. Obnova přepíše celé město jako import, proto ji smí jen plný admin (moderátor přehled jen čte); současné město se před obnovou zálohuje jako `.bak` i jako verze „před obnovou“, takže obnovu jde vrátit zpět, a akce jde do audit logu. Když je hráč online, dashboard varuje a obnova vyžaduje potvrzení navíc, protože klient může obnovené město při dalším uložení přepsat.
+**Historie verzí města** (tlačítko u hráče v Uložených městech) ukazuje dřívější verze města s časem, velikostí a zdrojem uložení (herní uložení, import, editor měn, editor inventáře a questů, obnova, záloha `.bak`). Snímky vznikají po uložení města; herní uložení se snímkuje nejvýš jednou za `town_history_min_interval_secs` (výchozích 600 s), drží se `town_history_keep` verzí (výchozích 20) a nejvýš `town_history_max_age_days` dní (výchozích 30), nejnovější verze ani současné město se nemaže. Obnova přepíše celé město jako import, proto ji smí jen plný admin a town operator (moderátor přehled jen čte); současné město se před obnovou zálohuje jako `.bak` i jako verze „před obnovou“, takže obnovu jde vrátit zpět, a akce jde do audit logu. Když je hráč online, dashboard varuje a obnova vyžaduje potvrzení navíc, protože klient může obnovené město při dalším uložení přepsat.
+
+**Karanténa a pending fronta měst** (sekce nahoře v Uložených městech) ukazuje poškozená/konfliktní města v karanténě (`<město>.quarantine/`, důvod `unparseable`/`conflict`, čas, velikost, SHA-256) a města čekající na schválení v pending frontě (`data/.pending-towns/`). Poškozené současné město se před přepsáním platným městem (hra, import, editory, obnova) vždy zkopíruje do karantény, pokud je `town_quarantine_enabled` zapnuté (výchozí); konfliktní herní uložení při zapnutém `town_pending_game_conflict_enabled` současné město nepřepíše, ale zařadí se do pending fronty a kopie jde i do karantény. Veřejný upload při `public_town_upload_require_approval = true` čeká ve frontě stejně. Přehled smí staff i town operator; obnovení/smazání karantény a schválení/zamítnutí pending položky smí jen plný admin a zapisuje se do audit logu. Obnovit/schválit jde jen platné město (validace přes town_store), současné město se před zápisem zálohuje a při online hráči je potřeba potvrzení navíc. Fronta má stropy `town_pending_max_per_player`/`town_pending_max_total`/`town_pending_max_total_mb` a expiraci `town_pending_ttl_days`; přehled označuje, když se současné město od zařazení změnilo. Smazání města se odmítne, dokud má hráč karanténní/pending položky nebo chráněné verze. Přehled z terminálu: `town safety`.
+
+**Chráněné zálohy a verze** – celou zálohu jde v sekci Zálohy označit jako chráněnou (staff), verzi města (historie i `.bak`) v historii verzí (admin/town operator). Chráněnou zálohu/verzi rotace ani úklid nikdy nesmaže a nepočítá se do stropů; chráněnou zálohu nesmaže ani ruční smazání. Zrušit ochranu smí jen plný admin, obojí s auditem. Z terminálu: `backup list` (ukazuje ochranu), `backup protect <název>`, `backup unprotect <název>`.
 
 ![SQL konzole](images/admin-sql-console.png)
 
@@ -30,7 +34,7 @@ Vlevo je hlavní menu. **Přehled** ukazuje stav serveru, průvodce prvním spu�
 
 ![Prohlížeč herních dat](images/admin-gamedata-search.png)
 
-**Herní data** vyhledávají budovy, postavy, joby, questy a měny podle ID i názvu. Budovy, dekorace a postavy mají v obou dashboardech náhled sprite (líně načítaný, s cache prohlížeče) z dodaných spritů, jinak přímo z DLC přes town viewer pipeline; detail ukazuje větší náhled. Když DLC nebo sprite chybí, místo obrázku je zástupný text a stránka funguje dál. Náhled smí jen přihlášený admin/moderátor nebo hráč a endpoint má rate limit.
+**Herní data** vyhledávají budovy, postavy, joby, questy a měny podle ID i názvu. Budovy, dekorace a postavy mají v obou dashboardech náhled sprite (líně načítaný, s cache prohlížeče) z dodaných spritů, jinak přímo z DLC přes town viewer pipeline; detail ukazuje větší náhled. Když DLC nebo sprite chybí, místo obrázku je zástupný text a stránka funguje dál. Náhled smí jen přihlášený admin/moderátor nebo hráč a endpoint má rate limit. Sprity ze zapnutých modů mají přednost před DLC a zdroj se ukazuje jako „sprite z modu“. Stránka má navíc **Sprite katalog** (budovy, dekorace, postavy, skiny a další sprity z modů) s přehledem zdrojů a tlačítkem atlasu aktuální stránky.
 
 ![Kontrola DLC](images/admin-dlc-check.png)
 
@@ -44,7 +48,7 @@ Vlevo je hlavní menu. **Přehled** ukazuje stav serveru, průvodce prvním spu�
 
 ![Plánování eventů](images/admin-events.png)
 
-**Event** nastavuje herní čas, historické předvolby a plánované eventy.
+**Event** nastavuje herní čas, historické předvolby a plánované eventy a ukazuje přehled obnoveného eventu z `[event_restore]` (stav, okno, herní čas, akty, prize track, očekávaný title screen; viz [event-restore.md](event-restore.md)).
 
 ![Konfigurace](images/admin-config.png)
 

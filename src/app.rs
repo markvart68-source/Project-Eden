@@ -61,6 +61,13 @@ pub struct AppState {
     pub active_schedule_id: Arc<AtomicI64>,
     /// Poslední kontrola plánů (unix sekundy) pro throttling.
     pub last_schedule_check: Arc<AtomicI64>,
+    /// Deskriptor obnoveného eventu doplněný z katalogu
+    /// (viz `event_restore`); neměnný po startu, změna
+    /// konfigurace platí po restartu.
+    pub event_restore: Arc<crate::event_restore::ResolvedRestore>,
+    /// Běží právě obnovený event? Drží plánovač eventů
+    /// pro přechody (audit/log/title screen politika).
+    pub restore_active: Arc<AtomicBool>,
     /// Stav serveru pro dashboard (global.running); false → 503 mimo dashboard.
     pub running: Arc<AtomicBool>,
     /// Cesta ke config souboru pro dashboard (čtení/úprava konfigurace).
@@ -124,6 +131,10 @@ pub struct AppState {
     /// (`game_max_concurrent_requests`, dávka 4); `None`
     /// při hodnotě 0 = bez limitu.
     pub game_semaphore: Option<Arc<tokio::sync::Semaphore>>,
+    /// Doménové fronty požadavků (land/friends/auth/
+    /// identity/user/game/slow, viz `request_queues`);
+    /// limity z konfigurace při startu.
+    pub request_queues: Arc<crate::request_queues::RequestQueues>,
 }
 
 impl AppState {
@@ -144,13 +155,17 @@ impl AppState {
                 config.game_max_concurrent_requests as usize,
             ))
         });
+        let request_queues = Arc::new(crate::request_queues::RequestQueues::from_config(&config));
         let mods = Arc::new(crate::mods::ModsManager::new(
             config.mods_enabled,
             config.mods_directory.clone(),
             config.dlc_directory.clone(),
         ));
+        let event_restore = Arc::new(config.event_restore.resolve());
         let state = Self {
             updater,
+            event_restore,
+            restore_active: Arc::new(AtomicBool::new(false)),
             config: Arc::new(config),
             db: Arc::new(db),
             sessions,
@@ -191,6 +206,7 @@ impl AppState {
             mods,
             diagnostics: Arc::new(crate::diagnostics::Diagnostics::default()),
             game_semaphore,
+            request_queues,
         };
         // Diagnostický snímek pro crash dump: jen počty a
         // stavy, nikdy tokeny, hesla ani e-maily hráčů.
@@ -202,8 +218,11 @@ impl AppState {
                 "running": diagnostic_state.running.load(Ordering::Relaxed),
                 "lobby_time": diagnostic_state.lobby_time.load(Ordering::Relaxed),
                 "active_schedule_id": diagnostic_state.active_schedule_id.load(Ordering::Relaxed),
+                "event_restore_state": diagnostic_state.event_restore.state(crate::routes::common::now_secs()).as_str(),
+                "event_restore_active": diagnostic_state.restore_active.load(Ordering::Relaxed),
                 "client_disconnect_records": diagnostic_state.client_disconnects.snapshot(crate::routes::common::now_secs()).summary.total_records,
                 "town_cache_entries": diagnostic_state.town_cache.len(),
+                "request_queues": serde_json::to_value(diagnostic_state.request_queues.snapshot()).unwrap_or_else(|_| serde_json::json!({})),
                 "mods_enabled": diagnostic_state.mods.is_enabled(),
                 "mods": diagnostic_state.mods.snapshot().mods.len(),
                 "town_cache_bytes": diagnostic_state.town_cache.bytes(),
@@ -255,6 +274,7 @@ pub fn router(state: AppState) -> Router {
             dashboard_guard_middleware,
         ))
         .layer(from_fn_with_state(state.clone(), game_guard_middleware))
+        .layer(from_fn_with_state(state.clone(), request_queue_middleware))
         .layer(from_fn_with_state(state.clone(), rate_limit_middleware))
         .layer(from_fn_with_state(state.clone(), metrics_middleware))
         .layer(
@@ -345,6 +365,124 @@ async fn game_cors_middleware(request: Request, next: Next) -> Response {
         headers.insert(name, axum::http::HeaderValue::from_static(value));
     }
     response
+}
+
+/// Doménové fronty požadavků (viz [`crate::request_queues`]):
+/// požadavek se zařadí do fronty své domény (land, friends,
+/// auth, identity, user, game, slow), čeká na permit
+/// nejdéle do deadline domény a zpracování musí do
+/// deadline skončit. Plná fronta i čekání přes deadline
+/// = 503 s `Retry-After`, zpracování přes deadline = 504
+/// s `Retry-After`. Běží až po rate limitu (429 má
+/// přednost) a před globálním herním guardem, aby čekání
+/// ve frontě nedrželo globální permit a zahlcená doména
+/// neblokovala ostatní. Vypnuté přes
+/// `request_queues_enabled = false`.
+async fn request_queue_middleware(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !state.request_queues.is_enabled() {
+        return next.run(request).await;
+    }
+    let Some(domain) =
+        crate::request_queues::classify(request.method().as_str(), request.uri().path())
+    else {
+        return next.run(request).await;
+    };
+    let deadline = state
+        .request_queues
+        .deadline(domain)
+        .map(|duration| Instant::now() + duration);
+    let dashboard_path = {
+        let path = request.uri().path();
+        path.starts_with("/dashboard")
+            || path.starts_with("/userdash")
+            || path.starts_with("/public")
+    };
+    let permit = match state.request_queues.acquire(domain, deadline).await {
+        Ok(permit) => permit,
+        Err(rejection) => {
+            tracing::warn!(
+                domain = domain.as_str(),
+                rejection = rejection.as_str(),
+                "fronta domény je přetížená, vracím 503"
+            );
+            return queue_overload_response(dashboard_path, rejection.retry_after_secs());
+        }
+    };
+    let Some(deadline) = deadline else {
+        let response = next.run(request).await;
+        permit.finish(false);
+        return response;
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        permit.finish(true);
+        tracing::warn!(
+            domain = domain.as_str(),
+            "deadline domény vypršel ve frontě, vracím 504"
+        );
+        return queue_timeout_response(dashboard_path);
+    }
+    match tokio::time::timeout(remaining, next.run(request)).await {
+        Ok(response) => {
+            permit.finish(false);
+            response
+        }
+        Err(_) => {
+            permit.finish(true);
+            tracing::warn!(
+                domain = domain.as_str(),
+                "zpracování překročilo deadline domény, vracím 504"
+            );
+            queue_timeout_response(dashboard_path)
+        }
+    }
+}
+
+/// Overload odpověď fronty: dashboardy/userdash/public
+/// čekají JSON chybu, herní klient prostý text jako
+/// u globálního limitu souběžnosti.
+fn queue_overload_response(dashboard_path: bool, retry_after_secs: u64) -> Response {
+    if dashboard_path {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::RETRY_AFTER, retry_after_secs.to_string())],
+            Json(serde_json::json!({
+                "success": false,
+                "error": "Server je přetížený. Zkus to znovu za chvíli."
+            })),
+        )
+            .into_response();
+    }
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(header::RETRY_AFTER, retry_after_secs.to_string())],
+        "Too many concurrent game requests",
+    )
+        .into_response()
+}
+
+fn queue_timeout_response(dashboard_path: bool) -> Response {
+    if dashboard_path {
+        return (
+            StatusCode::GATEWAY_TIMEOUT,
+            [(header::RETRY_AFTER, "1")],
+            Json(serde_json::json!({
+                "success": false,
+                "error": "Požadavek překročil časový limit. Zkus to znovu."
+            })),
+        )
+            .into_response();
+    }
+    (
+        StatusCode::GATEWAY_TIMEOUT,
+        [(header::RETRY_AFTER, "1")],
+        "Game request timed out",
+    )
+        .into_response()
 }
 
 /// Timeout a limit souběžnosti herních požadavků (dávka 4,
@@ -993,6 +1131,51 @@ mod tests {
         let body: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
         assert_eq!(body["status"], "offline");
         assert_eq!(body["online"], false);
+    }
+
+    #[tokio::test]
+    async fn queue_execution_deadline_is_504_and_counts_timeout() {
+        // Pomalý handler v game doméně s deadline 1 s:
+        // zpracování přes deadline = 504 + Retry-After
+        // a timeout ve statistikách domény.
+        let config = Config {
+            queue_game_deadline_secs: 1,
+            ..Config::default()
+        };
+        let state = AppState::new(
+            config,
+            Database::open_in_memory().unwrap(),
+            Arc::new(SessionManager::default()),
+        );
+        let app = Router::new()
+            .route(
+                "/mh/games/lobby/time",
+                get(|| async {
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    "slow"
+                }),
+            )
+            .layer(from_fn_with_state(state.clone(), request_queue_middleware))
+            .with_state(state.clone());
+        let response = app
+            .oneshot(
+                Request::get("/mh/games/lobby/time")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+        assert!(response.headers().contains_key("retry-after"));
+        let snapshot = state.request_queues.snapshot();
+        let game = snapshot
+            .domains
+            .iter()
+            .find(|domain| domain.domain == "game")
+            .unwrap();
+        assert_eq!(game.active, 0);
+        assert_eq!(game.timeouts_total, 1);
+        assert_eq!(game.completed_total, 1);
     }
 
     #[tokio::test]

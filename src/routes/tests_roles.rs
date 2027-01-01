@@ -881,3 +881,244 @@ async fn client_disconnects_permissions_recording_and_redaction() {
         "{audit:?}"
     );
 }
+
+const TOWN_EMAIL: &str = "town@example.com";
+const TOWN_PASSWORD: &str = "town-heslo-12345";
+
+#[tokio::test]
+async fn town_operator_only_towns_and_own_account() {
+    let fx = fixture();
+    let admin = setup_admin(&fx.app).await;
+    let admin_auth = [("cookie", admin.as_str())];
+
+    // Pozvánka s rolí town_operator a přijetí.
+    let token = invite(&fx.app, &admin, TOWN_EMAIL, "town_operator").await;
+    let response = accept_invite(&fx.app, &token, TOWN_PASSWORD).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let town = response.cookie_pair();
+    let town_auth = [("cookie", town.as_str())];
+
+    // Vlastní účet vidí, role je town_operator.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/security/status",
+        &town_auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.json()["role"], "town_operator");
+
+    // Stránky: města a vlastní účet ano, ostatní 403,
+    // root přesměruje na města.
+    for uri in [
+        "/dashboard/savefiles",
+        "/dashboard/townviewer",
+        "/dashboard/security",
+    ] {
+        let response = call(&fx.app, "GET", uri, &town_auth, Body::empty()).await;
+        assert_eq!(response.status, StatusCode::OK, "{uri}");
+    }
+    for uri in [
+        "/dashboard/users",
+        "/dashboard/players",
+        "/dashboard/config",
+        "/dashboard/database",
+        "/dashboard/audit",
+        "/dashboard/logins",
+        "/dashboard/stats",
+        "/dashboard/logs",
+        "/dashboard/backups",
+        "/dashboard/event",
+    ] {
+        let response = call(&fx.app, "GET", uri, &town_auth, Body::empty()).await;
+        assert_eq!(response.status, StatusCode::FORBIDDEN, "{uri}");
+    }
+    let response = call(&fx.app, "GET", "/dashboard", &town_auth, Body::empty()).await;
+    assert_eq!(response.status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        response
+            .headers
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some("/dashboard/savefiles")
+    );
+
+    // Výpis měst bez e-mailů a donutů; hledání podle
+    // e-mailu nic nenajde (žádné orákulum).
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/savefiles/get",
+        &town_auth,
+        json!({"page": 1, "pageSize": 10, "query": ""}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let data = response.json()["data"].clone();
+    assert_eq!(data[0]["UserName"], "Homer");
+    assert_eq!(data[0]["MayhemId"], "111");
+    assert_eq!(data[0]["UserEmail"], Value::Null);
+    assert_eq!(data[0]["DonutCount"], Value::Null);
+    assert!(!response.text().contains("example.test"));
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/savefiles/get",
+        &town_auth,
+        json!({"page": 1, "pageSize": 10, "query": "homer@example"}),
+    )
+    .await;
+    assert_eq!(response.json()["data"].as_array().unwrap().len(), 0);
+
+    // Městské endpointy smí (analýza, historie, editor,
+    // export), i když město chybí (404/JSON stav, ne 401/403).
+    for uri in [
+        "/dashboard/api/savefiles/town-analysis?mayhemId=111",
+        "/dashboard/api/savefiles/town-history?mayhemId=111",
+        "/dashboard/api/savefiles/town-editor?mayhemId=111",
+        "/dashboard/api/savefiles/town-layout?mayhemId=111",
+    ] {
+        let response = call(&fx.app, "GET", uri, &town_auth, Body::empty()).await;
+        assert_ne!(response.status, StatusCode::UNAUTHORIZED, "{uri}");
+        assert_ne!(response.status, StatusCode::FORBIDDEN, "{uri}");
+    }
+
+    // Účty, tokeny, SQL, konfigurace, moderace, logins,
+    // audit, měny, mazání města: vše zakázané.
+    for (method, uri, body) in [
+        ("POST", "/dashboard/api/users/get", json!({"page": 1})),
+        (
+            "POST",
+            "/dashboard/api/users/ban",
+            json!({"mayhemId": "111", "banned": true, "reason": "x"}),
+        ),
+        (
+            "POST",
+            "/dashboard/api/users/whitelist",
+            json!({"mayhemId": "111", "whitelisted": true}),
+        ),
+        (
+            "POST",
+            "/dashboard/api/users/moderation",
+            json!({"mayhemId": "111", "status": "blocked"}),
+        ),
+        ("GET", "/dashboard/api/users/moderation", json!({})),
+        (
+            "POST",
+            "/dashboard/api/users/repair",
+            json!({"mayhemId": "111"}),
+        ),
+        (
+            "POST",
+            "/dashboard/api/users/rotate-token",
+            json!({"mayhemId": "111"}),
+        ),
+        ("GET", "/dashboard/api/avatars/moderation", json!({})),
+        ("GET", "/dashboard/api/logins", json!({})),
+        ("GET", "/dashboard/api/audit", json!({})),
+        ("GET", "/dashboard/api/config/get", json!({})),
+        ("POST", "/dashboard/api/config/update", json!({})),
+        ("GET", "/dashboard/api/database/overview", json!({})),
+        (
+            "POST",
+            "/dashboard/api/database/query",
+            json!({"sql": "SELECT 1"}),
+        ),
+        ("GET", "/dashboard/api/security/accounts", json!({})),
+        (
+            "GET",
+            "/dashboard/api/savefiles/currencies?mayhemId=111",
+            json!({}),
+        ),
+        (
+            "POST",
+            "/dashboard/api/savefiles/setDonuts",
+            json!({"mayhemId": "111", "donuts": 5}),
+        ),
+        (
+            "POST",
+            "/dashboard/api/savefiles/delete?mayhemId=111",
+            json!({}),
+        ),
+        ("GET", "/dashboard/api/players/current", json!({})),
+        ("GET", "/dashboard/api/logs", json!({})),
+        ("GET", "/dashboard/api/backups/list", json!({})),
+        ("POST", "/dashboard/api/general/stop", json!({})),
+        (
+            "POST",
+            "/dashboard/api/bulk/donuts",
+            json!({"confirm": true}),
+        ),
+    ] {
+        let response = call_json(&fx.app, method, uri, &town_auth, body).await;
+        assert!(
+            matches!(
+                response.status,
+                StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED
+            ),
+            "{method} {uri} -> {}",
+            response.status
+        );
+    }
+
+    // Změna role adminem na moderátora a zpět funguje,
+    // neplatná role ne.
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/security/accounts/role",
+        &admin_auth,
+        json!({"email": TOWN_EMAIL, "role": "superuser"}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/security/accounts/role",
+        &admin_auth,
+        json!({"email": TOWN_EMAIL, "role": "moderator"}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let response = call(
+        &fx.app,
+        "GET",
+        "/dashboard/api/security/status",
+        &town_auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.json()["role"], "moderator");
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/security/accounts/role",
+        &admin_auth,
+        json!({"email": TOWN_EMAIL, "role": "town_operator"}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+
+    // Audit záznamy town operatora nesou jeho roli:
+    // import města (prázdný multipart selže dřív, proto
+    // ověříme roli přes změnu hesla vlastního účtu).
+    let response = call_json(
+        &fx.app,
+        "POST",
+        "/dashboard/api/security/password",
+        &town_auth,
+        json!({"current_password": TOWN_PASSWORD, "new_password": "nove-heslo-12345"}),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let audit = fx.state.db.list_audit_log(50).unwrap();
+    assert!(
+        audit.iter().any(|e| e.actor == TOWN_EMAIL
+            && e.role == "town_operator"
+            && e.action == "admin_password_change"),
+        "{audit:?}"
+    );
+}

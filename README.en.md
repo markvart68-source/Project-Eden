@@ -11,25 +11,46 @@ Technical and developer documentation lives in [`docs/`](docs/README.md).
 The GitHub Wiki is a landing page for operators, players and developers
 and links into `docs/`, the versioned source of truth.
 
-## Alpha release v0.1.0-alpha.30
+## Alpha release v0.1.0-alpha.32
 
 The current alpha (31 Dec 2026) is compiled and packaged for Windows and
 Ubuntu, with no need to install Rust:
 
-- `Project-Eden-v0.1.0-alpha.30-windows-x64.zip` – unzip and double-click
+- `Project-Eden-v0.1.0-alpha.32-windows-x64.zip` – unzip and double-click
   `Project-Eden.exe`; the dashboard opens in your browser.
-- `Project-Eden-v0.1.0-alpha.30-ubuntu-x64.tar.gz` – unzip and run
+- `Project-Eden-v0.1.0-alpha.32-ubuntu-x64.tar.gz` – unzip and run
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – package checksums.
 - `sbom-server.cdx.json` and `sbom-launcher.cdx.json` – SBOM files;
   packages and SBOMs carry GitHub build-provenance attestation.
 
 Packages are in Releases:
-[v0.1.0-alpha.30](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.30).
+[v0.1.0-alpha.32](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.32).
 Changes and known limitations are in [CHANGELOG.md](CHANGELOG.md).
 
-New in alpha.30: avatars follow the two-step Origin
-protocol the game client actually uses. The client
+New in alpha.32: friends no longer show twice in game as neighbors and Origin Friends not in game at the same time, and the avatar binds to the neighbor. Alpha.31 before it brought seven batches of findings from
+client analysis and operations. Quick wins (custom
+config aliases, empty offers, telemetrylog and an
+unknown-path overview with last-seen times),
+cancelling a sent invitation via DELETE, background
+town-history snapshots with slow-save phase timings,
+a descriptor-driven event restore with a reference
+time, and the fake friend no longer getting HTTP 400.
+Public mode gains terms of service, avatar cooldown
+and moderation, the Town Operator role, account
+repair and a latest-logins overview; per-domain
+request queues with queue stats keep one overloaded
+domain from blocking the rest. Admin 2FA supports
+trusted devices, player devices are tracked for
+session conflicts, corrupt towns go to quarantine,
+conflicting uploads wait in a pending queue and
+backups can be protected from rotation. The town
+viewer gains a sprite catalog, atlas and mod sprites.
+No refresh token was implemented without evidence
+from the real client; only the request shape is
+captured, never values. Alpha.30 before it brought
+the two-step Origin avatar protocol the game client actually uses.
+The client
 does not expect an image at `/avatar/user/<id>/avatars`
 but an XML avatar list, and only then downloads
 `avatar.jpg` from the link as a second request; the
@@ -232,6 +253,7 @@ Main settings live in `config.toml`; see the commented
 | `enforce_whole_land_token_on_save` | enforce the WholeLandToken on town save (off by default) |
 | `trusted_proxies` | trusted proxies for `x-forwarded-for` (IP/CIDR; empty = local/private only) |
 | `game_request_timeout_secs`, `game_max_concurrent_requests` | game request timeout and concurrency limit (0 = off) |
+| `request_queues_enabled`, `queue_max_waiting`, `queue_*_max_concurrent`, `queue_*_deadline_secs` | per-domain queues land/friends/auth/identity/user/game/slow: own concurrency, queue and deadline, overload 503 + `Retry-After` (0 = off; stats in dashboard General and `/dashboard/api/queue-stats`) |
 | `db_read_pool_size` | SQLite read pool over WAL for read queries (default 0 = off, enable based on `db_lock_wait_ms` metrics) |
 | `protoland_raw_enabled` | own town without decode/re-encode, preserves unknown fields (off by default) |
 | `new_player_town_template` | new-player town template: `minimal` (default, own minimal town) / `copy` (copy of the first town) / `empty` |
@@ -249,7 +271,7 @@ login uses e-mail and password.
 Address: `/dashboard`. Main sections:
 
 - **Overview** – status, first-run guide and updates.
-- **Event** – game time, historical presets and event schedules.
+- **Event** – game time, historical presets, event schedules and the restored-event overview (`[event_restore]`, see [docs/event-restore.md](docs/event-restore.md)).
 - **Users and Players** – accounts, roles, bans, whitelist and logins.
 - **Saved towns** – town analyzer, currency editor, inventory
   & quest editor, town version history, timer reset.
@@ -285,10 +307,14 @@ public dashboard with safe data only (name, online state, counts,
 name/level leaderboard – no e-mails or tokens), player registration
 and a town uploader for logged-in players (towns are validated, the
 original is backed up). New accounts can optionally require moderator
-approval (`public_require_approval`); moderation and account repair
-live in the admin dashboard API. Registration, uploads and reads are
-rate limited and actions are audit-logged. Details:
-[docs/public-mode.md](docs/public-mode.md) (Czech).
+approval (`public_require_approval`). Versioned terms of service
+(`public_tos_version`) must be accepted at registration and before
+uploads and playing, avatars get a change cooldown and approval
+moderation in public mode, the dashboard has a towns-only
+`town_operator` role, and the Users page has moderation and
+account-repair buttons plus a latest-logins overview. Registration,
+uploads and reads are rate limited and actions are audit-logged.
+Details: [docs/public-mode.md](docs/public-mode.md) (Czech).
 
 ## Features
 
@@ -307,7 +333,7 @@ rate limited and actions are audit-logged. Details:
   with time, size and source, count/age caps and restoring an
   earlier version with a backup of the current town. Players
   only restore their own town; in the admin dashboard restoring
-  is full-admin only and moderators can view the list.
+  is full-admin and town-operator only, moderators can view the list.
 - Town viewer with sprites directly from DLC, friends' towns and
   safeguards for actively played towns.
 - SQL console, game-data browser with building, decoration and
@@ -370,7 +396,7 @@ running server: `project-eden-server --help`, `status`,
 `doctor`, `config validate|show`, `backup create|list|verify`,
 `user list|search|ban|unban`, `town export|import|analyze`, `import`,
 `dlc check|index|build`, `mods preview`, `rgb check|encode|decode`, `update check`, `logs tail`,
-`crash list|show|dump`, `event list|schedule` and `db …`.
+`crash list|show|dump`, `event list|schedule|restore` and `db …`.
 Install bash, zsh, fish or PowerShell completions with
 `project-eden-server completions install <shell>`. The same
 help is in the admin dashboard **Commands** section, and the

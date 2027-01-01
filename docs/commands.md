@@ -49,10 +49,12 @@ a přepis parseru bez odpovídajícího přínosu.
 | `user list/search` | Hráči bez tokenů a tajemství. |
 | `user ban/unban` | Destruktivní: `--yes`, důvod u banu, záloha předem, audit. |
 | `town analyze/export/import` | Analýza, export a import města; import bez `--yes` jen náhled, s `--yes` záloha původního města a validovaný atomický zápis. |
+| `town safety` | Přehled karantény měst, pending fronty a chráněných záloh (jen čtení). |
+| `backup protect/unprotect <název>` | Označení zálohy jako chráněné proti rotaci/smazání a zrušení ochrany. |
 | `dlc check/index/build` | Kontrola úplnosti DLC včetně validátoru balíčků (BGrm, vnořený ZIP, názvy, duplicity, velikosti, jazyk, verze, počáteční balíčky; jen hlášení), předindexování spritů town vieweru a sestavení nového DLC z úplného DLC + opravených gamescriptů/textpoolů do nového adresáře s přegenerovaným manifestem a ověřením úplnosti (vstupy jen čtení, výstup je nesmí přepsat). |
 | `mods install-title-screen/preview` | Předinstalace vestavěného title screen modu; náhled změn modu bez zápisu. |
 | `rgb check/encode/decode` | Validace a převod DLC `.rgb` grafiky (sidecar `.txt`, RGBA4444 pro menu, RGBA8888 pro sprity/foto). |
-| `event list/schedule` | Plány eventů; časy unix sekundy/ms nebo ISO UTC. |
+| `event list/schedule/restore` | Plány eventů (časy unix sekundy/ms nebo ISO UTC) a přehled obnoveného eventu z `[event_restore]`. |
 | `db status/tables/schema/rows/query/integrity/checkpoint/analyze/vacuum/backup` | Správa databáze; zápisy zálohují předem, destruktivní vyžadují `--yes`. |
 
 ## SQL konzole

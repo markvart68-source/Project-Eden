@@ -12,6 +12,10 @@
         <label for="email">{{ ui.t.email }}</label>
         <input type="email" id="email" autocomplete="email" required>
       </div>
+      <div class="ud-field" id="tos-field" hidden>
+        <p id="tos-text"></p>
+        <label><input type="checkbox" id="tos-accept"> <span id="tos-label"></span></label>
+      </div>
       <button class="btn btn-block" type="submit">{{ ui.t.ud_create_account }}</button>
       <p class="dash-msg" id="msg" role="alert"></p>
     </form>
@@ -38,10 +42,28 @@ async function sendCode(){
   const r = await api('/userdash/api/sendCode', {method:'POST', body: JSON.stringify({email})});
   document.getElementById('verify-msg').textContent = r.text;
 }
+let tosVersion = null;
+// Veřejný režim s podmínkami: ukaž text a vyžaduj souhlas.
+fetch('/public/api/terms').then(r => r.ok ? r.json() : null).then(d => {
+  if (d && d.required) {
+    tosVersion = d.version;
+    document.getElementById('tos-field').hidden = false;
+    document.getElementById('tos-text').textContent = d.text;
+    document.getElementById('tos-label').textContent =
+      (document.documentElement.lang === 'en'
+        ? 'I agree to the terms of service (version '
+        : 'Souhlasím s podmínkami použití (verze ') + d.version + ').';
+  }
+}).catch(() => {});
 document.getElementById('signup-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const email = document.getElementById('email').value;
-  const r = await api('/userdash/api/signup', {method:'POST', body: JSON.stringify({email})});
+  const body = {email};
+  if (tosVersion !== null) {
+    body.acceptTerms = document.getElementById('tos-accept').checked;
+    body.tosVersion = tosVersion;
+  }
+  const r = await api('/userdash/api/signup', {method:'POST', body: JSON.stringify(body)});
   if (r.ok || r.status === 502) {
     document.getElementById('signup-form').hidden = true;
     document.getElementById('verify-form').hidden = false;

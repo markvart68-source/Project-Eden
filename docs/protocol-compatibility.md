@@ -124,8 +124,21 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
   30 dní; poškozený soubor jde do karantény
   `.events.corrupt-<čas>`. GET eventů vyžaduje token
   vlastníka a POST token odesílatele shodného
-  s `fromPlayerId`. friendData je deterministická
-  (nejstarší vztahy první, strop 50), vrací i přátele bez
+  s `fromPlayerId`. Výjimka fake friend: GET event
+  protoland s platným tokenem na neresolvovatelné id
+  (falešný přítel bez účtu na serveru) vrací prázdný
+  `EventsMessage` místo 400, POST na takový cíl se tiše
+  zahodí a GET protoland neexistujícího id vrací prázdné
+  město; `fakeFriendData` v uloženém městě je jen
+  passthrough klientových dat, server ho nikdy nevytváří
+  ani neplní a žádné odměny za fake friend nevznikají.
+  Existující cizí hráč své eventy dál vydá jen vlastníkovi. friendData je deterministická
+  (nejstarší vztahy první, strop 50), deduplikuje podle
+  MayhemId a `externalId` plní stejným MayhemId jako
+  `userId`/`personaId` seznamu přátel, aby klient přítele
+  nespárovaného neukázal zároveň jako Neighbor i Origin
+  Friends not in game; seznam přátel deduplikuje taky.
+  Vrací i přátele bez
   landu/friendData s minimálními daty a počet akcí přátel
   (`allFriendActionsCount`) se plní i vlastníkovi; návštěvy
   a akce v DB se po 90 dnech uklízejí. Zrušení odeslané

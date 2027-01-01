@@ -131,3 +131,95 @@ serveru:
 Agregace je jen v paměti a počet různých klíčů je omezený,
 takže skenování internetu nenafoukne paměť ani kardinalitu
 metrik; po restartu začíná znovu.
+
+## Doménové fronty požadavků a queue-stats
+
+Požadavky se podle cesty řadí do domén s vlastní frontou,
+limitem souběžnosti a deadline, aby zahlcení jedné oblasti
+neblokovalo ostatní (např. vlna ukládání měst přihlášení
+ani seznam přátel). Globální `game_max_concurrent_requests`
+a `game_request_timeout_secs` zůstávají pojistkou nad
+doménami; rate limity běží před frontou (429 má přednost).
+
+| Doména | Co sem patří | Souběžně | Deadline |
+| --- | --- | ---: | ---: |
+| `land` | protoland (čtení i ukládání města), WholeLandToken, extraLandUpdate, inspectLand | 64 | 120 s |
+| `friends` | přátelé, pozvánky a friend eventy na všech mountech, dashboard friends API | 32 | 60 s |
+| `auth` | connect, probe, ověřovací kódy, přihlášení/registrace dashboardů a veřejného režimu | 32 | 90 s |
+| `identity` | identity proxy (personas, geo, links) mimo přátelé a kódy | 32 | 60 s |
+| `user` | mh/users, userstats, director/user API, avatar, účet v userdashi | 32 | 60 s |
+| `game` | ostatní herní API (měna, configy, lobby, telemetrie, eventy) | 64 | 60 s |
+| `slow` | těžké dashboard operace (SQL konzole, analyzátor, zálohy, kontrola DLC, APK patcher…) a upload města/avataru | 32 | 0 = bez deadline |
+
+Součet souběžnosti herních domén je 256 jako výchozí
+globální limit, takže žádná doména sama nevyčerpá všechna
+místa. V každé doméně navíc čeká nejvýše
+`queue_max_waiting` požadavků (výchozí 64). Plná fronta
+i čekání přes deadline vrací **503 + `Retry-After`**;
+zpracování, které deadline překročí, vrací **504 +
+`Retry-After`** a handler se zahodí (případná práce
+v `spawn_blocking` doběhne na pozadí, stejně jako
+u dosavadního herního timeoutu). Deadline je celkový:
+počítá se čekání ve frontě i zpracování.
+
+Konfigurace (`config.toml`, stejné hodnoty i přes
+`GSR_REQUEST_QUEUES_ENABLED` a `GSR_QUEUE_*`, platí po
+restartu):
+
+```toml
+request_queues_enabled = true
+queue_max_waiting = 64
+queue_land_max_concurrent = 64
+queue_land_deadline_secs = 120
+queue_friends_max_concurrent = 32
+queue_friends_deadline_secs = 60
+queue_auth_max_concurrent = 32
+queue_auth_deadline_secs = 90
+queue_identity_max_concurrent = 32
+queue_identity_deadline_secs = 60
+queue_user_max_concurrent = 32
+queue_user_deadline_secs = 60
+queue_game_max_concurrent = 64
+queue_game_deadline_secs = 60
+queue_slow_max_concurrent = 32
+queue_slow_deadline_secs = 0
+```
+
+0 u `queue_*_max_concurrent` znamená doménu bez limitu
+souběžnosti (statistiky se dál měří), 0 u
+`queue_*_deadline_secs` bez deadline, `queue_max_waiting
+= 0` bez fronty (při plné souběžnosti hned 503) a
+`request_queues_enabled = false` fronty vypne úplně
+(zůstanou jen dosavadní globální limity a dashboard
+guard). DLC stahování, health, metriky, status a běžné
+dashboard stránky frontou neprocházejí. Background úlohy
+(zálohy podle plánu, snímky historie města, indexace DLC)
+HTTP frontu nemají; těžké dashboard operace dál navíc
+omezuje per-actor dashboard guard podle kategorií.
+
+**Pomalé ukládání města:** výchozí land deadline 120 s je
+stejný jako dosavadní `game_request_timeout_secs`, takže
+uložení se nově neusekne dřív než dosud – nově se ale do
+deadline počítá i čekání ve frontě landu. Když je město
+velké, disk/síť pomalé a fronta plná, může uložení dostat
+503 (čekání přes deadline, uložení vůbec nezačalo) nebo
+504 (zpracování přes deadline; atomický zápis na pozadí
+může přesto doběhnout a klient uložení zopakuje). Pro
+pomalé ukládání zvyš `queue_land_deadline_secs` spolu
+s `game_request_timeout_secs`, nebo land deadline vypni
+hodnotou 0. Deadline landu pod 30 s dashboard hlásí jako
+varování z konfigurace. Fáze pomalého uložení dál měří
+`town_save_slow_total` a log (auth/decode/save/cache).
+
+**Statistiky:** admin dashboard → **General** → Fronty
+požadavků podle domén, nebo `GET
+/dashboard/api/queue-stats` (jen admin/moderátor, endpoint
+sám frontou neprochází, aby šel přečíst i při přetížení):
+aktivní, čekající, dokončené, odmítnuté (plná fronta),
+timeouty a průměr/max čekání a zpracování podle domény.
+Jen počty a časy, žádné cesty, ID, IP ani tokeny. V
+`/metrics` totéž jako `request_queue_active`,
+`request_queue_waiting`, `request_queue_rejected_total`,
+`request_queue_timeouts_total`, `request_queue_wait_ms`
+a `request_queue_duration_ms` s labelem `domain`.
+Statistiky žijí jen v paměti, po restartu začínají znovu.

@@ -556,6 +556,16 @@ pub fn config_warnings(config: &Config) -> Vec<ConfigWarning> {
             en: "The fallback verification code is enabled (verification_fallback_code): it is a secret shared by all players for testing/outages; turn it off for normal operation.",
         });
     }
+    if config.request_queues_enabled
+        && config.queue_land_deadline_secs > 0
+        && config.queue_land_deadline_secs < 30
+    {
+        warnings.push(ConfigWarning {
+            code: "queue_land_deadline_low",
+            cs: "Deadline fronty land je pod 30 s (queue_land_deadline_secs): pomalé uložení města (velké město, pomalý disk/síť, čekání ve frontě) může dostat 503/504 a klient uložení zopakuje. Výchozích 120 s odpovídá dosavadnímu game_request_timeout_secs.",
+            en: "The land queue deadline is below 30 s (queue_land_deadline_secs): a slow town save (large town, slow disk/network, queue waiting) may get 503/504 and the client will retry the save. The default 120 s matches the previous game_request_timeout_secs.",
+        });
+    }
     if config.age_requirements_ip_alias_enabled {
         warnings.push(ConfigWarning {
             code: "age_requirements_alias_unverified",

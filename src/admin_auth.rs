@@ -5,7 +5,10 @@
 //! donuty, reset timerů, event, vytvoření zálohy) – nesmí
 //! konfiguraci, obnovu/mazání záloh, mazání hráčů/měst/logů,
 //! hromadné akce, start/stop/restart serveru, aktualizace ani
-//! správu účtů. Heslo se ukládá jen jako argon2id hash (PHC
+//! správu účtů. `town_operator` smí jen města (prohlížení,
+//! editor, analýza, export/import, historie a její obnova)
+//! a vlastní účet – žádný přístup k účtům hráčů, tokenům,
+//! SQL konzoli ani konfiguraci. Heslo se ukládá jen jako argon2id hash (PHC
 //! string), TOTP secret jako base32 a záložní kódy jen jako
 //! SHA-256 hashe. Účty žijí v tabulce `AdminAccount`
 //! v `users.db` (viz [`crate::db`]); nový účet zakládá admin
@@ -32,12 +35,14 @@ pub const RECOVERY_CODE_COUNT: usize = 8;
 pub const INVITE_TTL_SECS: i64 = 7 * 24 * 3600;
 
 /// Role účtu admin dashboardu. V DB se ukládá jako text
-/// (`admin` / `moderator`); neznámá hodnota se při čtení
-/// bere jako `moderator` (nejmenší oprávnění).
+/// (`admin` / `moderator` / `town_operator`); neznámá
+/// hodnota se při čtení bere jako `town_operator`
+/// (nejmenší oprávnění).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdminRole {
     Admin,
     Moderator,
+    TownOperator,
 }
 
 impl AdminRole {
@@ -45,6 +50,7 @@ impl AdminRole {
         match self {
             AdminRole::Admin => "admin",
             AdminRole::Moderator => "moderator",
+            AdminRole::TownOperator => "town_operator",
         }
     }
 
@@ -52,12 +58,23 @@ impl AdminRole {
         match value.trim().to_lowercase().as_str() {
             "admin" => Some(AdminRole::Admin),
             "moderator" => Some(AdminRole::Moderator),
+            "town_operator" | "town-operator" | "town operator" => Some(AdminRole::TownOperator),
             _ => None,
         }
     }
 
     pub fn is_admin(self) -> bool {
         self == AdminRole::Admin
+    }
+
+    /// Admin nebo moderátor (běžná staff oprávnění).
+    /// Town operator sem záměrně nepatří.
+    pub fn is_staff(self) -> bool {
+        matches!(self, AdminRole::Admin | AdminRole::Moderator)
+    }
+
+    pub fn is_town_operator(self) -> bool {
+        self == AdminRole::TownOperator
     }
 }
 
@@ -66,6 +83,30 @@ impl AdminRole {
 /// pozvánky a pozvaný ho použije v jednorázovém odkazu).
 pub fn invite_token_hash(token: &str) -> String {
     let digest = Sha256::digest(token.trim().as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// SHA-256 hash tokenu důvěryhodného zařízení admin 2FA
+/// (cookie `adminTrustedDevice`); v DB se ukládá jen hash
+/// s doménovým prefixem, samotný token má jen prohlížeč.
+/// Token je 256bitová náhoda, takže rychlý hash stačí
+/// (stejně jako u pozvánky) a únik DB token neprozradí.
+pub fn trusted_device_token_hash(token: &str) -> String {
+    let digest = Sha256::digest(format!("admin-trusted-device:v1:{}", token.trim()).as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Strop důvěryhodných zařízení na účet; při překročení
+/// se nejstarší zařízení odvolá (viz db).
+pub const MAX_TRUSTED_DEVICES: usize = 10;
+
+/// Otisk zařízení hráče pro session-conflict model:
+/// SHA-256 z druhu a hodnoty existujícího identifikátoru
+/// (`advertising_id`, případně `ip_user_agent`), aby se
+/// citlivá hodnota sama neukládala ani nezobrazovala.
+/// V přehledu se ukazuje jen krátký prefix hashe.
+pub fn player_device_hash(source: &str, value: &str) -> String {
+    let digest = Sha256::digest(format!("player-device:v1:{source}:{value}").as_bytes());
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -349,6 +390,18 @@ mod tests {
     fn role_parse_and_invite_hash() {
         assert_eq!(AdminRole::parse("admin"), Some(AdminRole::Admin));
         assert_eq!(AdminRole::parse(" Moderator "), Some(AdminRole::Moderator));
+        assert_eq!(
+            AdminRole::parse("town_operator"),
+            Some(AdminRole::TownOperator)
+        );
+        assert_eq!(
+            AdminRole::parse("town-operator"),
+            Some(AdminRole::TownOperator)
+        );
+        assert!(AdminRole::Moderator.is_staff());
+        assert!(!AdminRole::TownOperator.is_staff());
+        assert!(AdminRole::TownOperator.is_town_operator());
+        assert_eq!(AdminRole::TownOperator.as_str(), "town_operator");
         assert_eq!(AdminRole::parse("superuser"), None);
         assert!(AdminRole::Admin.is_admin());
         assert!(!AdminRole::Moderator.is_admin());

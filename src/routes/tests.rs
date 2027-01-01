@@ -1313,6 +1313,10 @@ async fn batch3_friends_events_hardening() {
     let response = data::GetFriendDataResponse::decode(body.as_slice()).unwrap();
     assert_eq!(response.friend_data.len(), 1);
     assert_eq!(response.friend_data[0].friend_id.as_deref(), Some("222"));
+    // externalId shodné s userId/personaId seznamu přátel,
+    // jinak klient přítele ukáže jako Neighbor i Origin
+    // Friends not in game zároveň.
+    assert_eq!(response.friend_data[0].external_id.as_deref(), Some("222"));
     let friend_data = response.friend_data[0].friend_data.as_ref().unwrap();
     assert_eq!(friend_data.name.as_deref(), Some("Marge"));
     assert_eq!(friend_data.level, Some(1));
@@ -1398,4 +1402,127 @@ async fn batch3_friends_events_hardening() {
     let land = data::LandMessage::decode(body.as_slice()).unwrap();
     let count = land.all_friend_actions_count.unwrap();
     assert_eq!(count.count, Some(1));
+}
+
+#[tokio::test]
+async fn fake_friend_protoland_no_400_no_rewards_no_leak() {
+    let fx = fixture();
+
+    // GET event protoland pro fake friend / neexistující id
+    // s platným tokenem: prázdný EventsMessage místo 400
+    // (klient se takhle ptá i pro falešného přítele).
+    for fake_id in ["fakefriend", "0", "999999"] {
+        let (status, body) = call(
+            &fx.app,
+            "GET",
+            &format!("/mh/games/bg_gameserver_plugin/event/{fake_id}/protoland/"),
+            Some("token-a"),
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{fake_id}");
+        let events = data::EventsMessage::decode(body.as_slice()).unwrap();
+        assert!(events.event.is_empty(), "{fake_id}");
+    }
+    // Bez platného tokenu dál 400 a existující cizí hráč
+    // své eventy cizímu tokenu nevydá (žádný únik).
+    let (status, _) = call(
+        &fx.app,
+        "GET",
+        "/mh/games/bg_gameserver_plugin/event/fakefriend/protoland/",
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = call(
+        &fx.app,
+        "GET",
+        "/mh/games/bg_gameserver_plugin/event/222/protoland/",
+        Some("token-a"),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // POST akce na fake friend se tiše zahodí (úspěch pro
+    // klienta, nic se neuloží a žádné odměny nevzniknou).
+    let event = data::EventMessage {
+        from_player_id: Some("111".to_owned()),
+        to_player_id: Some("fakefriend".to_owned()),
+        ..Default::default()
+    };
+    let (status, _) = call(
+        &fx.app,
+        "POST",
+        "/mh/games/bg_gameserver_plugin/event/fakefriend/protoland/",
+        Some("token-a"),
+        Body::from(event.encode_to_vec()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = call(
+        &fx.app,
+        "GET",
+        "/mh/games/bg_gameserver_plugin/event/111/protoland/",
+        Some("token-a"),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        data::EventsMessage::decode(body.as_slice())
+            .unwrap()
+            .event
+            .is_empty()
+    );
+
+    // GET protoland fake friend: prázdné město bez
+    // vymyšleného fakeFriendData.
+    let (status, body) = call(
+        &fx.app,
+        "GET",
+        "/mh/games/bg_gameserver_plugin/protoland/fakefriend",
+        Some("token-a"),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let land = data::LandMessage::decode(body.as_slice()).unwrap();
+    assert_eq!(land.id.as_deref(), Some("fakefriend"));
+    assert!(land.fake_friend_data.is_none());
+
+    // fakeFriendData uložené klientem ve vlastním městě je
+    // passthrough: server ho zachová, sám ho nevytváří.
+    let land = data::LandMessage {
+        id: Some("111".to_owned()),
+        fake_friend_data: Some(data::land_message::FakeFriendData {
+            town_level: Some(7),
+            building: Some("ExampleBuilding".to_owned()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let (status, _) = call(
+        &fx.app,
+        "POST",
+        "/mh/games/bg_gameserver_plugin/protoland/111",
+        Some("token-a"),
+        Body::from(land.encode_to_vec()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = call(
+        &fx.app,
+        "GET",
+        "/mh/games/bg_gameserver_plugin/protoland/111",
+        Some("token-a"),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let land = data::LandMessage::decode(body.as_slice()).unwrap();
+    let fake = land.fake_friend_data.expect("passthrough fakeFriendData");
+    assert_eq!(fake.town_level, Some(7));
+    assert_eq!(fake.building.as_deref(), Some("ExampleBuilding"));
 }

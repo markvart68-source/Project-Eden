@@ -224,8 +224,11 @@ obnově uklidí.
   override balíček s jinou velikostí než v indexu může
   klient odmítnout nebo stahovat dokola, pak je potřeba
   přepsat i odpovídající index modem.
-- Town viewer a prohlížeč herních dat dál čtou sprity z
-  původního DLC, ne z modů.
+- Town viewer, sprite katalog/atlas a prohlížeč herních
+  dat čtou sprity ze zapnutých modů se stejnou prioritou
+  jako DLC override (vítězný balíček/soubor nahradí DLC
+  položky, zdroj se ukazuje jako „mod“); vypnuté mody
+  chování vieweru nemění. Detail: docs/town-viewer.md.
 
 ## English summary
 

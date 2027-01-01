@@ -16,8 +16,13 @@
 //! - výsledek převádí na PNG a cachuje na disk mimo `dlc/`.
 //!
 //! Priorita zdrojů řeší volající: 1) dodané sprity
-//! v `town_viewer_assets_dir`, 2) přímé DLC odsud,
-//! 3) schematický režim. Žádné herní assety nejsou součástí
+//! v `town_viewer_assets_dir`, 2) sprity z zapnutých modů
+//! (overlay nad DLC indexem se stejnou prioritou jako DLC
+//! override: vítězný override balíček/soubor nahradí DLC
+//! položky téhož balíčku), 3) přímé DLC odsud,
+//! 4) schematický režim. Vypnuté mody overlay vůbec
+//! nevytvářejí, takže se chování bez modů nemění. Žádné
+//! herní assety nejsou součástí
 //! Project Eden; čtou se jen z DLC provozovatele. Stejnou
 //! pipeline používá i prohlížeč herních dat pro náhledy
 //! budov/dekorací a postav (postavy se hledají podle základu
@@ -37,7 +42,9 @@ use crate::town_viewer::{SpriteCatalog, SpriteEntry};
 /// Verze formátu indexu/cache; změna zneplatní starou cache.
 /// Verze 2: index zahrnuje i sprity postav pro prohlížeč
 /// herních dat, stará cache indexu se proto postaví znovu.
-const INDEX_VERSION: u32 = 2;
+/// Verze 3: položky nesou původ (DLC/mod) a rastrové
+/// přípony (png/jpg/webp) z modů.
+const INDEX_VERSION: u32 = 3;
 /// Limit počtu DLC balíčků při indexaci.
 const MAX_PACKAGES: usize = 20_000;
 /// Limit počtu indexovaných sprite položek.
@@ -49,6 +56,13 @@ const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
 /// Limit rozměrů dekódovaného obrázku.
 const MAX_IMAGE_DIMENSION: u32 = 8192;
 const MAX_IMAGE_PIXELS: u64 = 32 * 1024 * 1024;
+/// Limit počtu override zdrojů modů pro sprite overlay.
+pub const MAX_MOD_SPRITE_SOURCES: usize = 2_000;
+/// Limit počtu sprite položek z modů v overlayi.
+pub const MAX_MOD_SPRITE_ENTRIES: usize = 100_000;
+/// Limit položek jednoho override zipu modu při skenu spritů
+/// (stejný strop jako validace modů).
+const MAX_MOD_ZIP_ENTRIES: usize = 10_000;
 
 // ---------------------------------------------------------------------
 // Dekódování .rgb a zápis PNG
@@ -69,6 +83,20 @@ impl RgbaImage {
             height,
             pixels: vec![0; (width * height * 4) as usize],
         }
+    }
+
+    /// Prázdné průhledné plátno (sprite atlas).
+    pub fn blank(width: u32, height: u32) -> Self {
+        Self::new(width, height)
+    }
+
+    /// Vloží obrázek na pozici (x, y) s alpha blendem
+    /// (sprite atlas); mimo plátno se ořízne.
+    pub fn paste(&mut self, other: &RgbaImage, x: u32, y: u32) {
+        if other.width == 0 || other.height == 0 {
+            return;
+        }
+        self.draw_over(other, x as f32, y as f32, 1.0, 1.0);
     }
 
     /// Horizontální překlopení (flipped varianta bez vlastního
@@ -461,7 +489,7 @@ pub fn compose_bcell(
 
 /// Jedna sprite položka nalezená v DLC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct DlcEntry {
     /// Balíček relativně k `dlc_directory` (prázdné = volný
     /// soubor přímo v DLC složce).
@@ -479,9 +507,60 @@ pub struct DlcEntry {
     pub revision: u64,
     /// Balíček vypadá jako zimní (snow/christmas/xmas/winter).
     pub snow_package: bool,
+    /// Původ položky: "dlc" (výchozí) nebo "mod" (sprite
+    /// z zapnutého modu, viz overlay níže).
+    #[serde(default = "default_origin")]
+    pub origin: String,
+    /// Složka modu pro `origin == "mod"`.
+    pub mod_folder: Option<String>,
+    /// Priorita modu z manifestu (rozhoduje mezi mody
+    /// se stejným spritem v různých balíčcích).
+    pub mod_priority: i64,
+    /// Absolutní kanonická cesta override souboru modu
+    /// (zip balíček nebo volný sprite soubor); čte se jen
+    /// z ní, nikdy se do mods složky nezapisuje.
+    pub mod_file: Option<String>,
+}
+
+fn default_origin() -> String {
+    "dlc".to_owned()
+}
+
+impl Default for DlcEntry {
+    fn default() -> Self {
+        Self {
+            package: String::new(),
+            outer: String::new(),
+            inner: String::new(),
+            size: 0,
+            width: None,
+            height: None,
+            revision: 0,
+            snow_package: false,
+            origin: default_origin(),
+            mod_folder: None,
+            mod_priority: 0,
+            mod_file: None,
+        }
+    }
 }
 
 impl DlcEntry {
+    /// Položka pochází ze zapnutého modu (ne z DLC).
+    pub fn is_mod(&self) -> bool {
+        self.origin == "mod"
+    }
+
+    /// Štítek zdroje pro API/UI: "mod" nebo "dlc".
+    pub fn source_label(&self) -> &'static str {
+        if self.is_mod() { "mod" } else { "dlc" }
+    }
+
+    /// Základ názvu souboru malými písmeny bez přípony.
+    pub fn stem_lower(&self) -> String {
+        self.stem()
+    }
+
     fn extension(&self) -> String {
         Path::new(&self.inner)
             .extension()
@@ -509,6 +588,13 @@ pub struct DlcIndex {
     pub entries_total: usize,
     pub entries: HashMap<String, Vec<DlcEntry>>,
     pub errors: Vec<String>,
+    /// Počet položek z modů po overlayi (0 = mody vypnuté
+    /// nebo žádný sprite override).
+    #[serde(default)]
+    pub mod_entries: usize,
+    /// Počet override zdrojů modů použitých v overlayi.
+    #[serde(default)]
+    pub mod_sources: usize,
 }
 
 /// Kandidátní základy názvů pro sprite a variantu, v pořadí
@@ -568,8 +654,18 @@ fn entry_score(entry: &DlcEntry, snow: bool, stem_index: usize) -> i64 {
     score += match entry.extension().as_str() {
         "rgb" => 30_000,
         "bcell" => 20_000,
+        "png" | "webp" => 15_000,
+        "jpg" | "jpeg" => 10_000,
         _ => 0,
     };
+    // Sprite z modu vyhrává nad DLC (stejná priorita jako
+    // DLC override), ale snow varianta z DLC (bonus výše)
+    // dál vyhrává nad neutrálním spritem modu, když mod
+    // zimní variantu nemá. Mezi mody rozhoduje priorita
+    // manifestu; vítěze téhož balíčku už určil index modů.
+    if entry.is_mod() {
+        score += 450_000 + entry.mod_priority.clamp(-1_000, 1_000) * 10;
+    }
     score += entry.revision.min(999_999) as i64;
     score += i64::from(entry.width.unwrap_or(0)) * 10;
     score
@@ -733,7 +829,20 @@ pub fn relevant_stems(extra: &HashSet<String>) -> HashSet<String> {
 
 fn is_sprite_file(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower.ends_with(".rgb") || lower.ends_with(".bcell") || lower.ends_with(".bsv3")
+    lower.ends_with(".rgb")
+        || lower.ends_with(".bcell")
+        || lower.ends_with(".bsv3")
+        || lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".webp")
+}
+
+/// Přípony, které smí nést sprite z modu (stejný whitelist
+/// jako override soubory modů, omezený na obrázky/balíčky).
+pub fn is_mod_sprite_source(relative: &str) -> bool {
+    let lower = relative.to_ascii_lowercase();
+    lower.ends_with(".zip") || is_sprite_file(&lower)
 }
 
 fn file_stem_lower(name: &str) -> String {
@@ -918,12 +1027,37 @@ fn is_relevant(stem: &str, relevant: &HashSet<String>, base: &HashSet<String>) -
     false
 }
 
+/// Původ indexovaných položek: DLC (výchozí) nebo konkrétní
+/// override zdroj modu.
+#[derive(Debug, Clone, Default)]
+struct EntryOrigin {
+    mod_folder: Option<String>,
+    mod_priority: i64,
+    mod_file: Option<String>,
+}
+
+impl EntryOrigin {
+    fn is_mod(&self) -> bool {
+        self.mod_file.is_some()
+    }
+
+    fn apply(&self, entry: &mut DlcEntry) {
+        if self.is_mod() {
+            entry.origin = "mod".to_owned();
+            entry.mod_folder = self.mod_folder.clone();
+            entry.mod_priority = self.mod_priority;
+            entry.mod_file = self.mod_file.clone();
+        }
+    }
+}
+
 fn index_zip_entries<R: Read + std::io::Seek>(
     archive: &mut zip::ZipArchive<R>,
     package: &str,
     outer: &str,
-    relevant: &HashSet<String>,
+    relevant: Option<&HashSet<String>>,
     base: &HashSet<String>,
+    origin: &EntryOrigin,
     index: &mut DlcIndex,
 ) {
     let revision = parse_revision(package);
@@ -942,8 +1076,17 @@ fn index_zip_entries<R: Read + std::io::Seek>(
             continue;
         }
         let stem = file_stem_lower(&name);
-        if !is_relevant(&stem, relevant, base) {
+        // DLC: jen známé základy (index nesmí narůst na
+        // miliony). Mod: všechny sprity override balíčku
+        // (provozovatel ho zvolil, počet je omezený níže),
+        // aby katalog viděl i nové sprity mimo slovníky.
+        if let Some(relevant) = relevant
+            && !is_relevant(&stem, relevant, base)
+        {
             continue;
+        }
+        if origin.is_mod() && index.mod_entries >= MAX_MOD_SPRITE_ENTRIES {
+            return;
         }
         let size = entry.size();
         let (width, height) = if name.to_ascii_lowercase().ends_with(".rgb") {
@@ -954,7 +1097,7 @@ fn index_zip_entries<R: Read + std::io::Seek>(
         } else {
             (None, None)
         };
-        index.entries.entry(stem).or_default().push(DlcEntry {
+        let mut dlc_entry = DlcEntry {
             package: package.to_owned(),
             outer: outer.to_owned(),
             inner: name,
@@ -963,7 +1106,13 @@ fn index_zip_entries<R: Read + std::io::Seek>(
             height,
             revision,
             snow_package,
-        });
+            ..Default::default()
+        };
+        origin.apply(&mut dlc_entry);
+        if origin.is_mod() {
+            index.mod_entries += 1;
+        }
+        index.entries.entry(stem).or_default().push(dlc_entry);
         index.entries_total += 1;
     }
 }
@@ -990,6 +1139,7 @@ fn index_package(
                 height,
                 revision: parse_revision(&file.relative),
                 snow_package: is_snow_package(&file.relative),
+                ..Default::default()
             });
             index.entries_total += 1;
         }
@@ -1010,7 +1160,15 @@ fn index_package(
         }
     };
     // Přímo uložené sprity ve vnějším zipu.
-    index_zip_entries(&mut archive, &file.relative, "", relevant, base, index);
+    index_zip_entries(
+        &mut archive,
+        &file.relative,
+        "",
+        Some(relevant),
+        base,
+        &EntryOrigin::default(),
+        index,
+    );
     // Vnořené zipy (typicky položka "1"; "0" je BGrm index).
     let outer_names: Vec<(String, u64)> = (0..archive.len())
         .filter_map(|position| {
@@ -1046,8 +1204,9 @@ fn index_package(
                     &mut nested,
                     &file.relative,
                     &outer_name,
-                    relevant,
+                    Some(relevant),
                     base,
+                    &EntryOrigin::default(),
                     index,
                 );
             }
@@ -1118,6 +1277,253 @@ pub fn load_or_build_index(dlc_dir: &Path, cache_dir: &Path, extra: &HashSet<Str
 }
 
 // ---------------------------------------------------------------------
+// Sprity z modů: overlay nad DLC indexem
+// ---------------------------------------------------------------------
+
+/// Jeden vítězný override zdroj modu pro sprite overlay
+/// (z `ModsManager::active_overrides`, tedy jen zapnuté
+/// mody a vítězové podle priority; vypnuté mody sem
+/// vůbec nedorazí a chování se nemění).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModSpriteSource {
+    /// Relativní DLC cesta override (`a/b.zip`, `x.rgb`).
+    pub relative: String,
+    /// Kanonická cesta souboru uvnitř mods složky.
+    pub path: PathBuf,
+    /// Složka modu.
+    pub folder: String,
+    /// Priorita modu z manifestu.
+    pub priority: i64,
+}
+
+/// Otisk zdrojů modů (cesta, složka, priorita, velikost,
+/// mtime) pro klíč indexace a cache rozložení: změna modu
+/// zneplatní index i layout cache, bez modů je prázdný.
+pub fn mod_sources_fingerprint(sources: &[ModSpriteSource]) -> String {
+    if sources.is_empty() {
+        return String::new();
+    }
+    let mut hasher = Sha256::new();
+    for source in sources.iter().take(MAX_MOD_SPRITE_SOURCES) {
+        hasher.update(source.relative.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(source.folder.as_bytes());
+        hasher.update(source.priority.to_be_bytes());
+        if let Ok(metadata) = std::fs::metadata(&source.path) {
+            hasher.update(metadata.len().to_be_bytes());
+            let modified = metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+                .map_or(0, |duration| duration.as_secs());
+            hasher.update(modified.to_be_bytes());
+        }
+        hasher.update(b"\n");
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+/// Naskenuje sprity jednoho override zdroje modu do indexu:
+/// zip balíček (včetně vnořeného zipu jako u DLC) nebo volný
+/// sprite soubor (`.rgb`/`.bcell`/`.bsv3`/rastrový obrázek).
+/// Jen čtení, limity počtu položek i velikostí; neplatný
+/// zdroj se zaloguje do chyb indexu a přeskočí.
+fn scan_mod_source(source: &ModSpriteSource, index: &mut DlcIndex) {
+    let origin = EntryOrigin {
+        mod_folder: Some(source.folder.clone()),
+        mod_priority: source.priority,
+        mod_file: Some(source.path.to_string_lossy().into_owned()),
+    };
+    let lower = source.relative.to_ascii_lowercase();
+    if !lower.ends_with(".zip") {
+        // Volný sprite soubor: základ názvu je klíč.
+        if !is_sprite_file(&lower) {
+            return;
+        }
+        let stem = file_stem_lower(&source.relative);
+        let Ok(metadata) = std::fs::metadata(&source.path) else {
+            return;
+        };
+        if metadata.len() > MAX_ENTRY_BYTES {
+            push_index_error(
+                index,
+                format!(
+                    "mod {}: sprite {} too large",
+                    source.folder, source.relative
+                ),
+            );
+            return;
+        }
+        let (width, height) = if lower.ends_with(".rgb") {
+            std::fs::File::open(&source.path)
+                .ok()
+                .and_then(|mut handle| read_rgb_header(&mut handle))
+                .map_or((None, None), |(w, h)| (Some(w), Some(h)))
+        } else {
+            (None, None)
+        };
+        let mut entry = DlcEntry {
+            package: String::new(),
+            outer: String::new(),
+            inner: source.relative.clone(),
+            size: metadata.len(),
+            width,
+            height,
+            revision: parse_revision(&source.relative),
+            snow_package: is_snow_package(&source.relative),
+            ..Default::default()
+        };
+        origin.apply(&mut entry);
+        index.mod_entries += 1;
+        index.entries_total += 1;
+        index.entries.entry(stem).or_default().push(entry);
+        return;
+    }
+    let handle = match std::fs::File::open(&source.path) {
+        Ok(handle) => handle,
+        Err(err) => {
+            push_index_error(index, format!("mod {}: {err}", source.relative));
+            return;
+        }
+    };
+    let mut archive = match zip::ZipArchive::new(handle) {
+        Ok(archive) => archive,
+        Err(err) => {
+            push_index_error(index, format!("mod {}: {err}", source.relative));
+            return;
+        }
+    };
+    if archive.len() > MAX_MOD_ZIP_ENTRIES {
+        push_index_error(
+            index,
+            format!("mod {}: too many zip entries", source.relative),
+        );
+        return;
+    }
+    let base = HashSet::new();
+    index_zip_entries(
+        &mut archive,
+        &source.relative,
+        "",
+        None,
+        &base,
+        &origin,
+        index,
+    );
+    // Vnořené zipy stejně jako u DLC balíčků.
+    let outer_names: Vec<(String, u64)> = (0..archive.len())
+        .filter_map(|position| {
+            archive.by_index(position).ok().and_then(|entry| {
+                entry
+                    .name()
+                    .ok()
+                    .map(|name| (name.into_owned(), entry.size()))
+            })
+        })
+        .collect();
+    for (outer_name, outer_size) in outer_names {
+        if is_sprite_file(&outer_name) || outer_size == 0 || outer_size > MAX_NESTED_ZIP_BYTES {
+            continue;
+        }
+        let Ok(mut outer_entry) = archive.by_name(&outer_name) else {
+            continue;
+        };
+        let mut bytes = Vec::with_capacity(outer_size as usize);
+        if outer_entry
+            .by_ref()
+            .take(MAX_NESTED_ZIP_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .is_err()
+            || bytes.len() as u64 > MAX_NESTED_ZIP_BYTES
+            || !bytes.starts_with(b"PK")
+        {
+            continue;
+        }
+        match zip::ZipArchive::new(Cursor::new(bytes)) {
+            Ok(mut nested) => {
+                if nested.len() <= MAX_MOD_ZIP_ENTRIES {
+                    index_zip_entries(
+                        &mut nested,
+                        &source.relative,
+                        &outer_name,
+                        None,
+                        &base,
+                        &origin,
+                        index,
+                    );
+                }
+            }
+            Err(err) => {
+                push_index_error(
+                    index,
+                    format!("mod {}!{outer_name}: {err}", source.relative),
+                );
+            }
+        }
+        if index.mod_entries >= MAX_MOD_SPRITE_ENTRIES {
+            push_index_error(index, "mod sprite entry limit reached".to_owned());
+            return;
+        }
+    }
+}
+
+/// Aplikuje sprity zapnutých modů na DLC index se stejnou
+/// sémantikou jako DLC override: override balíček/soubor
+/// nahradí DLC položky téhož balíčku/souboru (ne jen
+/// doplní), nové balíčky/soubory modů se přidají a při
+/// výběru kandidáta vyhrávají nad DLC (priorita manifestu
+/// rozhoduje mezi mody). Prázdné zdroje (vypnuté mody)
+/// index vůbec nemění. Overlay se nedává do diskové cache
+/// DLC indexu; počítá se při indexaci na pozadí.
+pub fn apply_mod_overlay(index: &mut DlcIndex, sources: &[ModSpriteSource]) {
+    let sources: Vec<&ModSpriteSource> = sources
+        .iter()
+        .filter(|source| is_mod_sprite_source(&source.relative))
+        .take(MAX_MOD_SPRITE_SOURCES)
+        .collect();
+    if sources.is_empty() {
+        return;
+    }
+    // DLC položky z přepsaných balíčků/souborů pryč.
+    let overridden_packages: HashSet<String> = sources
+        .iter()
+        .filter(|source| source.relative.to_ascii_lowercase().ends_with(".zip"))
+        .map(|source| source.relative.clone())
+        .collect();
+    let overridden_files: HashSet<String> = sources
+        .iter()
+        .filter(|source| !source.relative.to_ascii_lowercase().ends_with(".zip"))
+        .map(|source| source.relative.clone())
+        .collect();
+    let mut removed = 0usize;
+    for entries in index.entries.values_mut() {
+        let before = entries.len();
+        entries.retain(|entry| {
+            entry.is_mod()
+                || !(overridden_packages.contains(&entry.package)
+                    || (entry.package.is_empty() && overridden_files.contains(&entry.inner)))
+        });
+        removed += before - entries.len();
+    }
+    index.entries.retain(|_, entries| !entries.is_empty());
+    index.entries_total = index.entries_total.saturating_sub(removed);
+    index.mod_sources = sources.len();
+    for source in &sources {
+        scan_mod_source(source, index);
+        if index.mod_entries >= MAX_MOD_SPRITE_ENTRIES {
+            break;
+        }
+    }
+    // Otisk indexu musí odrážet i mody (layout cache).
+    let mut hasher = Sha256::new();
+    hasher.update(index.fingerprint.as_bytes());
+    hasher.update(b"\0mods\0");
+    let owned: Vec<ModSpriteSource> = sources.iter().map(|source| (*source).clone()).collect();
+    hasher.update(mod_sources_fingerprint(&owned).as_bytes());
+    index.fingerprint = format!("{:x}", hasher.finalize());
+}
+
+// ---------------------------------------------------------------------
 // Čtení položek a převod na PNG s diskovou cache
 // ---------------------------------------------------------------------
 
@@ -1136,7 +1542,29 @@ fn safe_relative_path(base: &Path, relative: &str) -> Option<PathBuf> {
 /// limity velikosti, ochrana proti cestám mimo DLC).
 pub fn read_entry_bytes(dlc_dir: &Path, entry: &DlcEntry) -> Result<Vec<u8>, String> {
     if entry.size > MAX_ENTRY_BYTES {
-        return Err(format!("DLC sprite {} too large", entry.inner));
+        return Err(format!("sprite {} too large", entry.inner));
+    }
+    // Sprite z modu: čte se z kanonického override souboru
+    // (zip balíček nebo volný soubor), který určil index
+    // modů; přípona musí být obrázková/balíčková a velikost
+    // je omezená stejně jako u DLC. Do mods ani dlc/ se
+    // nikdy nezapisuje.
+    if let Some(mod_file) = &entry.mod_file {
+        if !is_mod_sprite_source(&entry.inner) && !entry.package.is_empty() {
+            return Err("mod sprite has a disallowed extension".to_owned());
+        }
+        let path = PathBuf::from(mod_file);
+        if entry.package.is_empty() {
+            if !is_sprite_file(&entry.inner) {
+                return Err("mod sprite has a disallowed extension".to_owned());
+            }
+            let bytes = std::fs::read(&path).map_err(|err| format!("mod sprite: {err}"))?;
+            if bytes.len() as u64 > MAX_ENTRY_BYTES {
+                return Err("mod sprite too large".to_owned());
+            }
+            return Ok(bytes);
+        }
+        return read_zip_entry(&path, entry, "mod");
     }
     if entry.package.is_empty() {
         let path = safe_relative_path(dlc_dir, &entry.inner)
@@ -1149,55 +1577,68 @@ pub fn read_entry_bytes(dlc_dir: &Path, entry: &DlcEntry) -> Result<Vec<u8>, Str
     }
     let package_path = safe_relative_path(dlc_dir, &entry.package)
         .ok_or("DLC package path escapes DLC directory")?;
-    let handle = std::fs::File::open(&package_path)
-        .map_err(|err| format!("DLC package {}: {err}", entry.package))?;
-    let mut archive = zip::ZipArchive::new(handle).map_err(|err| format!("DLC package: {err}"))?;
+    read_zip_entry(&package_path, entry, "DLC")
+}
+
+/// Přečte položku z (případně vnořeného) zip balíčku DLC
+/// nebo modu; limity velikosti platí pro obojí.
+fn read_zip_entry(package_path: &Path, entry: &DlcEntry, label: &str) -> Result<Vec<u8>, String> {
+    let handle = std::fs::File::open(package_path)
+        .map_err(|err| format!("{label} package {}: {err}", entry.package))?;
+    let mut archive =
+        zip::ZipArchive::new(handle).map_err(|err| format!("{label} package: {err}"))?;
     if entry.outer.is_empty() {
         let mut inner = archive
             .by_name(&entry.inner)
-            .map_err(|err| format!("DLC sprite {}: {err}", entry.inner))?;
+            .map_err(|err| format!("{label} sprite {}: {err}", entry.inner))?;
         let mut bytes = Vec::with_capacity(entry.size as usize);
         inner
             .by_ref()
             .take(MAX_ENTRY_BYTES + 1)
             .read_to_end(&mut bytes)
-            .map_err(|err| format!("DLC sprite: {err}"))?;
+            .map_err(|err| format!("{label} sprite: {err}"))?;
+        if bytes.len() as u64 > MAX_ENTRY_BYTES {
+            return Err(format!("{label} sprite too large"));
+        }
         return Ok(bytes);
     }
     let nested_bytes = {
         let mut outer = archive
             .by_name(&entry.outer)
-            .map_err(|err| format!("DLC package entry {}: {err}", entry.outer))?;
+            .map_err(|err| format!("{label} package entry {}: {err}", entry.outer))?;
         if outer.size() > MAX_NESTED_ZIP_BYTES {
-            return Err("DLC nested package too large".to_owned());
+            return Err(format!("{label} nested package too large"));
         }
         let mut bytes = Vec::with_capacity(outer.size() as usize);
         outer
             .by_ref()
             .take(MAX_NESTED_ZIP_BYTES + 1)
             .read_to_end(&mut bytes)
-            .map_err(|err| format!("DLC package: {err}"))?;
+            .map_err(|err| format!("{label} package: {err}"))?;
         bytes
     };
     let mut nested = zip::ZipArchive::new(Cursor::new(nested_bytes))
-        .map_err(|err| format!("DLC nested package: {err}"))?;
+        .map_err(|err| format!("{label} nested package: {err}"))?;
     let mut inner = nested
         .by_name(&entry.inner)
-        .map_err(|err| format!("DLC sprite {}: {err}", entry.inner))?;
+        .map_err(|err| format!("{label} sprite {}: {err}", entry.inner))?;
     let mut bytes = Vec::with_capacity(entry.size as usize);
     inner
         .by_ref()
         .take(MAX_ENTRY_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|err| format!("DLC sprite: {err}"))?;
+        .map_err(|err| format!("{label} sprite: {err}"))?;
     if bytes.len() as u64 > MAX_ENTRY_BYTES {
-        return Err("DLC sprite too large".to_owned());
+        return Err(format!("{label} sprite too large"));
     }
     Ok(bytes)
 }
 
 /// Dekóduje položku na obrázek: `.rgb` přímo, `.bcell` jako
-/// kompozici prvního rámce (subcell obrázky se hledají v indexu).
+/// kompozici prvního rámce (subcell obrázky se hledají
+/// v indexu, včetně modů). Rastrové obrázky z modů
+/// (png/jpg/webp) se nedekódují – servírují se tak, jak
+/// jsou (viz `convert_entry`), do atlasu proto nepatří.
 pub fn decode_entry(
     dlc_dir: &Path,
     index: &DlcIndex,
@@ -1211,15 +1652,18 @@ pub fn decode_entry(
             let sub_bytes = read_entry_bytes(dlc_dir, sub_entry).ok()?;
             decode_rgb(&sub_bytes).ok()
         }),
-        other => Err(format!("DLC sprite .{other} cannot be decoded")),
+        other => Err(format!("sprite .{other} cannot be decoded")),
     }
 }
 
-/// Převedený sprite z DLC.
+/// Převedený sprite z DLC nebo modu.
 pub struct ConvertedSprite {
-    pub png: Vec<u8>,
+    pub bytes: Vec<u8>,
+    pub content_type: &'static str,
     pub etag: String,
     pub cache_hit: bool,
+    /// "dlc" nebo "mod" podle původu položky.
+    pub source: &'static str,
 }
 
 fn converted_cache_key(entry: &DlcEntry, flip: bool) -> String {
@@ -1230,14 +1674,22 @@ fn converted_cache_key(entry: &DlcEntry, flip: bool) -> String {
     hasher.update(entry.outer.as_bytes());
     hasher.update(b"\0");
     hasher.update(entry.inner.as_bytes());
+    hasher.update(entry.origin.as_bytes());
+    if let Some(mod_file) = &entry.mod_file {
+        hasher.update(mod_file.as_bytes());
+    }
+    hasher.update(entry.mod_priority.to_be_bytes());
     hasher.update(entry.size.to_be_bytes());
     hasher.update([u8::from(flip)]);
     format!("{:x}", hasher.finalize())
 }
 
-/// Převede položku na PNG; výsledek cachuje do
-/// `cache_dir/sprites/<otisk>.png`, aby se nekonvertovalo
-/// opakovaně. Cache nikdy nezapisuje do `dlc/`.
+/// Převede položku na obrázek pro prohlížeč: `.rgb`/`.bcell`
+/// na PNG s diskovou cache `cache_dir/sprites/<otisk>.png`,
+/// rastrový obrázek z modu (png/jpg/webp) se servíruje
+/// beze změny (překlopení bez dekodéru nejde, vrací se
+/// původní obrázek). Cache nikdy nezapisuje do `dlc/`
+/// ani do mods složky; ETag nese původ (dlc/mod).
 pub fn convert_entry(
     dlc_dir: &Path,
     cache_dir: &Path,
@@ -1246,15 +1698,37 @@ pub fn convert_entry(
     flip: bool,
 ) -> Result<ConvertedSprite, String> {
     let key = converted_cache_key(entry, flip);
-    let etag = format!("\"dlc-{key}\"");
+    let source = entry.source_label();
+    let etag = format!("\"{source}-{key}\"");
+    let raster_type = match entry.extension().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    };
+    if let Some(content_type) = raster_type {
+        let bytes = read_entry_bytes(dlc_dir, entry)?;
+        if bytes.len() as u64 > crate::town_viewer::MAX_SPRITE_BYTES {
+            return Err("sprite too large".to_owned());
+        }
+        return Ok(ConvertedSprite {
+            bytes,
+            content_type,
+            etag,
+            cache_hit: false,
+            source,
+        });
+    }
     let cache_path = cache_dir.join("sprites").join(format!("{key}.png"));
     if let Ok(png) = std::fs::read(&cache_path)
         && png.starts_with(b"\x89PNG")
     {
         return Ok(ConvertedSprite {
-            png,
+            bytes: png,
+            content_type: "image/png",
             etag,
             cache_hit: true,
+            source,
         });
     }
     let image = decode_entry(dlc_dir, index, entry)?;
@@ -1273,9 +1747,11 @@ pub fn convert_entry(
         }
     }
     Ok(ConvertedSprite {
-        png,
+        bytes: png,
+        content_type: "image/png",
         etag,
         cache_hit: false,
+        source,
     })
 }
 
@@ -1362,6 +1838,10 @@ pub struct DlcIndexStatus {
     pub packages: usize,
     pub entries: usize,
     pub error: Option<String>,
+    /// Sprite položky z zapnutých modů (overlay).
+    pub mod_entries: usize,
+    /// Override zdroje modů použité v overlayi.
+    pub mod_sources: usize,
 }
 
 impl DlcIndexStatus {
@@ -1371,6 +1851,8 @@ impl DlcIndexStatus {
             packages: 0,
             entries: 0,
             error: None,
+            mod_entries: 0,
+            mod_sources: 0,
         }
     }
 }
@@ -1404,7 +1886,12 @@ pub struct DlcIndexManager {
     state: Arc<Mutex<ManagerState>>,
 }
 
-fn manager_key(dlc_dir: &Path, cache_dir: &Path, extra: &HashSet<String>) -> String {
+fn manager_key(
+    dlc_dir: &Path,
+    cache_dir: &Path,
+    extra: &HashSet<String>,
+    mods: &[ModSpriteSource],
+) -> String {
     let mut hasher = Sha256::new();
     hasher.update(dlc_dir.to_string_lossy().as_bytes());
     hasher.update(b"\0");
@@ -1415,18 +1902,25 @@ fn manager_key(dlc_dir: &Path, cache_dir: &Path, extra: &HashSet<String>) -> Str
         hasher.update(b"\0");
         hasher.update(stem.as_bytes());
     }
+    // Změna zapnutých modů (zdroj, priorita, obsah) spustí
+    // novou indexaci s overlayí; bez modů se klíč nemění.
+    hasher.update(b"\0mods\0");
+    hasher.update(mod_sources_fingerprint(mods).as_bytes());
     format!("{:x}", hasher.finalize())
 }
 
 impl DlcIndexManager {
     /// Zajistí indexaci na pozadí a vrátí aktuální stav.
+    /// `mods` jsou vítězné override zdroje zapnutých modů
+    /// (prázdné = mody vypnuté, overlay se nevytváří).
     pub fn ensure_background(
         &self,
         dlc_dir: &Path,
         cache_dir: &Path,
         extra: &HashSet<String>,
+        mods: &[ModSpriteSource],
     ) -> DlcIndexStatus {
-        let key = manager_key(dlc_dir, cache_dir, extra);
+        let key = manager_key(dlc_dir, cache_dir, extra, mods);
         {
             let state = self.state.lock().expect("dlc index mutex");
             match &*state {
@@ -1444,6 +1938,8 @@ impl DlcIndexManager {
                         packages: index.packages,
                         entries: index.entries_total,
                         error: index.errors.first().cloned(),
+                        mod_entries: index.mod_entries,
+                        mod_sources: index.mod_sources,
                     };
                 }
                 ManagerState::Indexing { key: indexing_key } if *indexing_key == key => {
@@ -1452,6 +1948,8 @@ impl DlcIndexManager {
                         packages: 0,
                         entries: 0,
                         error: None,
+                        mod_entries: 0,
+                        mod_sources: 0,
                     };
                 }
                 ManagerState::Error {
@@ -1464,6 +1962,8 @@ impl DlcIndexManager {
                         packages: 0,
                         entries: 0,
                         error: Some(message.clone()),
+                        mod_entries: 0,
+                        mod_sources: 0,
                     };
                 }
                 _ => {}
@@ -1479,6 +1979,8 @@ impl DlcIndexManager {
                         packages: 0,
                         entries: 0,
                         error: None,
+                        mod_entries: 0,
+                        mod_sources: 0,
                     };
                 }
                 ManagerState::Ready {
@@ -1495,6 +1997,8 @@ impl DlcIndexManager {
                         packages: index.packages,
                         entries: index.entries_total,
                         error: index.errors.first().cloned(),
+                        mod_entries: index.mod_entries,
+                        mod_sources: index.mod_sources,
                     };
                 }
                 _ => {}
@@ -1505,9 +2009,13 @@ impl DlcIndexManager {
         let dlc_dir = dlc_dir.to_path_buf();
         let cache_dir = cache_dir.to_path_buf();
         let extra = extra.clone();
+        let mods = mods.to_vec();
         std::thread::spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let index = load_or_build_index(&dlc_dir, &cache_dir, &extra);
+                let mut index = load_or_build_index(&dlc_dir, &cache_dir, &extra);
+                // Overlay modů až nad DLC indexem z cache;
+                // do cache souboru se mody nezapisují.
+                apply_mod_overlay(&mut index, &mods);
                 let catalog = synthetic_catalog(&index);
                 (index, catalog)
             }));
@@ -1539,6 +2047,8 @@ impl DlcIndexManager {
             packages: 0,
             entries: 0,
             error: None,
+            mod_entries: 0,
+            mod_sources: 0,
         }
     }
 
@@ -1759,10 +2269,10 @@ mod tests {
         // Převod + cache hit, nic se nezapisuje do dlc/.
         let first = convert_entry(&dlc, &cache, &index, neutral, false).unwrap();
         assert!(!first.cache_hit);
-        assert!(first.png.starts_with(b"\x89PNG"));
+        assert!(first.bytes.starts_with(b"\x89PNG"));
         let second = convert_entry(&dlc, &cache, &index, neutral, false).unwrap();
         assert!(second.cache_hit);
-        assert_eq!(first.png, second.png);
+        assert_eq!(first.bytes, second.bytes);
         assert_eq!(first.etag, second.etag);
 
         // Index z cache při nezměněném DLC.
@@ -1795,6 +2305,7 @@ mod tests {
                 height: Some(8),
                 revision: 497_432,
                 snow_package: false,
+                ..Default::default()
             }],
         );
         let (entry, flip) = index
@@ -1828,6 +2339,7 @@ mod tests {
             height: Some(20),
             revision: 497_432,
             snow_package,
+            ..Default::default()
         };
         let mut index = DlcIndex::default();
         index.entries.insert(
@@ -1862,11 +2374,130 @@ mod tests {
         assert!(base_stems(&HashSet::new()).contains("homer"));
     }
 
+    fn mod_source(
+        root: &Path,
+        folder: &str,
+        relative: &str,
+        priority: i64,
+        bytes: &[u8],
+    ) -> ModSpriteSource {
+        let path = root.join(folder).join("dlc").join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        ModSpriteSource {
+            relative: relative.to_owned(),
+            path,
+            folder: folder.to_owned(),
+            priority,
+        }
+    }
+
+    #[test]
+    fn mod_overlay_replaces_package_and_wins_over_dlc() {
+        let (dlc, cache) = synthetic_dlc();
+        let root = dlc.parent().unwrap().to_path_buf();
+        let extra = HashSet::new();
+        // Bez modů: index beze změny (vypnuté mody).
+        let mut index = load_or_build_index(&dlc, &cache, &extra);
+        let fingerprint = index.fingerprint.clone();
+        apply_mod_overlay(&mut index, &[]);
+        assert_eq!(index.fingerprint, fingerprint);
+        assert_eq!(index.mod_entries, 0);
+        assert_eq!(
+            index
+                .candidate("simpsonshouse", false, false)
+                .unwrap()
+                .source_label(),
+            "dlc"
+        );
+
+        // Mod přepíše BuildDeco balíček: jeho sprity nahradí
+        // DLC položky téhož balíčku (flipped z DLC zmizí),
+        // snow z jiného DLC balíčku zůstane.
+        let mod_house = rgb4444(2, 2, &[0x0f0f; 4]);
+        let nested = zip_bytes(&[
+            ("simpsonshouse.rgb", &mod_house),
+            ("novy_sprite.rgb", &mod_house),
+        ]);
+        let package = zip_bytes(&[("0", b"BGrm"), ("1", &nested)]);
+        let source = mod_source(
+            &root,
+            "muj-mod",
+            "4.69/BuildDecoGame-25-r497432-ABC.zip",
+            5,
+            &package,
+        );
+        apply_mod_overlay(&mut index, &[source]);
+        assert_eq!(index.mod_sources, 1);
+        assert_eq!(index.mod_entries, 2);
+        let neutral = index.candidate("simpsonshouse", false, false).unwrap();
+        assert!(neutral.is_mod());
+        assert_eq!(neutral.mod_folder.as_deref(), Some("muj-mod"));
+        assert_eq!((neutral.width, neutral.height), (Some(2), Some(2)));
+        // Snow dál z DLC zimního balíčku.
+        let snow = index.candidate("simpsonshouse", true, false).unwrap();
+        assert!(!snow.is_mod() && snow.snow_package);
+        // Flipped z přepsaného balíčku je pryč, fallback
+        // překlopí neutrální sprite modu.
+        let (flipped, flip) = index
+            .candidate_with_fallback("simpsonshouse", false, true)
+            .unwrap();
+        assert!(flipped.is_mod() && flip);
+        // Nový sprite modu mimo slovníky je v indexu.
+        assert!(
+            index
+                .candidate("novy_sprite", false, false)
+                .unwrap()
+                .is_mod()
+        );
+        // Převod čte z modu, cache mimo dlc/ i mods.
+        let converted = convert_entry(&dlc, &cache, &index, neutral, false).unwrap();
+        assert_eq!(converted.source, "mod");
+        assert!(converted.etag.contains("mod-"));
+        assert!(converted.bytes.starts_with(b"\x89PNG"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn mod_priority_and_loose_raster_sprite() {
+        let root = std::env::temp_dir().join(format!("gsr-mod-sprite-{}", uuid::Uuid::new_v4()));
+        let dlc = root.join("dlc");
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&dlc).unwrap();
+        let mut index = build_index(&dlc, &HashSet::new());
+        // Dva mody, různé balíčky, stejný sprite: vyšší
+        // priorita vyhrává. Vítěze téhož balíčku určuje
+        // index modů, sem dorazí jen vítězný zdroj.
+        let low = rgb4444(2, 1, &[0x000f; 2]);
+        let high = rgb4444(3, 1, &[0xffff; 3]);
+        let low_pkg = zip_bytes(&[("kwikemart.rgb", &low)]);
+        let high_pkg = zip_bytes(&[("kwikemart.rgb", &high)]);
+        let sources = vec![
+            mod_source(&root, "nizky", "LowGame-1.zip", 1, &low_pkg),
+            mod_source(&root, "vysoky", "HighGame-1.zip", 9, &high_pkg),
+            // Volný rastrový sprite modu.
+            mod_source(&root, "vysoky", "muj_obrazek.png", 9, b"\x89PNG-fake"),
+            // Nepovolená přípona se přeskočí.
+            mod_source(&root, "vysoky", "zlo.exe", 9, b"MZ"),
+        ];
+        apply_mod_overlay(&mut index, &sources);
+        let winner = index.candidate("kwikemart", false, false).unwrap();
+        assert_eq!(winner.mod_folder.as_deref(), Some("vysoky"));
+        assert_eq!(winner.width, Some(3));
+        let raster = index.candidate("muj_obrazek", false, false).unwrap();
+        let converted = convert_entry(&dlc, &cache, &index, raster, false).unwrap();
+        assert_eq!(converted.content_type, "image/png");
+        assert_eq!(converted.bytes, b"\x89PNG-fake");
+        assert_eq!(converted.source, "mod");
+        assert!(index.candidate("zlo", false, false).is_none());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     #[test]
     fn manager_indexes_in_background() {
         let (dlc, cache) = synthetic_dlc();
         let manager = DlcIndexManager::default();
-        let status = manager.ensure_background(&dlc, &cache, &HashSet::new());
+        let status = manager.ensure_background(&dlc, &cache, &HashSet::new(), &[]);
         assert_eq!(status.state, "indexing");
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
@@ -1878,7 +2509,7 @@ mod tests {
             assert!(Instant::now() < deadline, "indexing did not finish");
             std::thread::sleep(Duration::from_millis(20));
         }
-        let status = manager.ensure_background(&dlc, &cache, &HashSet::new());
+        let status = manager.ensure_background(&dlc, &cache, &HashSet::new(), &[]);
         assert_eq!(status.state, "ready");
         assert_eq!(status.entries, 4);
         std::fs::remove_dir_all(dlc.parent().unwrap()).ok();

@@ -10,11 +10,14 @@
 //! `AdminAccount`), volitelně s druhým faktorem TOTP (6místný kód
 //! z autentizační aplikace, případně jednorázový záložní kód);
 //! 2FA i heslo má každý účet vlastní. Účtů může být víc s rolemi
-//! `admin` (vše) a `moderator` (jen čtení + bezpečné akce:
+//! `admin` (vše), `moderator` (jen čtení + bezpečné akce:
 //! ban/whitelist, donuty, reset timerů, event, vytvoření zálohy;
 //! nesmí konfiguraci, restore/mazání, hromadné akce,
 //! start/stop/restart, aktualizace ani správu účtů – vynuceno
-//! na serveru, 403). Stávající účet z doby před rolemi je po
+//! na serveru, 403) a `town_operator` (jen města: prohlížení,
+//! editor, analýza, export/import, historie a její obnova,
+//! plus vlastní účet; bez účtů hráčů, tokenů, SQL konzole
+//! a konfigurace). Stávající účet z doby před rolemi je po
 //! migraci první admin. Další účty zakládá admin v sekci
 //! Zabezpečení pozvánkou: jednorázový odkaz
 //! `/dashboard/invite?token=…` (platnost 7 dní, v DB jen hash
@@ -63,6 +66,9 @@ use crate::db::{AdminAccount, AdminAccountChange};
 
 pub const ADMIN_SESSION_COOKIE: &str = "adminSession";
 const ADMIN_PENDING_COOKIE: &str = "adminPending2fa";
+/// Cookie důvěryhodného zařízení 2FA (opt-in po TOTP,
+/// v DB jen hash tokenu, viz `AdminTrustedDevice`).
+const ADMIN_TRUSTED_COOKIE: &str = "adminTrustedDevice";
 const ADMIN_SESSION_TTL: Duration = Duration::from_secs(48 * 3600);
 const PENDING_2FA_TTL: Duration = Duration::from_secs(5 * 60);
 
@@ -147,7 +153,17 @@ impl AdminIdentity {
         self.role.is_some_and(AdminRole::is_admin)
     }
 
-    /// Role pro audit log (`admin`/`moderator`/`system`).
+    /// Admin/moderátor (ne town operator).
+    pub fn is_staff(&self) -> bool {
+        self.role.is_some_and(AdminRole::is_staff)
+    }
+
+    pub fn is_town_operator(&self) -> bool {
+        self.role.is_some_and(AdminRole::is_town_operator)
+    }
+
+    /// Role pro audit log
+    /// (`admin`/`moderator`/`town_operator`/`system`).
     pub fn role_str(&self) -> &'static str {
         match self.role {
             Some(role) => role.as_str(),
@@ -204,10 +220,18 @@ pub fn admin_identity(state: &AppState, headers: &HeaderMap) -> Option<AdminIden
     session
 }
 
-/// Je požadavek od přihlášeného účtu dashboardu (admin
-/// i moderátor), nebo s platným `x-admin-key`? Pro čtení
-/// a bezpečné akce; plný admin viz [`require_full_admin`].
+/// Je požadavek od staff účtu dashboardu (admin
+/// i moderátor, NE town operator), nebo s platným
+/// `x-admin-key`? Pro čtení a bezpečné akce; plný admin
+/// viz [`require_full_admin`], města včetně town
+/// operatora viz [`require_town_access`].
 pub fn is_admin(state: &AppState, headers: &HeaderMap) -> bool {
+    admin_identity(state, headers).is_some_and(|identity| identity.is_staff())
+}
+
+/// Smí požadavek pracovat s městy? Staff i town operator
+/// (a `x-admin-key` jako plný admin).
+pub fn can_access_towns(state: &AppState, headers: &HeaderMap) -> bool {
     admin_identity(state, headers).is_some()
 }
 
@@ -225,9 +249,44 @@ pub fn admin_forbidden() -> Response {
         .into_response()
 }
 
-/// Vyžaduje přihlášený účet (libovolná role) nebo `x-admin-key`.
+/// Vyžaduje staff účet (admin/moderátor) nebo
+/// `x-admin-key`. Town operator dostane 403.
 pub fn require_staff(state: &AppState, headers: &HeaderMap) -> Result<AdminIdentity, Response> {
+    match admin_identity(state, headers) {
+        Some(identity) if identity.is_staff() => Ok(identity),
+        Some(_) => Err(admin_forbidden()),
+        None => Err(admin_unauthorized()),
+    }
+}
+
+/// Vyžaduje přihlášený účet libovolné role (včetně town
+/// operatora) nebo `x-admin-key` – pro vlastní účet
+/// (heslo, 2FA) v sekci Zabezpečení.
+pub fn require_account(state: &AppState, headers: &HeaderMap) -> Result<AdminIdentity, Response> {
     admin_identity(state, headers).ok_or_else(admin_unauthorized)
+}
+
+/// Vyžaduje přístup k městům: staff, town operator, nebo
+/// `x-admin-key`. Pro savefiles/town endpointy.
+pub fn require_town_access(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<AdminIdentity, Response> {
+    admin_identity(state, headers).ok_or_else(admin_unauthorized)
+}
+
+/// Vyžaduje plného admina, nebo town operatora: akce nad
+/// městy, které dřív směl jen admin (import města, obnova
+/// z historie). Moderátor je získat nesmí.
+pub fn require_town_write(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<AdminIdentity, Response> {
+    match admin_identity(state, headers) {
+        Some(identity) if identity.is_full_admin() || identity.is_town_operator() => Ok(identity),
+        Some(_) => Err(admin_forbidden()),
+        None => Err(admin_unauthorized()),
+    }
 }
 
 /// Vyžaduje plného admina (role `admin`, nebo `x-admin-key`):
@@ -472,13 +531,36 @@ struct StatsPage {
     online: usize,
 }
 
-/// Stránka pro přihlášený účet (admin i moderátor);
+/// Stránka pro staff účet (admin i moderátor);
 /// bez účtu setup (první spuštění), bez přihlášení login.
+/// Town operator dostane 403 (je přihlášený, jen sem nesmí).
 fn admin_page<T: Template>(state: &AppState, headers: &HeaderMap, page: T) -> Response {
-    if is_admin(state, headers) {
+    match admin_identity(state, headers) {
+        Some(identity) if identity.is_staff() => render(page),
+        Some(_) => forbidden_page(headers),
+        None => unauthenticated_page(state, headers),
+    }
+}
+
+/// Stránka přístupná i town operatorovi (města, vlastní
+/// účet); bez přihlášení login/setup jako u staff stránek.
+fn account_page<T: Template>(state: &AppState, headers: &HeaderMap, page: T) -> Response {
+    if admin_identity(state, headers).is_some() {
         return render(page);
     }
     unauthenticated_page(state, headers)
+}
+
+fn forbidden_page(headers: &HeaderMap) -> Response {
+    let lang = Lang::from_headers(headers);
+    (
+        StatusCode::FORBIDDEN,
+        lang.pick(
+            "Tato sekce není pro vaši roli dostupná.",
+            "This section is not available for your role.",
+        ),
+    )
+        .into_response()
 }
 
 /// Stránka jen pro plného admina (konfigurace, hromadné
@@ -522,14 +604,24 @@ macro_rules! page_handler {
     };
 }
 
+/// Stránka i pro town operatora (města / vlastní účet).
+macro_rules! account_page_handler {
+    ($name:ident, $page:ident) => {
+        async fn $name(State(state): State<AppState>, headers: HeaderMap) -> Response {
+            let ui = Ui::from_headers(&headers);
+            account_page(&state, &headers, $page { ui })
+        }
+    };
+}
+
 page_handler!(event, EventPage);
 page_handler!(users, UsersPage);
 page_handler!(players, PlayersPage);
-page_handler!(savefiles, SavefilesPage);
+account_page_handler!(savefiles, SavefilesPage);
 page_handler!(backups, BackupsPage);
 page_handler!(logs, LogsPage);
 page_handler!(console_page, ConsolePage);
-page_handler!(security_page, SecurityPage);
+account_page_handler!(security_page, SecurityPage);
 page_handler!(audit_page, AuditPage);
 
 async fn config_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -557,7 +649,7 @@ async fn mods_page(State(state): State<AppState>, headers: HeaderMap) -> Respons
     let ui = Ui::from_headers(&headers);
     full_admin_page(&state, &headers, ModsPage { ui })
 }
-page_handler!(townviewer_page, TownViewerPage);
+account_page_handler!(townviewer_page, TownViewerPage);
 
 /// Nápověda k příkazům z registru `commands` (stejný zdroj
 /// jako CLI --help a shell completions); admin i moderátor.
@@ -1436,6 +1528,15 @@ async fn general(State(state): State<AppState>, headers: HeaderMap) -> Response 
     let Some(identity) = admin_identity(&state, &headers) else {
         return unauthenticated_page(&state, &headers);
     };
+    if identity.is_town_operator() {
+        // Town operator má jen města; hlavní stránka
+        // s checklistem a varováními konfigurace není pro něj.
+        return (
+            StatusCode::SEE_OTHER,
+            [(axum::http::header::LOCATION, "/dashboard/savefiles")],
+        )
+            .into_response();
+    }
     let lang = Lang::from_headers(&headers);
     let checklist = setup_checklist_lang(&state, lang);
     let checklist_all_done = checklist.iter().all(|item| item.done);
@@ -1465,7 +1566,11 @@ async fn stats_page(
     Query(query): Query<StatsPageQuery>,
 ) -> Response {
     if !is_admin(&state, &headers) {
-        return unauthenticated_page(&state, &headers);
+        return if admin_identity(&state, &headers).is_some() {
+            forbidden_page(&headers)
+        } else {
+            unauthenticated_page(&state, &headers)
+        };
     }
     let days = if query.days == Some(30) { 30 } else { 14 };
     match state.db.daily_stats(days, now_secs()) {
@@ -1520,6 +1625,85 @@ fn session_cookie(state: &AppState, token: &str) -> String {
         ADMIN_SESSION_TTL.as_secs(),
         cookie_secure_suffix(state)
     )
+}
+
+fn trusted_cookie(state: &AppState, token: &str) -> String {
+    format!(
+        "{ADMIN_TRUSTED_COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{}",
+        state
+            .config
+            .admin_trusted_device_ttl_days
+            .saturating_mul(24 * 3600),
+        cookie_secure_suffix(state)
+    )
+}
+
+fn clear_trusted_cookie(state: &AppState) -> String {
+    format!(
+        "{ADMIN_TRUSTED_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0{}",
+        cookie_secure_suffix(state)
+    )
+}
+
+/// Přidá `Set-Cookie` hlavičku k hotové odpovědi.
+fn with_set_cookie(mut response: Response, cookie: String) -> Response {
+    if let Ok(value) = cookie.parse() {
+        response.headers_mut().append(header::SET_COOKIE, value);
+    }
+    response
+}
+
+/// Hrubý popis zařízení pro přehled důvěryhodných
+/// zařízení: vlastní popisek z formuláře (očištěný,
+/// max 60 znaků), jinak jen rodina prohlížeče a OS
+/// z User-Agentu – žádný otisk ani plný UA řetězec.
+fn trusted_device_label(headers: &HeaderMap, provided: Option<&str>) -> String {
+    if let Some(label) = provided {
+        let cleaned: String = label
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .trim()
+            .chars()
+            .take(60)
+            .collect();
+        if !cleaned.is_empty() {
+            return cleaned;
+        }
+    }
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let browser = if ua.contains("Edg/") {
+        "Edge"
+    } else if ua.contains("Firefox/") {
+        "Firefox"
+    } else if ua.contains("Chrome/") || ua.contains("Chromium/") {
+        "Chrome"
+    } else if ua.contains("Safari/") {
+        "Safari"
+    } else {
+        "Browser"
+    };
+    let os = if ua.contains("Windows") {
+        "Windows"
+    } else if ua.contains("Android") {
+        "Android"
+    } else if ua.contains("iPhone") || ua.contains("iPad") {
+        "iOS"
+    } else if ua.contains("Macintosh") || ua.contains("Mac OS") {
+        "macOS"
+    } else if ua.contains("Linux") {
+        "Linux"
+    } else {
+        ""
+    };
+    if os.is_empty() {
+        browser.to_owned()
+    } else {
+        format!("{browser} / {os}")
+    }
 }
 
 fn create_session(state: &AppState, email: &str) -> String {
@@ -1600,8 +1784,16 @@ struct CredentialsBody {
     new_password: Option<Zeroizing<String>>,
     /// Pozvánkový token (přijetí pozvánky).
     token: Option<Zeroizing<String>>,
-    /// Role pro pozvánku / změnu role (`admin`/`moderator`).
+    /// Role pro pozvánku / změnu role
+    /// (`admin`/`moderator`/`town_operator`).
     role: Option<String>,
+    /// Opt-in označení zařízení jako důvěryhodného
+    /// po úspěšném TOTP (druhý krok přihlášení).
+    remember_device: Option<bool>,
+    /// Volitelný popisek důvěryhodného zařízení.
+    device_label: Option<String>,
+    /// Id důvěryhodného zařízení pro odvolání.
+    id: Option<i64>,
 }
 
 fn parse_body(body: &axum::body::Bytes) -> CredentialsBody {
@@ -1710,6 +1902,7 @@ async fn login(
     if let Some(response) = check_rate_limit(&state, &keys) {
         return response;
     }
+    let trusted_token = cookie_value(&headers, ADMIN_TRUSTED_COOKIE);
     blocking(move || {
         // Setup ještě neproběhl = žádný účet vůbec.
         match state.db.admin_account() {
@@ -1743,6 +1936,43 @@ async fn login(
             return error_response(StatusCode::UNAUTHORIZED, "Neplatný e-mail nebo heslo.");
         }
         if account.totp_enabled {
+            // Důvěryhodné zařízení (opt-in po dřívějším
+            // TOTP): platný hash v DB + zapnuté 2FA =
+            // druhý krok se přeskočí. Heslo se ověřilo
+            // výše a rate limit platí dál; neplatná/
+            // prošlá cookie se smaže a jde se na TOTP.
+            let ttl_days = state.config.admin_trusted_device_ttl_days;
+            if ttl_days > 0
+                && let Some(trusted) = &trusted_token
+            {
+                let hash = admin_auth::trusted_device_token_hash(trusted);
+                match state.db.use_admin_trusted_device(&email, &hash, now_secs()) {
+                    Ok(Some(device_id)) => {
+                        record_login_success(&state, &keys);
+                        audit(
+                            &state,
+                            &AdminIdentity::account(&email, account.role),
+                            "admin_login",
+                            &format!("s 2FA (důvěryhodné zařízení id={device_id})"),
+                        );
+                        let token = create_session(&state, &email);
+                        return (
+                            StatusCode::OK,
+                            [(header::SET_COOKIE, session_cookie(&state, &token))],
+                            axum::Json(json!({
+                                "ok": true,
+                                "totp_required": false,
+                                "trusted_device_used": true,
+                            })),
+                        )
+                            .into_response();
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        tracing::error!(%err, "ověření důvěryhodného zařízení selhalo");
+                    }
+                }
+            }
             let pending = random_token();
             let mut pending_map = state
                 .admin_pending_2fa
@@ -1750,17 +1980,39 @@ async fn login(
                 .expect("admin pending 2fa mutex je otrávený");
             pending_map.retain(|_, (_, created)| created.elapsed() < PENDING_2FA_TTL);
             pending_map.insert(pending.clone(), (email.clone(), Instant::now()));
+            drop(pending_map);
+            let mut response_headers = HeaderMap::new();
+            response_headers.append(
+                header::SET_COOKIE,
+                format!(
+                    "{ADMIN_PENDING_COOKIE}={pending}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{}",
+                    PENDING_2FA_TTL.as_secs(),
+                    cookie_secure_suffix(&state)
+                )
+                .parse()
+                .expect("cookie hlavička"),
+            );
+            if trusted_token.is_some() {
+                // Cookie tu byla, ale neplatila (prošlá,
+                // odvolaná, cizí účet, nebo funkce vypnutá).
+                response_headers.append(
+                    header::SET_COOKIE,
+                    clear_trusted_cookie(&state)
+                        .parse()
+                        .expect("cookie hlavička"),
+                );
+            }
             return (
                 StatusCode::OK,
-                [(
-                    header::SET_COOKIE,
-                    format!(
-                        "{ADMIN_PENDING_COOKIE}={pending}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{}",
-                        PENDING_2FA_TTL.as_secs(),
-                        cookie_secure_suffix(&state)
-                    ),
-                )],
-                axum::Json(json!({ "ok": true, "totp_required": true })),
+                response_headers,
+                axum::Json(json!({
+                    "ok": true,
+                    "totp_required": true,
+                    "trusted_device_available":
+                        state.config.admin_trusted_device_ttl_days > 0,
+                    "trusted_device_ttl_days":
+                        state.config.admin_trusted_device_ttl_days,
+                })),
             )
                 .into_response();
         }
@@ -1782,28 +2034,37 @@ async fn login(
     .await
 }
 
+/// Čím byl druhý faktor ověřen. Důvěryhodné zařízení
+/// smí vzniknout jen po TOTP, ne po záložním kódu
+/// (ten je nouzová cesta, ne běžné zařízení).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SecondFactor {
+    Totp,
+    RecoveryCode,
+    Invalid,
+}
+
 /// Ověří druhý faktor: TOTP kód, nebo jednorázový záložní kód
 /// (ten se při použití spotřebuje).
-fn verify_second_factor(state: &AppState, account: &AdminAccount, code: &str) -> bool {
+fn verify_second_factor(state: &AppState, account: &AdminAccount, code: &str) -> SecondFactor {
     if let Some(secret) = &account.totp_secret
         && admin_auth::verify_totp(secret, &account.email, code)
     {
-        return true;
+        return SecondFactor::Totp;
     }
     let hash = admin_auth::recovery_code_hash(code);
     match state.db.consume_admin_recovery_code(&account.email, &hash) {
-        Ok(consumed) => {
-            if consumed {
-                tracing::info!(
-                    email = %account.email,
-                    "přihlášení záložním kódem, kód spotřebován"
-                );
-            }
-            consumed
+        Ok(true) => {
+            tracing::info!(
+                email = %account.email,
+                "přihlášení záložním kódem, kód spotřebován"
+            );
+            SecondFactor::RecoveryCode
         }
+        Ok(false) => SecondFactor::Invalid,
         Err(err) => {
             tracing::error!(%err, "spotřeba záložního kódu selhala");
-            false
+            SecondFactor::Invalid
         }
     }
 }
@@ -1820,6 +2081,8 @@ async fn login_totp(
 ) -> Response {
     let parsed = parse_body(&body);
     let code = parsed.code.unwrap_or_default();
+    let remember_device = parsed.remember_device.unwrap_or(false);
+    let device_label = parsed.device_label;
     let pending = cookie_value(&headers, ADMIN_PENDING_COOKIE);
     blocking(move || {
         let Some(pending) = pending else {
@@ -1864,7 +2127,8 @@ async fn login_totp(
                 return error_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal error");
             }
         };
-        if !verify_second_factor(&state, &account, &code) {
+        let second_factor = verify_second_factor(&state, &account, &code);
+        if second_factor == SecondFactor::Invalid {
             record_login_failure(&state, &keys, &email, "špatný 2FA kód");
             return error_response(StatusCode::UNAUTHORIZED, "Neplatný kód.");
         }
@@ -1897,10 +2161,52 @@ async fn login_totp(
             .parse()
             .expect("cookie hlavička"),
         );
+        // Opt-in důvěryhodné zařízení: jen po TOTP (ne po
+        // záložním kódu), jen na výslovné zaškrtnutí a jen
+        // když je funkce v konfiguraci zapnutá. Cookie
+        // nese náhodný token, v DB je jen jeho hash.
+        let ttl_days = state.config.admin_trusted_device_ttl_days;
+        let mut trusted_device_created = false;
+        if remember_device && second_factor == SecondFactor::Totp && ttl_days > 0 {
+            let trusted_token = random_token();
+            let label = trusted_device_label(&headers, device_label.as_deref());
+            let now = now_secs();
+            let expires_at = now + (ttl_days.saturating_mul(24 * 3600) as i64);
+            match state.db.create_admin_trusted_device(
+                &email,
+                &admin_auth::trusted_device_token_hash(&trusted_token),
+                &label,
+                now,
+                expires_at,
+            ) {
+                Ok(device_id) => {
+                    audit(
+                        &state,
+                        &AdminIdentity::account(&email, account.role),
+                        "admin_trusted_device_created",
+                        &format!("id={device_id} label={label} ttl_days={ttl_days}"),
+                    );
+                    response_headers.append(
+                        header::SET_COOKIE,
+                        trusted_cookie(&state, &trusted_token)
+                            .parse()
+                            .expect("cookie hlavička"),
+                    );
+                    trusted_device_created = true;
+                }
+                Err(err) => {
+                    // Selhání důvěry nesmí shodit přihlášení.
+                    tracing::error!(%err, "vytvoření důvěryhodného zařízení selhalo");
+                }
+            }
+        }
         (
             StatusCode::OK,
             response_headers,
-            axum::Json(json!({ "ok": true })),
+            axum::Json(json!({
+                "ok": true,
+                "trusted_device_created": trusted_device_created,
+            })),
         )
             .into_response()
     })
@@ -1970,21 +2276,150 @@ fn recovery_codes_remaining(account: &AdminAccount) -> usize {
 
 /// GET /dashboard/api/security/status
 async fn security_status(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let actor = match require_staff(&state, &headers) {
+    let actor = match require_account(&state, &headers) {
         Ok(actor) => actor,
         Err(response) => return response,
     };
     blocking(move || match load_account(&state, &actor) {
-        Ok(account) => json_response(
-            StatusCode::OK,
-            json!({
-                "email": account.email,
-                "role": account.role.as_str(),
-                "totp_enabled": account.totp_enabled,
-                "recovery_codes_remaining": recovery_codes_remaining(&account),
-            }),
-        ),
+        Ok(account) => {
+            let trusted_devices = state
+                .db
+                .list_admin_trusted_devices(&account.email, now_secs())
+                .map(|devices| devices.len())
+                .unwrap_or(0);
+            json_response(
+                StatusCode::OK,
+                json!({
+                    "email": account.email,
+                    "role": account.role.as_str(),
+                    "totp_enabled": account.totp_enabled,
+                    "recovery_codes_remaining": recovery_codes_remaining(&account),
+                    "trusted_devices": trusted_devices,
+                    "trusted_device_ttl_days":
+                        state.config.admin_trusted_device_ttl_days,
+                }),
+            )
+        }
         Err(response) => response,
+    })
+    .await
+}
+
+/// GET /dashboard/api/security/trusted-devices – vlastní
+/// důvěryhodná zařízení (bez hashů tokenů). Každá role
+/// jen svá; přes `x-admin-key` první admin jako ostatní
+/// nastavení zabezpečení.
+async fn security_trusted_devices(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let actor = match require_account(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(move || {
+        let account = match load_account(&state, &actor) {
+            Ok(account) => account,
+            Err(response) => return response,
+        };
+        match state
+            .db
+            .list_admin_trusted_devices(&account.email, now_secs())
+        {
+            Ok(devices) => json_response(
+                StatusCode::OK,
+                json!({
+                    "data": devices.iter().map(|d| json!({
+                        "id": d.id,
+                        "label": d.label,
+                        "created_at": d.created_at,
+                        "expires_at": d.expires_at,
+                        "last_used_at": d.last_used_at,
+                    })).collect::<Vec<_>>(),
+                    "ttl_days": state.config.admin_trusted_device_ttl_days,
+                }),
+            ),
+            Err(err) => {
+                tracing::error!(%err, "čtení důvěryhodných zařízení selhalo");
+                error_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal error")
+            }
+        }
+    })
+    .await
+}
+
+/// POST /dashboard/api/security/trusted-devices/revoke {id}
+/// – odvolá jedno vlastní důvěryhodné zařízení. Cookie
+/// odvolaného prohlížeče pak při dalším přihlášení
+/// neplatí a smaže se.
+async fn security_trusted_device_revoke(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let actor = match require_account(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let Some(id) = parse_body(&body).id else {
+        return error_response(StatusCode::BAD_REQUEST, "Chybí id zařízení.");
+    };
+    blocking(move || {
+        let account = match load_account(&state, &actor) {
+            Ok(account) => account,
+            Err(response) => return response,
+        };
+        match state.db.revoke_admin_trusted_device(&account.email, id) {
+            Ok(true) => {
+                audit(
+                    &state,
+                    &actor,
+                    "admin_trusted_device_revoked",
+                    &format!("id={id}"),
+                );
+                json_response(StatusCode::OK, json!({ "ok": true }))
+            }
+            Ok(false) => error_response(StatusCode::NOT_FOUND, "Zařízení neexistuje."),
+            Err(err) => {
+                tracing::error!(%err, "odvolání důvěryhodného zařízení selhalo");
+                error_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal error")
+            }
+        }
+    })
+    .await
+}
+
+/// POST /dashboard/api/security/trusted-devices/revoke-all
+/// – odvolá všechna vlastní důvěryhodná zařízení a smaže
+/// cookie tohoto prohlížeče.
+async fn security_trusted_devices_revoke_all(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let actor = match require_account(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    blocking(move || {
+        let account = match load_account(&state, &actor) {
+            Ok(account) => account,
+            Err(response) => return response,
+        };
+        match state.db.revoke_all_admin_trusted_devices(&account.email) {
+            Ok(count) => {
+                audit(
+                    &state,
+                    &actor,
+                    "admin_trusted_devices_revoked_all",
+                    &format!("count={count}"),
+                );
+                with_set_cookie(
+                    json_response(StatusCode::OK, json!({ "ok": true, "revoked": count })),
+                    clear_trusted_cookie(&state),
+                )
+            }
+            Err(err) => {
+                tracing::error!(%err, "odvolání důvěryhodných zařízení selhalo");
+                error_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal error")
+            }
+        }
     })
     .await
 }
@@ -1995,7 +2430,7 @@ async fn security_password(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let actor = match require_staff(&state, &headers) {
+    let actor = match require_account(&state, &headers) {
         Ok(actor) => actor,
         Err(response) => return response,
     };
@@ -2030,8 +2465,16 @@ async fn security_password(
         match state.db.update_admin_password(&account.email, &hash) {
             Ok(()) => {
                 tracing::info!(email = %account.email, "admin heslo změněno");
-                audit(&state, &actor, "admin_password_change", "");
-                json_response(StatusCode::OK, json!({ "ok": true }))
+                audit(
+                    &state,
+                    &actor,
+                    "admin_password_change",
+                    "důvěryhodná zařízení zneplatněna",
+                );
+                with_set_cookie(
+                    json_response(StatusCode::OK, json!({ "ok": true })),
+                    clear_trusted_cookie(&state),
+                )
             }
             Err(err) => {
                 tracing::error!(%err, "uložení admin hesla selhalo");
@@ -2045,7 +2488,7 @@ async fn security_password(
 /// POST /dashboard/api/security/totp/enable – vygeneruje secret
 /// (zatím nepotvrzený) a vrátí ho s otpauth URI a QR SVG.
 async fn security_totp_enable(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let actor = match require_staff(&state, &headers) {
+    let actor = match require_account(&state, &headers) {
         Ok(actor) => actor,
         Err(response) => return response,
     };
@@ -2093,7 +2536,7 @@ async fn security_totp_confirm(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let actor = match require_staff(&state, &headers) {
+    let actor = match require_account(&state, &headers) {
         Ok(actor) => actor,
         Err(response) => return response,
     };
@@ -2118,9 +2561,12 @@ async fn security_totp_confirm(
             Ok(()) => {
                 tracing::info!(email = %account.email, "2FA pro admin dashboard zapnuto");
                 audit(&state, &actor, "admin_2fa_enabled", "");
-                json_response(
-                    StatusCode::OK,
-                    json!({ "ok": true, "recovery_codes": codes }),
+                with_set_cookie(
+                    json_response(
+                        StatusCode::OK,
+                        json!({ "ok": true, "recovery_codes": codes }),
+                    ),
+                    clear_trusted_cookie(&state),
                 )
             }
             Err(err) => {
@@ -2138,7 +2584,7 @@ async fn security_totp_disable(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let actor = match require_staff(&state, &headers) {
+    let actor = match require_account(&state, &headers) {
         Ok(actor) => actor,
         Err(response) => return response,
     };
@@ -2156,14 +2602,22 @@ async fn security_totp_disable(
         if !admin_auth::verify_password(&password, &account.password_hash) {
             return error_response(StatusCode::UNAUTHORIZED, "Heslo nesouhlasí.");
         }
-        if !verify_second_factor(&state, &account, &code) {
+        if verify_second_factor(&state, &account, &code) == SecondFactor::Invalid {
             return error_response(StatusCode::UNAUTHORIZED, "Neplatný kód.");
         }
         match state.db.disable_admin_totp(&account.email) {
             Ok(()) => {
                 tracing::info!(email = %account.email, "2FA pro admin dashboard vypnuto");
-                audit(&state, &actor, "admin_2fa_disabled", "");
-                json_response(StatusCode::OK, json!({ "ok": true }))
+                audit(
+                    &state,
+                    &actor,
+                    "admin_2fa_disabled",
+                    "důvěryhodná zařízení zneplatněna",
+                );
+                with_set_cookie(
+                    json_response(StatusCode::OK, json!({ "ok": true })),
+                    clear_trusted_cookie(&state),
+                )
             }
             Err(err) => {
                 tracing::error!(%err, "vypnutí 2FA selhalo");
@@ -2183,7 +2637,7 @@ async fn security_recovery_regenerate(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let actor = match require_staff(&state, &headers) {
+    let actor = match require_account(&state, &headers) {
         Ok(actor) => actor,
         Err(response) => return response,
     };
@@ -2198,7 +2652,9 @@ async fn security_recovery_regenerate(
         if !admin_auth::verify_password(&password, &account.password_hash) {
             return error_response(StatusCode::UNAUTHORIZED, "Heslo nesouhlasí.");
         }
-        if account.totp_enabled && !verify_second_factor(&state, &account, &code) {
+        if account.totp_enabled
+            && verify_second_factor(&state, &account, &code) == SecondFactor::Invalid
+        {
             return error_response(StatusCode::UNAUTHORIZED, "Neplatný kód.");
         }
         let (codes, hashes_json) = new_recovery_codes_json();
@@ -2275,7 +2731,7 @@ async fn security_accounts_invite(
     let Some(role) = parsed.role.as_deref().and_then(AdminRole::parse) else {
         return error_response(
             StatusCode::BAD_REQUEST,
-            "Role musí být admin, nebo moderator.",
+            "Role musí být admin, moderator, nebo town_operator.",
         );
     };
     if !admin_auth::valid_email(&email) {
@@ -2358,7 +2814,7 @@ async fn security_accounts_role(
     let Some(role) = parsed.role.as_deref().and_then(AdminRole::parse) else {
         return error_response(
             StatusCode::BAD_REQUEST,
-            "Role musí být admin, nebo moderator.",
+            "Role musí být admin, moderator, nebo town_operator.",
         );
     };
     if email == actor.actor {
@@ -2946,6 +3402,18 @@ pub fn router() -> Router<AppState> {
             post(security_accounts_delete),
         )
         .route("/api/security/password", post(security_password))
+        .route(
+            "/api/security/trusted-devices",
+            get(security_trusted_devices),
+        )
+        .route(
+            "/api/security/trusted-devices/revoke",
+            post(security_trusted_device_revoke),
+        )
+        .route(
+            "/api/security/trusted-devices/revoke-all",
+            post(security_trusted_devices_revoke_all),
+        )
         .route("/api/security/totp/enable", post(security_totp_enable))
         .route("/api/security/totp/confirm", post(security_totp_confirm))
         .route("/api/security/totp/disable", post(security_totp_disable))

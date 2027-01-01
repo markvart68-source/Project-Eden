@@ -39,7 +39,8 @@ use serde_json::{Value, json};
 
 use super::common::{blocking, now_ms, now_secs};
 use super::dashboard::{
-    admin_actor, admin_unauthorized, audit, cookie_value, is_admin, require_full_admin,
+    admin_actor, admin_unauthorized, audit, can_access_towns, cookie_value, is_admin,
+    require_full_admin, require_town_access, require_town_write,
 };
 use crate::app::AppState;
 use crate::config::Config;
@@ -225,6 +226,25 @@ async fn general_statistics(State(state): State<AppState>, headers: HeaderMap) -
     .into_response()
 }
 
+/// GET /dashboard/api/queue-stats – doménové fronty
+/// požadavků (viz `request_queues`): aktivní, čekající,
+/// odmítnuté, timeouty a průměr/max čekání a zpracování
+/// podle domény. Jen admin/moderátor jako ostatní
+/// statistiky; jen počty a časy, žádná citlivá data.
+/// Endpoint sám frontou neprochází, aby šel přečíst
+/// i při přetížení.
+async fn queue_stats(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    axum::Json(json!({
+        "success": true,
+        "data": state.request_queues.snapshot(),
+        "timestamp": now_ms(),
+    }))
+    .into_response()
+}
+
 async fn general_start(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let actor = match require_full_admin(&state, &headers) {
         Ok(actor) => actor,
@@ -268,16 +288,40 @@ async fn event_set(State(state): State<AppState>, headers: HeaderMap, body: Byte
 }
 
 fn event_status_json(state: &AppState) -> Response {
-    let lobby_time = state.lobby_time.load(Ordering::Relaxed);
+    let now = now_secs();
+    let restore = &state.event_restore;
+    let restore_active = restore.is_active(now);
+    // Efektivní herní čas: aktivní restore se počítá
+    // čerstvě z referenčního času a offsetu.
+    let lobby_time = if restore_active {
+        restore.event_time_ms(now_ms())
+    } else {
+        state.lobby_time.load(Ordering::Relaxed)
+    };
     let manual = state.manual_lobby_time.load(Ordering::Relaxed);
     let active_schedule_id = state.active_schedule_id.load(Ordering::Relaxed);
+    let effective_source = if restore_active {
+        "restore"
+    } else if active_schedule_id != 0 {
+        "schedule"
+    } else if manual != 0 {
+        "manual"
+    } else {
+        "now"
+    };
     axum::Json(json!({
         "lobbyTime": lobby_time,
-        "eventName": event_name_for(lobby_time),
+        "eventName": if restore_active && !restore.name.is_empty() {
+            json!(restore.name)
+        } else {
+            json!(event_name_for(lobby_time))
+        },
         "manualLobbyTime": manual,
         "manualEventName": event_name_for(manual),
         "activeScheduleId": if active_schedule_id == 0 { Value::Null } else { json!(active_schedule_id) },
-        "overridden": active_schedule_id != 0,
+        "overridden": restore_active || active_schedule_id != 0,
+        "effectiveSource": effective_source,
+        "restore": restore.status_json(now, state.mods.eden_title_screen_active()),
     }))
     .into_response()
 }
@@ -359,12 +403,28 @@ async fn event_schedules_list(State(state): State<AppState>, headers: HeaderMap)
                 let lobby_time = state.lobby_time.load(Ordering::Relaxed);
                 let manual = state.manual_lobby_time.load(Ordering::Relaxed);
                 let active_schedule_id = state.active_schedule_id.load(Ordering::Relaxed);
+                let restore_active = state.event_restore.is_active(now);
                 axum::Json(json!({
                     "schedules": schedules.iter().map(|s| schedule_json(s, now)).collect::<Vec<_>>(),
-                    "lobbyTime": lobby_time,
+                    "lobbyTime": if restore_active {
+                        state.event_restore.event_time_ms(now_ms())
+                    } else {
+                        lobby_time
+                    },
                     "eventName": event_name_for(lobby_time),
                     "manualLobbyTime": manual,
                     "activeScheduleId": if active_schedule_id == 0 { Value::Null } else { json!(active_schedule_id) },
+                    "effectiveSource": if restore_active {
+                        "restore"
+                    } else if active_schedule_id != 0 {
+                        "schedule"
+                    } else if manual != 0 {
+                        "manual"
+                    } else {
+                        "now"
+                    },
+                    "restore": state.event_restore
+                        .status_json(now, state.mods.eden_title_screen_active()),
                 }))
                 .into_response()
             }
@@ -611,6 +671,9 @@ async fn users_get(State(state): State<AppState>, headers: HeaderMap, body: Byte
                         "Whitelisted": a.is_some_and(|a| a.whitelisted),
                         "ApprovalStatus": a.map(|a| a.approval_status.clone())
                             .unwrap_or_else(|| "approved".to_owned()),
+                        "TosVersion": a.and_then(|a| a.tos_version.clone()),
+                        "AvatarStatus": a.map(|a| a.avatar_status.clone())
+                            .unwrap_or_else(|| "approved".to_owned()),
                     })
                 })
                 .collect();
@@ -753,6 +816,10 @@ fn access_json(access: &crate::db::PlayerAccess) -> Value {
         "approvalStatus": access.approval_status,
         "moderatedBy": access.moderated_by,
         "moderatedAt": access.moderated_at,
+        "tosVersion": access.tos_version,
+        "tosAcceptedAt": access.tos_accepted_at,
+        "avatarStatus": access.avatar_status,
+        "avatarUpdatedAt": access.avatar_updated_at,
     })
 }
 
@@ -1232,6 +1299,158 @@ async fn users_repair(State(state): State<AppState>, headers: HeaderMap, body: B
     .await
 }
 
+/// GET /dashboard/api/avatars/moderation – fronta avatarů
+/// čekajících na schválení (veřejný režim): jméno +
+/// MayhemId + čas uploadu, bez e-mailů/tokenů. Admin
+/// i moderátor (town operator ne – avatary nejsou města).
+async fn avatars_moderation_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    blocking(move || {
+        let access = state.db.all_player_access().unwrap_or_default();
+        let mut pending = Vec::new();
+        for entry in access.iter().filter(|a| a.avatar_status == "pending") {
+            if !crate::avatar::has_pending_avatar(&state.config.data_directory, &entry.mayhem_id) {
+                continue;
+            }
+            let username = state
+                .db
+                .user_by_mayhem_id(&entry.mayhem_id)
+                .ok()
+                .flatten()
+                .and_then(|u| u.user_name);
+            pending.push(json!({
+                "mayhemId": entry.mayhem_id,
+                "username": username,
+                "avatarStatus": entry.avatar_status,
+                "uploadedAt": entry.avatar_updated_at,
+            }));
+        }
+        axum::Json(json!({
+            "success": true,
+            "publicModeEnabled": state.config.public_mode_enabled,
+            "avatarModerationEnabled": state.config.public_avatar_moderation_enabled,
+            "pending": pending,
+        }))
+        .into_response()
+    })
+    .await
+}
+
+/// GET /dashboard/api/avatars/pending?mayhemId=… – náhled
+/// avataru čekajícího na schválení (čtvercové PNG) jen pro
+/// staff; hráčům se pending avatar nikdy neservíruje.
+async fn avatars_pending_image(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<MayhemQuery>,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let Some(mayhem_id) = query.mayhem_id.filter(|id| safe_mayhem_id(id)) else {
+        return (StatusCode::BAD_REQUEST, "Invalid mayhemId").into_response();
+    };
+    blocking(move || {
+        let Some((path, kind)) =
+            crate::avatar::existing_pending_avatar(&state.config.data_directory, &mayhem_id)
+        else {
+            return (StatusCode::NOT_FOUND, "No pending avatar").into_response();
+        };
+        let Ok(bytes) = std::fs::read(&path) else {
+            return (StatusCode::NOT_FOUND, "No pending avatar").into_response();
+        };
+        match crate::avatar::square_avatar_png(&bytes, kind, 256) {
+            Some(png) => (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "image/png".to_owned()),
+                    (header::CACHE_CONTROL, "no-store".to_owned()),
+                ],
+                png,
+            )
+                .into_response(),
+            None => (StatusCode::UNPROCESSABLE_ENTITY, "Avatar cannot be decoded").into_response(),
+        }
+    })
+    .await
+}
+
+/// POST /dashboard/api/avatars/moderation
+/// {mayhemId, action: approve|reject, reason?} – schválení
+/// pending avataru (přesune se na místo schváleného) nebo
+/// zamítnutí (pending i dosavadní avatar se smažou a hráč
+/// dostane výchozí avatar). `reason: "content_violation"`
+/// se audituje jako `avatar_content_violation`, jinak
+/// `avatar_rejected`; schválení jako
+/// `avatar_upload_approved`. Admin i moderátor.
+async fn avatars_moderation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let actor = admin_actor(&state, &headers);
+    let body = json_body(&body);
+    let Some(mayhem_id) = str_field(&body, "mayhemId").filter(|id| safe_mayhem_id(id)) else {
+        return (StatusCode::BAD_REQUEST, "Invalid mayhemId").into_response();
+    };
+    let Some(action) =
+        str_field(&body, "action").filter(|v| matches!(v.as_str(), "approve" | "reject"))
+    else {
+        return (StatusCode::BAD_REQUEST, "Invalid action (approve|reject)").into_response();
+    };
+    let content_violation = str_field(&body, "reason").as_deref() == Some("content_violation");
+    blocking(move || {
+        if !crate::avatar::has_pending_avatar(&state.config.data_directory, &mayhem_id) {
+            return (StatusCode::NOT_FOUND, "No pending avatar").into_response();
+        }
+        let (status, audit_action) = if action == "approve" {
+            if !crate::avatar::approve_pending_avatar(&state.config.data_directory, &mayhem_id) {
+                return (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response();
+            }
+            ("approved", "avatar_upload_approved")
+        } else {
+            crate::avatar::delete_pending_avatar(&state.config.data_directory, &mayhem_id);
+            // Zamítnutí = výchozí avatar: smaže se i dosavadní.
+            crate::avatar::delete_avatar(&state.config.data_directory, &mayhem_id);
+            (
+                "rejected",
+                if content_violation {
+                    "avatar_content_violation"
+                } else {
+                    "avatar_rejected"
+                },
+            )
+        };
+        match state
+            .db
+            .set_avatar_moderation(&mayhem_id, status, &actor.actor, now_secs())
+        {
+            Ok(Some(access)) => {
+                audit(
+                    &state,
+                    &actor,
+                    audit_action,
+                    &format!("mayhemId={mayhem_id} mode=moderation"),
+                );
+                let mut out = access_json(&access);
+                out["success"] = json!(true);
+                axum::Json(out).into_response()
+            }
+            Ok(None) => (StatusCode::BAD_REQUEST, "Invalid status").into_response(),
+            Err(err) => {
+                tracing::error!(%err, "dashboard avatars/moderation selhal");
+                (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response()
+            }
+        }
+    })
+    .await
+}
+
 /// Cíl hromadné akce: všichni hráči, nebo vybraný seznam
 /// MayhemId. Validace: `confirm` musí být true (potvrzení
 /// v UI i pro API klienty), seznam nesmí být prázdný, max
@@ -1486,6 +1705,150 @@ async fn logins_list(
             }
         },
     )
+    .await
+}
+
+/// GET /dashboard/api/users/device-sessions?mayhemId=...&limit=200
+/// Přehled zařízení/session hráčů (session-conflict
+/// model): jen krátký otisk zařízení, zdroj identifikátoru,
+/// časy, příznak konfliktu a odvolání – nikdy
+/// advertisingId, IP ani token. Jen staff (admin/
+/// moderátor); town operator účty hráčů nevidí.
+async fn users_device_sessions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<LoginsQuery>,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let limit = query.limit.unwrap_or(200);
+    let mayhem_id = query.mayhem_id.filter(|id| !id.is_empty());
+    blocking(move || {
+        match state
+            .db
+            .list_player_device_sessions(mayhem_id.as_deref(), limit)
+        {
+            Ok(devices) => {
+                let now = now_secs();
+                axum::Json(json!({
+                    "data": devices.iter().map(|d| json!({
+                        "id": d.id,
+                        "mayhemId": d.mayhem_id,
+                        "userId": d.user_id,
+                        "fingerprint": &d.device_hash[..8.min(d.device_hash.len())],
+                        "source": d.source,
+                        "firstSeenAt": d.first_seen_at,
+                        "lastSeenAt": d.last_seen_at,
+                        "loginCount": d.login_count,
+                        "conflict": d.conflict,
+                        "conflictAt": d.conflict_at,
+                        "revokedAt": d.revoked_at,
+                        "active": d.revoked_at.is_none()
+                            && d.last_seen_at
+                                >= now - crate::db::PLAYER_DEVICE_CONFLICT_WINDOW_SECS,
+                    })).collect::<Vec<_>>(),
+                    "conflictWindowSecs":
+                        crate::db::PLAYER_DEVICE_CONFLICT_WINDOW_SECS,
+                }))
+                .into_response()
+            }
+            Err(err) => {
+                tracing::error!(%err, "čtení zařízení hráčů selhalo");
+                (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response()
+            }
+        }
+    })
+    .await
+}
+
+/// POST /dashboard/api/users/logout-others
+/// {mayhemId, keepDeviceId?} – odhlásí ostatní zařízení
+/// hráče: access token i code se zrotují (staré přestanou
+/// platit všude, herní session skončí) a evidovaná
+/// zařízení se označí odvolaná kromě volitelně
+/// ponechaného. Protože hráč má jeden sdílený token,
+/// i ponechané zařízení se musí přihlásit znovu – nové
+/// přihlášení ho v evidenci znovu aktivuje. Admin
+/// i moderátor jako rotace tokenu.
+async fn users_logout_others(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let actor = admin_actor(&state, &headers);
+    let body = json_body(&body);
+    let Some(mayhem_id) = str_field(&body, "mayhemId").filter(|id| safe_mayhem_id(id)) else {
+        return (StatusCode::BAD_REQUEST, "Invalid mayhemId").into_response();
+    };
+    let keep_device_id = i64_field(&body, "keepDeviceId");
+    blocking(move || {
+        let user = match state.db.user_by_mayhem_id(&mayhem_id) {
+            Ok(Some(user)) => user,
+            Ok(None) => {
+                return (StatusCode::NOT_FOUND, "No user found with that mayhemId").into_response();
+            }
+            Err(err) => {
+                tracing::error!(%err, "dashboard users/logout-others selhal");
+                return (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response();
+            }
+        };
+        // Ponechané zařízení musí patřit hráči; ověřit
+        // před rotací, ať neplatné id token nezrotuje.
+        if let Some(keep) = keep_device_id {
+            match state.db.list_player_device_sessions(Some(&mayhem_id), 1000) {
+                Ok(devices) if devices.iter().any(|d| d.id == keep) => {}
+                Ok(_) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        "keepDeviceId does not belong to this player",
+                    )
+                        .into_response();
+                }
+                Err(err) => {
+                    tracing::error!(%err, "dashboard users/logout-others selhal");
+                    return (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response();
+                }
+            }
+        }
+        if super::common::rotate_player_credentials(&state, &user).is_none() {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response();
+        }
+        let revoked =
+            match state
+                .db
+                .revoke_player_device_sessions(&mayhem_id, keep_device_id, now_secs())
+            {
+                Ok(Some(revoked)) => revoked,
+                Ok(None) => 0,
+                Err(err) => {
+                    tracing::error!(%err, "odvolání zařízení hráče selhalo");
+                    0
+                }
+            };
+        audit(
+            &state,
+            &actor,
+            "user_logout_others",
+            &format!(
+                "mayhemId={mayhem_id} keepDeviceId={} revoked={revoked}",
+                keep_device_id
+                    .map(|id| id.to_string())
+                    .unwrap_or_else(|| "-".to_owned())
+            ),
+        );
+        axum::Json(json!({
+            "success": true,
+            "mayhemId": mayhem_id,
+            "keepDeviceId": keep_device_id,
+            "revokedDevices": revoked,
+            "message": "Other devices logged out; the player must log in again.",
+        }))
+        .into_response()
+    })
     .await
 }
 
@@ -1888,6 +2251,7 @@ pub(super) fn apply_currency_update(
             state.config.town_backup_max_age_days,
             crate::town_history::TownVersionSource::CurrencyEditor,
             state.config.town_history_limits(),
+            state.config.town_quarantine_enabled,
         )
         .map_err(|response| {
             // write_town_file vrací textové chyby importu;
@@ -2286,6 +2650,7 @@ pub(super) fn apply_town_editor_update(
         state.config.town_backup_max_age_days,
         crate::town_history::TownVersionSource::TownEditor,
         state.config.town_history_limits(),
+        state.config.town_quarantine_enabled,
     )
     .map_err(|response| {
         let status = response.status();
@@ -2315,7 +2680,7 @@ async fn savefiles_town_editor(
     headers: HeaderMap,
     Query(query): Query<MayhemQuery>,
 ) -> Response {
-    if !is_admin(&state, &headers) {
+    if !can_access_towns(&state, &headers) {
         return admin_unauthorized();
     }
     let Some(mayhem_id) = query.mayhem_id else {
@@ -2340,7 +2705,7 @@ async fn savefiles_town_editor_update(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if !is_admin(&state, &headers) {
+    if !can_access_towns(&state, &headers) {
         return admin_unauthorized();
     }
     let actor = admin_actor(&state, &headers);
@@ -2390,33 +2755,61 @@ async fn savefiles_town_editor_update(
 }
 
 async fn savefiles_get(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    if !is_admin(&state, &headers) {
-        return admin_unauthorized();
-    }
+    // Staff i town operator; town operator ale bez
+    // e-mailů a donutů (jen jméno + MayhemId pro města).
+    let actor = match require_town_access(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let town_only = actor.is_town_operator();
     let (page, page_size, query) = paging(&json_body(&body));
-    blocking(move || match state.db.list_users(page, page_size, &query) {
-        Ok(rows) => {
-            let data: Vec<Value> = rows
-                .iter()
-                .map(|u| {
-                    let donuts = currency_path(&state, u)
-                        .map(|path| {
-                            crate::currency_store::peek_balance(&path, state.config.starting_donuts)
-                        })
-                        .unwrap_or(state.config.starting_donuts);
-                    json!({
-                        "UserName": u.user_name,
-                        "UserEmail": u.user_email,
-                        "MayhemId": u.mayhem_id,
-                        "DonutCount": donuts,
-                    })
-                })
-                .collect();
-            axum::Json(json!({"data": data})).into_response()
+    blocking(move || {
+        if town_only {
+            // Town operator: jen jméno + MayhemId a hledání
+            // bez e-mailů (list_towns), žádné donuty.
+            return match state.db.list_towns(page, page_size, &query) {
+                Ok(rows) => axum::Json(json!({
+                    "data": rows.iter().map(|(mayhem_id, user_name)| json!({
+                        "UserName": user_name,
+                        "UserEmail": Value::Null,
+                        "MayhemId": mayhem_id,
+                        "DonutCount": Value::Null,
+                    })).collect::<Vec<_>>(),
+                }))
+                .into_response(),
+                Err(err) => {
+                    tracing::error!(%err, "dashboard savefiles/get (town) selhal");
+                    (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response()
+                }
+            };
         }
-        Err(err) => {
-            tracing::error!(%err, "dashboard savefiles/get selhal");
-            (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response()
+        match state.db.list_users(page, page_size, &query) {
+            Ok(rows) => {
+                let data: Vec<Value> = rows
+                    .iter()
+                    .map(|u| {
+                        let donuts = currency_path(&state, u)
+                            .map(|path| {
+                                crate::currency_store::peek_balance(
+                                    &path,
+                                    state.config.starting_donuts,
+                                )
+                            })
+                            .unwrap_or(state.config.starting_donuts);
+                        json!({
+                            "UserName": u.user_name,
+                            "UserEmail": u.user_email,
+                            "MayhemId": u.mayhem_id,
+                            "DonutCount": donuts,
+                        })
+                    })
+                    .collect();
+                axum::Json(json!({"data": data})).into_response()
+            }
+            Err(err) => {
+                tracing::error!(%err, "dashboard savefiles/get selhal");
+                (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response()
+            }
         }
     })
     .await
@@ -2485,6 +2878,7 @@ pub fn validate_town_bytes(bytes: &[u8]) -> Result<(), Response> {
 /// jakémkoli selhání zůstává původní město beze změny.
 /// Vrací cestu k záloze, pokud původní město existovalo
 /// a nebylo prázdné.
+#[allow(clippy::too_many_arguments)]
 pub fn write_town_file(
     path: &Path,
     bytes: &Bytes,
@@ -2493,6 +2887,7 @@ pub fn write_town_file(
     backup_max_age_days: u32,
     source: crate::town_history::TownVersionSource,
     history_limits: Option<crate::town_history::TownHistoryLimits>,
+    quarantine_enabled: bool,
 ) -> Result<Option<PathBuf>, Response> {
     validate_town_bytes(bytes)?;
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -2505,6 +2900,14 @@ pub fn write_town_file(
         tracing::error!(%err, what, "import města selhal");
         (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response()
     };
+    // Karanténa (dávka 6): poškozené současné město se před
+    // přepsáním zkopíruje do `<město>.quarantine/` s důvodem
+    // a hashem; když karanténa selže, přepsání se neprovede
+    // (poškozené město se nikdy tiše nepřepíše).
+    if quarantine_enabled {
+        crate::town_safety::quarantine_unparseable_current(path, source.as_str())
+            .map_err(|err| internal(err, "karanténa poškozeného města"))?;
+    }
     // Záloha původního města (jen neprázdného) před přepsáním
     // + úklid starších kopií podle stropů z konfigurace.
     let backup = crate::town_backup::backup_town_file(path, backup_keep, backup_max_age_days)
@@ -2552,7 +2955,7 @@ async fn savefiles_upload(
     headers: HeaderMap,
     multipart: Multipart,
 ) -> Response {
-    let actor = match require_full_admin(&state, &headers) {
+    let actor = match require_town_write(&state, &headers) {
         Ok(actor) => actor,
         Err(response) => return response,
     };
@@ -2584,6 +2987,7 @@ async fn savefiles_upload(
             state.config.town_backup_max_age_days,
             crate::town_history::TownVersionSource::Import,
             state.config.town_history_limits(),
+            state.config.town_quarantine_enabled,
         ) {
             Ok(backup) => {
                 let backup_name = backup
@@ -2616,7 +3020,7 @@ async fn savefiles_export(
     headers: HeaderMap,
     Query(query): Query<MayhemQuery>,
 ) -> Response {
-    if !is_admin(&state, &headers) {
+    if !can_access_towns(&state, &headers) {
         return admin_unauthorized();
     }
     let actor = admin_actor(&state, &headers);
@@ -2656,7 +3060,7 @@ async fn savefiles_town_analysis(
     headers: HeaderMap,
     Query(query): Query<MayhemQuery>,
 ) -> Response {
-    if !is_admin(&state, &headers) {
+    if !can_access_towns(&state, &headers) {
         return admin_unauthorized();
     }
     let Some(mayhem_id) = query.mayhem_id else {
@@ -2723,6 +3127,32 @@ async fn savefiles_delete(
         if !dir.exists() {
             return (StatusCode::INTERNAL_SERVER_ERROR, "Land not found").into_response();
         }
+        // Dávka 6: adresář hráče se nesmaže, dokud v něm
+        // leží karanténa nebo chráněné verze a dokud má
+        // hráč pending položky – admin je musí nejdřív
+        // výslovně vyřešit (obnovit/smazat/schválit/zamítnout).
+        let town_path = state
+            .db
+            .user_by_mayhem_id(&mayhem_id)
+            .ok()
+            .flatten()
+            .and_then(|user| land_path(&state, &user))
+            .unwrap_or_else(|| dir.join(format!("{mayhem_id}.land")));
+        let quarantine = crate::town_safety::list_quarantine(&town_path).len();
+        let protected = crate::town_safety::protected_town_versions(&town_path);
+        let pending = crate::town_safety::list_pending(&state.config.data_directory)
+            .iter()
+            .filter(|entry| entry.mayhem_id == mayhem_id)
+            .count();
+        if quarantine > 0 || protected > 0 || pending > 0 {
+            return (
+                StatusCode::CONFLICT,
+                format!(
+                    "Town has {quarantine} quarantine entries, {protected} protected versions and {pending} pending uploads; resolve them first"
+                ),
+            )
+                .into_response();
+        }
         match std::fs::remove_dir_all(&dir) {
             Ok(()) => {
                 state.town_cache.invalidate(&mayhem_id);
@@ -2767,6 +3197,7 @@ pub(super) fn town_history_state(state: &AppState, user: &UserRecord) -> Value {
                         "sizeBytes": version.size_bytes,
                         "source": version.source.as_str(),
                         "legacyBackup": version.legacy_backup,
+                        "protected": crate::town_safety::is_protected(&version.path),
                         "isCurrent": !current.is_empty()
                             && version.is_current(current.len() as u64, &hash),
                     })
@@ -2864,6 +3295,17 @@ pub(super) fn apply_town_history_restore(
             }
         });
     }
+    // Karanténa poškozeného současného města před obnovou
+    // (dávka 6); při selhání karantény se neobnovuje.
+    if state.config.town_quarantine_enabled
+        && let Err(err) = crate::town_safety::quarantine_unparseable_current(&path, "restore")
+    {
+        tracing::error!(%err, "karanténa města před obnovou verze selhala");
+        return Err(currency_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal error",
+        ));
+    }
     // `.bak` záloha současného města jako u importu;
     // verze `pre_restore` vzniká uvnitř restore_version.
     let backup = crate::town_backup::backup_town_file(
@@ -2918,7 +3360,7 @@ async fn savefiles_town_history(
     headers: HeaderMap,
     Query(query): Query<MayhemQuery>,
 ) -> Response {
-    if !is_admin(&state, &headers) {
+    if !can_access_towns(&state, &headers) {
         return admin_unauthorized();
     }
     let Some(mayhem_id) = query.mayhem_id else {
@@ -2945,7 +3387,7 @@ async fn savefiles_town_history_restore(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let actor = match require_full_admin(&state, &headers) {
+    let actor = match require_town_write(&state, &headers) {
         Ok(actor) => actor,
         Err(response) => return response,
     };
@@ -2985,6 +3427,456 @@ async fn savefiles_town_history_restore(
                 axum::Json(history_state).into_response()
             }
             Err(response) => response,
+        }
+    })
+    .await
+}
+
+// --- Karanténa, pending fronta, chráněné verze (dávka 6) ---
+
+/// Přehled karantény a pending fronty pro dashboard.
+/// Obsah měst se nikdy neposílá, jen metadata a hashe.
+fn town_safety_state(state: &AppState) -> Value {
+    let quarantine = crate::town_safety::list_all_quarantine(&state.config.data_directory)
+        .into_iter()
+        .map(|(mayhem_id, entry)| {
+            // Platnost pro tlačítko obnovy: jen když jde
+            // obsah dekódovat a vejde se do limitu.
+            let valid = entry.size_bytes > 0
+                && entry.size_bytes <= crate::town_store::MAX_TOWN_BYTES as u64
+                && std::fs::read(&entry.path)
+                    .map(|bytes| crate::town_store::validate_town(&bytes).is_ok())
+                    .unwrap_or(false);
+            json!({
+                "mayhemId": mayhem_id,
+                "id": entry.id,
+                "reason": entry.reason.as_str(),
+                "createdAtMs": entry.created_at_ms,
+                "sizeBytes": entry.size_bytes,
+                "sha256": entry.sha256,
+                "source": entry.source,
+                "detail": entry.detail,
+                "valid": valid,
+            })
+        })
+        .collect::<Vec<Value>>();
+    let pending = crate::town_safety::list_pending(&state.config.data_directory)
+        .into_iter()
+        .map(|entry| {
+            // Změnilo se současné město od zařazení?
+            let current_hash = state
+                .db
+                .user_by_mayhem_id(&entry.mayhem_id)
+                .ok()
+                .flatten()
+                .and_then(|user| land_path(state, &user))
+                .and_then(|path| std::fs::read(path).ok())
+                .filter(|bytes| !bytes.is_empty())
+                .map(|bytes| crate::town_safety::sha256_hex(&bytes));
+            let current_changed = match (&entry.base_hash, &current_hash) {
+                (Some(base), Some(current)) => base != current,
+                (None, Some(_)) => true,
+                _ => false,
+            };
+            json!({
+                "id": entry.id,
+                "mayhemId": entry.mayhem_id,
+                "source": entry.source.as_str(),
+                "createdAtMs": entry.created_at_ms,
+                "expiresAtMs": entry.expires_at_ms,
+                "sizeBytes": entry.size_bytes,
+                "sha256": entry.sha256,
+                "baseHash": entry.base_hash,
+                "currentHash": current_hash,
+                "currentChanged": current_changed,
+            })
+        })
+        .collect::<Vec<Value>>();
+    json!({
+        "success": true,
+        "quarantine": quarantine,
+        "pending": pending,
+        "config": {
+            "quarantineEnabled": state.config.town_quarantine_enabled,
+            "publicUploadRequireApproval": state.config.public_town_upload_require_approval,
+            "gameConflictPendingEnabled": state.config.town_pending_game_conflict_enabled,
+            "pendingMaxPerPlayer": state.config.town_pending_max_per_player,
+            "pendingMaxTotal": state.config.town_pending_max_total,
+            "pendingMaxTotalMb": state.config.town_pending_max_total_mb,
+            "pendingTtlDays": state.config.town_pending_ttl_days,
+        },
+    })
+}
+
+/// GET /dashboard/api/savefiles/town-safety – přehled
+/// karantény a pending fronty (staff i town operator;
+/// akce níže jen plný admin).
+async fn savefiles_town_safety(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_town_access(&state, &headers) {
+        return response;
+    }
+    blocking(move || axum::Json(town_safety_state(&state)).into_response()).await
+}
+
+fn player_online(state: &AppState, mayhem_id: &str) -> bool {
+    state
+        .sessions
+        .active_sessions()
+        .iter()
+        .any(|s| s.mayhem_id == mayhem_id)
+}
+
+fn online_confirmation_error() -> Response {
+    (
+        StatusCode::CONFLICT,
+        axum::Json(json!({
+            "success": false,
+            "error": "Player is online; the game client may overwrite the town on the next save. Confirm to continue",
+            "needs_confirmation": true,
+            "online": true,
+        })),
+    )
+        .into_response()
+}
+
+/// POST /dashboard/api/savefiles/town-quarantine/restore –
+/// ruční obnovení karanténního města. Jen plný admin
+/// s auditem. Obnovit jde jen platné město (validace přes
+/// town_store); poškozené zůstává v karanténě. Současné
+/// město se před zápisem zálohuje (`.bak` + případná
+/// karanténa poškozeného) a položka se po úspěchu smaže.
+async fn savefiles_town_quarantine_restore(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let actor = match require_full_admin(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let body = json_body(&body);
+    let (Some(mayhem_id), Some(id)) = (str_field(&body, "mayhemId"), str_field(&body, "id")) else {
+        return currency_error(StatusCode::BAD_REQUEST, "No mayhemId/id given");
+    };
+    let confirm_online = body
+        .get("confirmOnline")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    blocking(move || {
+        let user = match state.db.user_by_mayhem_id(&mayhem_id) {
+            Ok(Some(user)) => user,
+            _ => return currency_error(StatusCode::NOT_FOUND, "No such player"),
+        };
+        let Some(path) = land_path(&state, &user) else {
+            return currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error");
+        };
+        let (entry, bytes) = match crate::town_safety::read_quarantine(&path, &id) {
+            Ok(Some(found)) => found,
+            Ok(None) => {
+                return currency_error(StatusCode::NOT_FOUND, "Quarantine entry not found");
+            }
+            Err(err) => {
+                tracing::error!(%err, mayhem_id, id, "čtení karantény selhalo");
+                return currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error");
+            }
+        };
+        if bytes.is_empty() || crate::town_store::validate_town(&bytes).is_err() {
+            return currency_error(
+                StatusCode::BAD_REQUEST,
+                "Quarantined town is not a valid LandMessage and cannot be restored",
+            );
+        }
+        let online = player_online(&state, &mayhem_id);
+        if online && !confirm_online {
+            return online_confirmation_error();
+        }
+        let bytes = Bytes::from(bytes);
+        match write_town_file(
+            &path,
+            &bytes,
+            Some((&state.town_cache, &mayhem_id)),
+            state.config.town_backup_keep,
+            state.config.town_backup_max_age_days,
+            crate::town_history::TownVersionSource::Restore,
+            state.config.town_history_limits(),
+            state.config.town_quarantine_enabled,
+        ) {
+            Ok(backup) => {
+                // Položka se maže až po úspěšném zápisu.
+                crate::town_safety::delete_quarantine(&path, &id).ok();
+                audit(
+                    &state,
+                    &actor,
+                    "town_quarantine_restore",
+                    &format!(
+                        "mayhemId={mayhem_id} id={id} reason={} sha256={} size={} backup={} online={online}",
+                        entry.reason.as_str(),
+                        entry.sha256,
+                        entry.size_bytes,
+                        backup
+                            .as_deref()
+                            .and_then(|p| p.file_name())
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    ),
+                );
+                let mut result = town_safety_state(&state);
+                result["restored"] = json!({"id": id, "mayhemId": mayhem_id});
+                axum::Json(result).into_response()
+            }
+            Err(response) => response,
+        }
+    })
+    .await
+}
+
+/// POST /dashboard/api/savefiles/town-quarantine/delete –
+/// smazání karanténní položky. Jen plný admin s auditem;
+/// automatický úklid karanténu nikdy nemaže.
+async fn savefiles_town_quarantine_delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let actor = match require_full_admin(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let body = json_body(&body);
+    let (Some(mayhem_id), Some(id)) = (str_field(&body, "mayhemId"), str_field(&body, "id")) else {
+        return currency_error(StatusCode::BAD_REQUEST, "No mayhemId/id given");
+    };
+    blocking(move || {
+        let user = match state.db.user_by_mayhem_id(&mayhem_id) {
+            Ok(Some(user)) => user,
+            _ => return currency_error(StatusCode::NOT_FOUND, "No such player"),
+        };
+        let Some(path) = land_path(&state, &user) else {
+            return currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error");
+        };
+        match crate::town_safety::delete_quarantine(&path, &id) {
+            Ok(Some(entry)) => {
+                audit(
+                    &state,
+                    &actor,
+                    "town_quarantine_delete",
+                    &format!(
+                        "mayhemId={mayhem_id} id={id} reason={} sha256={} size={}",
+                        entry.reason.as_str(),
+                        entry.sha256,
+                        entry.size_bytes
+                    ),
+                );
+                axum::Json(town_safety_state(&state)).into_response()
+            }
+            Ok(None) => currency_error(StatusCode::NOT_FOUND, "Quarantine entry not found"),
+            Err(err) => {
+                tracing::error!(%err, mayhem_id, id, "smazání karantény selhalo");
+                currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error")
+            }
+        }
+    })
+    .await
+}
+
+/// POST /dashboard/api/savefiles/town-pending/approve –
+/// schválení pending města. Jen plný admin s auditem;
+/// validace přes town_store a záloha současného města
+/// před zápisem (write_town_file), položka se po
+/// úspěchu smaže z fronty.
+async fn savefiles_town_pending_approve(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let actor = match require_full_admin(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let body = json_body(&body);
+    let Some(id) = str_field(&body, "id") else {
+        return currency_error(StatusCode::BAD_REQUEST, "No id given");
+    };
+    let confirm_online = body
+        .get("confirmOnline")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    blocking(move || {
+        let (entry, bytes) =
+            match crate::town_safety::read_pending(&state.config.data_directory, &id) {
+                Ok(Some(found)) => found,
+                Ok(None) => {
+                    return currency_error(StatusCode::NOT_FOUND, "Pending entry not found");
+                }
+                Err(err) => {
+                    tracing::error!(%err, id, "čtení pending položky selhalo");
+                    return currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error");
+                }
+            };
+        let mayhem_id = entry.mayhem_id.clone();
+        let user = match state.db.user_by_mayhem_id(&mayhem_id) {
+            Ok(Some(user)) => user,
+            _ => return currency_error(StatusCode::NOT_FOUND, "No such player"),
+        };
+        let Some(path) = land_path(&state, &user) else {
+            return currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error");
+        };
+        // Validace dřív, než vznikne záloha současného města.
+        if bytes.is_empty() || crate::town_store::validate_town(&bytes).is_err() {
+            return currency_error(StatusCode::BAD_REQUEST, "Pending town is invalid");
+        }
+        let online = player_online(&state, &mayhem_id);
+        if online && !confirm_online {
+            return online_confirmation_error();
+        }
+        let bytes = Bytes::from(bytes);
+        match write_town_file(
+            &path,
+            &bytes,
+            Some((&state.town_cache, &mayhem_id)),
+            state.config.town_backup_keep,
+            state.config.town_backup_max_age_days,
+            crate::town_history::TownVersionSource::Import,
+            state.config.town_history_limits(),
+            state.config.town_quarantine_enabled,
+        ) {
+            Ok(backup) => {
+                crate::town_safety::delete_pending(&state.config.data_directory, &id).ok();
+                audit(
+                    &state,
+                    &actor,
+                    "town_pending_approve",
+                    &format!(
+                        "mayhemId={mayhem_id} id={id} source={} sha256={} size={} backup={} online={online}",
+                        entry.source.as_str(),
+                        entry.sha256,
+                        entry.size_bytes,
+                        backup
+                            .as_deref()
+                            .and_then(|p| p.file_name())
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    ),
+                );
+                let mut result = town_safety_state(&state);
+                result["approved"] = json!({"id": id, "mayhemId": mayhem_id});
+                axum::Json(result).into_response()
+            }
+            Err(response) => response,
+        }
+    })
+    .await
+}
+
+/// POST /dashboard/api/savefiles/town-pending/reject –
+/// zamítnutí pending města. Jen plný admin s auditem;
+/// současné město se nemění.
+async fn savefiles_town_pending_reject(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let actor = match require_full_admin(&state, &headers) {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let body = json_body(&body);
+    let Some(id) = str_field(&body, "id") else {
+        return currency_error(StatusCode::BAD_REQUEST, "No id given");
+    };
+    blocking(
+        move || match crate::town_safety::delete_pending(&state.config.data_directory, &id) {
+            Ok(Some(entry)) => {
+                audit(
+                    &state,
+                    &actor,
+                    "town_pending_reject",
+                    &format!(
+                        "mayhemId={} id={id} source={} sha256={} size={}",
+                        entry.mayhem_id,
+                        entry.source.as_str(),
+                        entry.sha256,
+                        entry.size_bytes
+                    ),
+                );
+                axum::Json(town_safety_state(&state)).into_response()
+            }
+            Ok(None) => currency_error(StatusCode::NOT_FOUND, "Pending entry not found"),
+            Err(err) => {
+                tracing::error!(%err, id, "zamítnutí pending položky selhalo");
+                currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error")
+            }
+        },
+    )
+    .await
+}
+
+/// POST /dashboard/api/savefiles/town-history/protect –
+/// označení verze města (historie i `.bak`) jako
+/// chráněné proti úklidu. Označit smí admin i town
+/// operator, zrušit ochranu jen plný admin; obojí
+/// s auditem.
+async fn savefiles_town_history_protect(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let body = json_body(&body);
+    let protected = body
+        .get("protected")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let actor = if protected {
+        match require_town_write(&state, &headers) {
+            Ok(actor) => actor,
+            Err(response) => return response,
+        }
+    } else {
+        match require_full_admin(&state, &headers) {
+            Ok(actor) => actor,
+            Err(response) => return response,
+        }
+    };
+    let (Some(mayhem_id), Some(version_id)) =
+        (str_field(&body, "mayhemId"), str_field(&body, "versionId"))
+    else {
+        return currency_error(StatusCode::BAD_REQUEST, "No mayhemId/versionId given");
+    };
+    blocking(move || {
+        let user = match state.db.user_by_mayhem_id(&mayhem_id) {
+            Ok(Some(user)) => user,
+            _ => return currency_error(StatusCode::NOT_FOUND, "No such player"),
+        };
+        let Some(path) = land_path(&state, &user) else {
+            return currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error");
+        };
+        let Some(version) = crate::town_history::list_versions(&path)
+            .into_iter()
+            .find(|version| version.id == version_id)
+        else {
+            return currency_error(StatusCode::NOT_FOUND, "Town version not found");
+        };
+        match crate::town_safety::set_protected(&version.path, protected, &actor.actor) {
+            Ok(()) => {
+                audit(
+                    &state,
+                    &actor,
+                    if protected {
+                        "town_version_protect"
+                    } else {
+                        "town_version_unprotect"
+                    },
+                    &format!(
+                        "mayhemId={mayhem_id} version={version_id} source={}",
+                        version.source.as_str()
+                    ),
+                );
+                axum::Json(town_history_state(&state, &user)).into_response()
+            }
+            Err(err) => {
+                tracing::error!(%err, mayhem_id, version_id, "ochrana verze města selhala");
+                currency_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error")
+            }
         }
     })
     .await
@@ -3718,6 +4610,9 @@ async fn backups_list(State(state): State<AppState>, headers: HeaderMap) -> Resp
                 "reason": b.reason,
                 "files": b.files,
                 "timestamp": b.timestamp,
+                "protected": b.protected,
+                "protectedAtMs": b.protected_at_ms,
+                "protectedBy": b.protected_by,
             })).collect::<Vec<_>>(),
         }))
         .into_response()
@@ -3813,6 +4708,14 @@ async fn backups_delete(
             axum::Json(json!({"error": "Failed to delete backup"})),
         )
             .into_response(),
+        Err(crate::backup::BackupError::Protected(_)) => (
+            StatusCode::CONFLICT,
+            axum::Json(json!({
+                "error": "Backup is protected; unprotect it first",
+                "code": "backup_protected",
+            })),
+        )
+            .into_response(),
         Err(err) => {
             tracing::error!(%err, "smazání zálohy selhalo");
             (
@@ -3820,6 +4723,81 @@ async fn backups_delete(
                 axum::Json(json!({"error": err.to_string()})),
             )
                 .into_response()
+        }
+    })
+    .await
+}
+
+/// POST /dashboard/api/backups/protect – označení celé
+/// zálohy jako chráněné proti rotaci (dávka 6). Označit
+/// smí staff, zrušit ochranu jen plný admin; obojí
+/// s auditem. Chráněnou zálohu nesmaže ani ruční smazání.
+async fn backups_protect(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let body = json_body(&body);
+    let protected = body
+        .get("protected")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let actor = if protected {
+        if !is_admin(&state, &headers) {
+            return admin_unauthorized();
+        }
+        admin_actor(&state, &headers)
+    } else {
+        match require_full_admin(&state, &headers) {
+            Ok(actor) => actor,
+            Err(response) => return response,
+        }
+    };
+    let Some(name) = str_field(&body, "backupName") else {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": "Backup name required"})),
+        )
+            .into_response();
+    };
+    blocking(move || {
+        match state
+            .backups
+            .set_backup_protected(&name, protected, &actor.actor)
+        {
+            Ok(backup) => {
+                audit(
+                    &state,
+                    &actor,
+                    if protected {
+                        "backup_protect"
+                    } else {
+                        "backup_unprotect"
+                    },
+                    &format!("name={name}"),
+                );
+                axum::Json(json!({
+                    "success": true,
+                    "name": backup.name,
+                    "protected": backup.protected,
+                    "protectedAtMs": backup.protected_at_ms,
+                    "protectedBy": backup.protected_by,
+                }))
+                .into_response()
+            }
+            Err(crate::backup::BackupError::NotFound(_)) => (
+                StatusCode::NOT_FOUND,
+                axum::Json(json!({"error": "Backup not found"})),
+            )
+                .into_response(),
+            Err(err) => {
+                tracing::error!(%err, "ochrana zálohy selhala");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    axum::Json(json!({"error": err.to_string()})),
+                )
+                    .into_response()
+            }
         }
     })
     .await
@@ -4029,8 +5007,8 @@ impl GameDataSpriteLookup {
         }
     }
 
-    /// Zdroj náhledu: dodaný sprite > přímé DLC > indexace
-    /// běží > schematický fallback (sprite/DLC chybí).
+    /// Zdroj náhledu: dodaný sprite > zapnutý mod > přímé
+    /// DLC > indexace běží > schematický fallback.
     fn source(
         &self,
         state: &AppState,
@@ -4050,8 +5028,8 @@ impl GameDataSpriteLookup {
         {
             return "assets";
         }
-        if self.dlc_candidate(category, &sprite).is_some() {
-            return "dlc";
+        if let Some((entry, _)) = self.dlc_candidate(category, &sprite) {
+            return entry.source_label();
         }
         if self.dlc_status.state == "indexing" {
             return "dlc-indexing";
@@ -4094,7 +5072,7 @@ async fn gamedata_search(
                 let entry_category = crate::game_browser::Category::parse(entry.category)
                     .unwrap_or(crate::game_browser::Category::All);
                 entry.sprite_source = lookup.source(&state, entry_category, entry.id);
-                entry.has_sprite = matches!(entry.sprite_source, "assets" | "dlc");
+                entry.has_sprite = matches!(entry.sprite_source, "assets" | "mod" | "dlc");
             }
         }
         axum::Json(json!({
@@ -4200,7 +5178,7 @@ async fn gamedata_detail(
                 let lookup = GameDataSpriteLookup::new(&state);
                 let source = lookup.source(&state, category, id);
                 detail["spriteSource"] = json!(source);
-                detail["hasSprite"] = json!(matches!(source, "assets" | "dlc"));
+                detail["hasSprite"] = json!(matches!(source, "assets" | "mod" | "dlc"));
                 detail["dlcIndexStatus"] = json!(lookup.dlc_status.state);
             } else {
                 detail["spriteSource"] = json!("none");
@@ -4224,6 +5202,26 @@ async fn gamedata_detail(
 /// na pozadí (dashboard na ni nečeká). Základy názvů spritů
 /// z dodaného katalogu se počítají jen při změně katalogu
 /// (cache v `town_viewer_guard`), ne při každém požadavku.
+/// Vítězné override zdroje zapnutých modů, které mohou nést
+/// sprity (zip balíčky a obrázkové soubory). Vypnuté mody
+/// vrací prázdný seznam, takže viewer bez modů funguje
+/// přesně jako dřív.
+fn mod_sprite_sources(state: &AppState) -> Vec<crate::town_viewer_dlc::ModSpriteSource> {
+    state
+        .mods
+        .active_overrides()
+        .into_iter()
+        .filter(|over| crate::town_viewer_dlc::is_mod_sprite_source(&over.relative))
+        .take(crate::town_viewer_dlc::MAX_MOD_SPRITE_SOURCES)
+        .map(|over| crate::town_viewer_dlc::ModSpriteSource {
+            relative: over.relative,
+            path: over.path,
+            folder: over.folder,
+            priority: over.priority,
+        })
+        .collect()
+}
+
 fn dlc_index_status(
     state: &AppState,
     supplied: &crate::town_viewer::CatalogState,
@@ -4234,10 +5232,12 @@ fn dlc_index_status(
     let extra = state
         .town_viewer_guard
         .catalog_stems(&supplied.version, supplied.catalog.as_deref());
+    let mods = mod_sprite_sources(state);
     state.town_viewer_dlc.ensure_background(
         &state.config.dlc_directory,
         &state.config.town_viewer_cache_dir,
         &extra,
+        &mods,
     )
 }
 
@@ -4416,6 +5416,8 @@ pub(super) fn town_layout_json(
     layout.dlc_packages = dlc_status.packages;
     layout.dlc_entries = dlc_status.entries;
     layout.dlc_error = dlc_status.error.clone();
+    layout.mod_entries = dlc_status.mod_entries;
+    layout.mod_sources = dlc_status.mod_sources;
     // Zdroj každého sprite: dodaný soubor > DLC > indexace >
     // schematický. Existence dodaných souborů se krátce
     // cachuje v guardu, ne statuje při každém požadavku.
@@ -4427,12 +5429,12 @@ pub(super) fn town_layout_json(
         });
         sprite.source = if supplied_file {
             "assets"
-        } else if dlc_ready.as_ref().is_some_and(|(index, _)| {
+        } else if let Some(label) = dlc_ready.as_ref().and_then(|(index, _)| {
             index
                 .candidate_with_fallback(&sprite.sprite, false, false)
-                .is_some()
+                .map(|(entry, _)| entry.source_label())
         }) {
-            "dlc"
+            label
         } else if dlc_status.state == "indexing" {
             "dlc-indexing"
         } else {
@@ -4440,10 +5442,16 @@ pub(super) fn town_layout_json(
         };
         sources.insert(sprite.source);
     }
-    layout.sprite_source = if sources.contains("assets") && sources.contains("dlc") {
+    let drawable_sources = ["assets", "mod", "dlc"]
+        .iter()
+        .filter(|source| sources.contains(**source))
+        .count();
+    layout.sprite_source = if drawable_sources > 1 {
         "mixed"
     } else if sources.contains("assets") {
         "assets"
+    } else if sources.contains("mod") {
+        "mod"
     } else if sources.contains("dlc") {
         "dlc"
     } else if sources.contains("dlc-indexing") {
@@ -4456,7 +5464,7 @@ pub(super) fn town_layout_json(
     let drawable: std::collections::HashSet<u32> = layout
         .sprites
         .iter()
-        .filter(|(_, sprite)| sprite.source == "assets" || sprite.source == "dlc")
+        .filter(|(_, sprite)| matches!(sprite.source, "assets" | "mod" | "dlc"))
         .map(|(type_id, _)| *type_id)
         .collect();
     layout.objects_with_sprite = layout
@@ -4543,7 +5551,7 @@ async fn savefiles_town_layout(
     headers: HeaderMap,
     Query(query): Query<MayhemQuery>,
 ) -> Response {
-    if !is_admin(&state, &headers) {
+    if !can_access_towns(&state, &headers) {
         return admin_unauthorized();
     }
     let Some(mayhem_id) = query.mayhem_id else {
@@ -4663,8 +5671,10 @@ fn supplied_sprite_response(
     })
 }
 
-/// Sprite přímo z DLC: převod na PNG s diskovou cache mimo
-/// `dlc/` (viz `town_viewer_dlc::convert_entry`).
+/// Sprite z DLC nebo zapnutého modu: převod na PNG
+/// s diskovou cache mimo `dlc/` (viz
+/// `town_viewer_dlc::convert_entry`), rastrový sprite modu
+/// beze změny. Zdroj nese hlavička odpovědi.
 fn dlc_sprite_response(
     state: &AppState,
     index: &crate::town_viewer_dlc::DlcIndex,
@@ -4680,13 +5690,14 @@ fn dlc_sprite_response(
         flip,
     ) {
         Ok(converted) => sprite_image_response(
-            converted.png,
-            "image/png".to_owned(),
+            converted.bytes,
+            converted.content_type.to_owned(),
             converted.etag,
-            if converted.cache_hit {
-                "dlc-cache"
-            } else {
-                "dlc"
+            match (converted.source, converted.cache_hit) {
+                ("mod", true) => "mod-cache",
+                ("mod", false) => "mod",
+                (_, true) => "dlc-cache",
+                _ => "dlc",
             },
             if_none_match,
         ),
@@ -4725,7 +5736,7 @@ async fn town_viewer_sprite(
     headers: HeaderMap,
     Query(query): Query<SpriteQuery>,
 ) -> Response {
-    if !can_read_game_data(&state, &headers) {
+    if !can_read_game_data(&state, &headers) && !can_access_towns(&state, &headers) {
         return admin_unauthorized();
     }
     let Some(relative) = query.path else {
@@ -4767,6 +5778,364 @@ async fn town_viewer_sprite(
         };
         dlc_sprite_response(&state, &index, entry, flip, if_none_match.as_deref())
     })
+    .await
+}
+
+// --- Sprite katalog a atlas (dávka 7) ---
+
+#[derive(Debug, Deserialize)]
+struct SpriteCatalogQuery {
+    category: Option<String>,
+    q: Option<String>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+    sprites: Option<String>,
+    snow: Option<String>,
+    flipped: Option<String>,
+    page: Option<usize>,
+}
+
+/// Klíč rate limitu katalogu/atlasu: admin aktér, jinak
+/// mayhemId přihlášeného hráče (nikdy token samotný).
+fn sprite_catalog_actor(state: &AppState, headers: &HeaderMap) -> String {
+    if is_admin(state, headers) {
+        return format!("admin:{}", admin_actor(state, headers).actor);
+    }
+    let mayhem = cookie_value(headers, "userToken")
+        .and_then(|token| state.db.user_by_access_token(&token).ok().flatten())
+        .and_then(|user| user.mayhem_id)
+        .unwrap_or_else(|| "player".to_owned());
+    format!("player:{mayhem}")
+}
+
+fn sprite_catalog_rate_limited(state: &AppState, headers: &HeaderMap) -> Option<Response> {
+    let actor = sprite_catalog_actor(state, headers);
+    state
+        .town_viewer_guard
+        .check_rate(
+            &format!("sprite-catalog:{actor}"),
+            crate::town_viewer_guard::ADMIN_VIEW_LIMIT_PER_MINUTE,
+        )
+        .map(town_viewer_rate_limited_response)
+}
+
+/// Celý sprite katalog s cache podle otisku indexu
+/// (DLC + mody) a verze dodaného katalogu; stavba běží
+/// v blocking vlákně volajícího.
+fn sprite_catalog_cached(
+    state: &AppState,
+) -> (
+    std::sync::Arc<Vec<crate::sprite_catalog::CatalogEntry>>,
+    crate::town_viewer_dlc::DlcIndexStatus,
+) {
+    use std::sync::{Mutex, OnceLock};
+    type CatalogCache = Mutex<
+        Option<(
+            String,
+            std::sync::Arc<Vec<crate::sprite_catalog::CatalogEntry>>,
+        )>,
+    >;
+    static CACHE: OnceLock<CatalogCache> = OnceLock::new();
+    let supplied = state
+        .town_viewer_assets
+        .catalog(&state.config.town_viewer_assets_dir);
+    let status = dlc_index_status(state, &supplied);
+    let ready = if state.config.town_viewer_dlc_enabled {
+        state.town_viewer_dlc.ready()
+    } else {
+        None
+    };
+    let key = format!(
+        "{}:{}:{}",
+        supplied.version,
+        status.state,
+        ready
+            .as_ref()
+            .map(|(index, _)| index.fingerprint.clone())
+            .unwrap_or_default()
+    );
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock()
+        && let Some((cached_key, entries)) = guard.as_ref()
+        && *cached_key == key
+    {
+        return (std::sync::Arc::clone(entries), status);
+    }
+    let entries = std::sync::Arc::new(crate::sprite_catalog::build_catalog(
+        ready.as_ref().map(|(index, _)| index.as_ref()),
+        supplied.catalog.as_deref(),
+        status.state == "indexing",
+    ));
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((key, std::sync::Arc::clone(&entries)));
+    }
+    (entries, status)
+}
+
+/// GET …/api/town-viewer/catalog?category=&q=&offset=&limit=
+/// Sprite katalog budov/dekorací/postav/skinů ze slovníků,
+/// DLC indexu a zapnutých modů (admin/moderátor i hráč,
+/// stejná práva jako sprite endpoint). Jen čtení.
+async fn town_viewer_catalog(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<SpriteCatalogQuery>,
+) -> Response {
+    if !can_read_game_data(&state, &headers) && !can_access_towns(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let Some(category) =
+        crate::sprite_catalog::CatalogCategory::parse(query.category.as_deref().unwrap_or("all"))
+    else {
+        return currency_error(StatusCode::BAD_REQUEST, "Invalid category");
+    };
+    if let Some(response) = sprite_catalog_rate_limited(&state, &headers) {
+        return response;
+    }
+    let offset = query.offset.unwrap_or(0);
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let text = query.q.unwrap_or_default();
+    blocking(move || {
+        let (entries, status) = sprite_catalog_cached(&state);
+        let summary = crate::sprite_catalog::summarize(&entries);
+        let (mut page, total) =
+            crate::sprite_catalog::search_catalog(&entries, category, &text, offset, limit);
+        // Dodaný katalog bez souboru obrázku není "assets":
+        // existenci ověříme jen pro zobrazenou stránku.
+        for entry in &mut page {
+            if entry.source == "assets" {
+                let relative = format!("buildings/{}/Neutral/Neutral.webp", entry.sprite);
+                let exists = crate::town_viewer::safe_sprite_path(
+                    &state.config.town_viewer_assets_dir,
+                    &relative,
+                )
+                .is_some_and(|full| state.town_viewer_guard.supplied_sprite_exists(&full));
+                if !exists {
+                    entry.source = if status.state == "indexing" {
+                        "dlc-indexing"
+                    } else {
+                        "schematic"
+                    };
+                    entry.has_sprite = false;
+                }
+            }
+        }
+        axum::Json(json!({
+            "success": true,
+            "category": category.as_str(),
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "dlcIndexStatus": status.state,
+            "dlcPackages": status.packages,
+            "dlcEntries": status.entries,
+            "modEntries": status.mod_entries,
+            "modSources": status.mod_sources,
+            "summary": summary,
+            "results": page,
+        }))
+        .into_response()
+    })
+    .await
+}
+
+/// Sestaví atlas vybraných spritů z indexu (DLC + mody)
+/// a uloží stránky i manifest do cache mimo `dlc/`.
+/// Vrací (manifest JSON, etag, stránky PNG).
+fn build_sprite_atlas(
+    state: &AppState,
+    sprites: &[String],
+    snow: bool,
+    flipped: bool,
+) -> Result<(Value, String, Vec<Vec<u8>>), Response> {
+    let supplied = state
+        .town_viewer_assets
+        .catalog(&state.config.town_viewer_assets_dir);
+    let status = dlc_index_status(state, &supplied);
+    if !state.config.town_viewer_dlc_enabled {
+        return Err(currency_error(
+            StatusCode::NOT_FOUND,
+            "Sprite atlas needs the DLC sprite source",
+        ));
+    }
+    let Some((index, _)) = state.town_viewer_dlc.ready() else {
+        return Err(dlc_index_not_ready_response(&status));
+    };
+    let key = crate::sprite_catalog::atlas_key(sprites, snow, flipped, &index.fingerprint);
+    let etag = format!("\"atlas-{key}\"");
+    let atlas_dir = state.config.town_viewer_cache_dir.join("atlas");
+    let manifest_path = atlas_dir.join(format!("{key}.json"));
+    if let Ok(bytes) = std::fs::read(&manifest_path)
+        && let Ok(manifest) = serde_json::from_slice::<Value>(&bytes)
+    {
+        let page_count = manifest["pages"].as_u64().unwrap_or(0) as usize;
+        let mut pages = Vec::new();
+        let mut complete = page_count <= crate::sprite_catalog::MAX_ATLAS_PAGES;
+        for page in 0..page_count {
+            match std::fs::read(atlas_dir.join(format!("{key}-{page}.png"))) {
+                Ok(png) if png.starts_with(b"\x89PNG") => pages.push(png),
+                _ => {
+                    complete = false;
+                    break;
+                }
+            }
+        }
+        if complete {
+            return Ok((manifest, etag, pages));
+        }
+    }
+    let mut decoded = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
+    for sprite in sprites {
+        let Some((entry, flip)) = index.candidate_with_fallback(sprite, snow, flipped) else {
+            missing.push(sprite.clone());
+            continue;
+        };
+        match crate::town_viewer_dlc::decode_entry(&state.config.dlc_directory, &index, entry) {
+            Ok(image) => {
+                let image = if flip {
+                    image.flipped_horizontally()
+                } else {
+                    image
+                };
+                decoded.push((sprite.clone(), entry.source_label(), image));
+            }
+            // Rastrový sprite modu se do atlasu nedekóduje;
+            // chybí v atlasu, jednotlivě jde stáhnout dál.
+            Err(_) => missing.push(sprite.clone()),
+        }
+    }
+    let mut atlas = crate::sprite_catalog::pack_atlas(decoded);
+    atlas.missing.extend(missing);
+    let manifest = json!({
+        "success": true,
+        "etag": etag,
+        "pages": atlas.pages.len(),
+        "pageWidth": crate::sprite_catalog::MAX_ATLAS_PAGE,
+        "rects": atlas.rects,
+        "missing": atlas.missing,
+        "dlcIndexStatus": status.state,
+        "modEntries": status.mod_entries,
+    });
+    if std::fs::create_dir_all(&atlas_dir).is_ok() {
+        for (page, png) in atlas.pages.iter().enumerate() {
+            let tmp = atlas_dir.join(format!("{key}-{page}.png.tmp-{}", std::process::id()));
+            if std::fs::write(&tmp, png).is_ok() {
+                let _ = std::fs::rename(&tmp, atlas_dir.join(format!("{key}-{page}.png")));
+            }
+        }
+        if let Ok(bytes) = serde_json::to_vec(&manifest) {
+            let tmp = atlas_dir.join(format!("{key}.json.tmp-{}", std::process::id()));
+            if std::fs::write(&tmp, bytes).is_ok() {
+                let _ = std::fs::rename(&tmp, &manifest_path);
+            }
+        }
+    }
+    Ok((manifest, etag, atlas.pages))
+}
+
+fn parse_atlas_query(query: &SpriteCatalogQuery) -> Result<(Vec<String>, bool, bool), Response> {
+    let Some(raw) = query.sprites.as_deref() else {
+        return Err(currency_error(
+            StatusCode::BAD_REQUEST,
+            "Missing sprites parameter",
+        ));
+    };
+    let Some(sprites) = crate::sprite_catalog::parse_atlas_sprites(raw) else {
+        return Err(currency_error(
+            StatusCode::BAD_REQUEST,
+            "Invalid sprites parameter",
+        ));
+    };
+    let flag = |value: &Option<String>| matches!(value.as_deref(), Some("1" | "true" | "yes"));
+    Ok((sprites, flag(&query.snow), flag(&query.flipped)))
+}
+
+/// GET …/api/town-viewer/atlas?sprites=a,b,c&snow=0&flipped=0
+/// Manifest sprite atlasu (obdélníky, stránky, chybějící
+/// sprity) s ETag/304; stránky se stahují z atlas/page.
+async fn town_viewer_atlas(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<SpriteCatalogQuery>,
+) -> Response {
+    if !can_read_game_data(&state, &headers) && !can_access_towns(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let (sprites, snow, flipped) = match parse_atlas_query(&query) {
+        Ok(parsed) => parsed,
+        Err(response) => return response,
+    };
+    if let Some(response) = sprite_catalog_rate_limited(&state, &headers) {
+        return response;
+    }
+    let if_none_match = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    blocking(
+        move || match build_sprite_atlas(&state, &sprites, snow, flipped) {
+            Ok((manifest, etag, _pages)) => {
+                if if_none_match.as_deref() == Some(etag.as_str()) {
+                    return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+                }
+                (
+                    StatusCode::OK,
+                    [
+                        (header::ETAG, etag),
+                        (header::CACHE_CONTROL, "private, max-age=86400".to_owned()),
+                    ],
+                    axum::Json(manifest),
+                )
+                    .into_response()
+            }
+            Err(response) => response,
+        },
+    )
+    .await
+}
+
+/// GET …/api/town-viewer/atlas/page?sprites=a,b,c&page=0
+/// Jedna PNG stránka atlasu s ETag/304 a diskovou cache
+/// mimo `dlc/`.
+async fn town_viewer_atlas_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<SpriteCatalogQuery>,
+) -> Response {
+    if !can_read_game_data(&state, &headers) && !can_access_towns(&state, &headers) {
+        return admin_unauthorized();
+    }
+    let (sprites, snow, flipped) = match parse_atlas_query(&query) {
+        Ok(parsed) => parsed,
+        Err(response) => return response,
+    };
+    if let Some(response) = sprite_catalog_rate_limited(&state, &headers) {
+        return response;
+    }
+    let page = query.page.unwrap_or(0);
+    let if_none_match = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    blocking(
+        move || match build_sprite_atlas(&state, &sprites, snow, flipped) {
+            Ok((_manifest, etag, pages)) => {
+                let Some(png) = pages.get(page) else {
+                    return currency_error(StatusCode::NOT_FOUND, "Atlas page not found");
+                };
+                let page_etag = format!("\"{}-{page}\"", etag.trim_matches('"'));
+                sprite_image_response(
+                    png.clone(),
+                    "image/png".to_owned(),
+                    page_etag,
+                    "atlas",
+                    if_none_match.as_deref(),
+                )
+            }
+            Err(response) => response,
+        },
+    )
     .await
 }
 
@@ -5078,6 +6447,7 @@ pub fn router() -> Router<AppState> {
         .route("/players/count", get(players_count))
         .route("/players/statistics", get(players_statistics))
         .route("/general/statistics", get(general_statistics))
+        .route("/queue-stats", get(queue_stats))
         .route("/general/start", post(general_start))
         .route("/general/stop", post(general_stop))
         .route("/event/set", post(event_set))
@@ -5103,12 +6473,19 @@ pub fn router() -> Router<AppState> {
         .route("/users/delete", post(users_delete))
         .route("/users/ban", post(users_ban))
         .route("/users/rotate-token", post(users_rotate_token))
+        .route("/users/device-sessions", get(users_device_sessions))
+        .route("/users/logout-others", post(users_logout_others))
         .route("/users/whitelist", post(users_whitelist))
         .route(
             "/users/moderation",
             get(users_moderation_list).post(users_moderation),
         )
         .route("/users/repair", post(users_repair))
+        .route(
+            "/avatars/moderation",
+            get(avatars_moderation_list).post(avatars_moderation),
+        )
+        .route("/avatars/pending", get(avatars_pending_image))
         .route("/bulk/donuts", post(bulk_donuts))
         .route("/bulk/reset-timers", post(bulk_reset_timers))
         .route("/logins", get(logins_list))
@@ -5134,7 +6511,31 @@ pub fn router() -> Router<AppState> {
             "/savefiles/town-history/restore",
             post(savefiles_town_history_restore),
         )
+        .route("/savefiles/town-safety", get(savefiles_town_safety))
+        .route(
+            "/savefiles/town-quarantine/restore",
+            post(savefiles_town_quarantine_restore),
+        )
+        .route(
+            "/savefiles/town-quarantine/delete",
+            post(savefiles_town_quarantine_delete),
+        )
+        .route(
+            "/savefiles/town-pending/approve",
+            post(savefiles_town_pending_approve),
+        )
+        .route(
+            "/savefiles/town-pending/reject",
+            post(savefiles_town_pending_reject),
+        )
+        .route(
+            "/savefiles/town-history/protect",
+            post(savefiles_town_history_protect),
+        )
         .route("/town-viewer/sprite", get(town_viewer_sprite))
+        .route("/town-viewer/catalog", get(town_viewer_catalog))
+        .route("/town-viewer/atlas", get(town_viewer_atlas))
+        .route("/town-viewer/atlas/page", get(town_viewer_atlas_page))
         .route("/logs", get(logs_get))
         .route("/logs/stream", get(logs_stream))
         .route("/console/stream", get(console_stream))
@@ -5159,6 +6560,7 @@ pub fn router() -> Router<AppState> {
         .route("/backups/create", post(backups_create))
         .route("/backups/delete", post(backups_delete))
         .route("/backups/restore", post(backups_restore))
+        .route("/backups/protect", post(backups_protect))
         .route("/import", post(import_run))
         .layer(axum::extract::DefaultBodyLimit::max(52_428_800))
 }

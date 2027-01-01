@@ -286,6 +286,47 @@ fn record_login(state: &AppState, ip: &str, user: &UserRecord, method: &str, res
     }
 }
 
+/// Otisk zařízení pro session-conflict model: jen
+/// SHA-256 z existujícího identifikátoru, hodnota sama
+/// se neukládá ani neloguje. Přednost má
+/// `advertisingId` zařízení; bez něj IP + User-Agent
+/// (hrubší, sdílená IP/NAT může splynout – proto je
+/// zdroj u záznamu vidět). Bez obojího se zařízení
+/// neeviduje a přihlášení běží jako dosud.
+#[derive(Debug, Clone)]
+struct DeviceIdentity {
+    hash: String,
+    source: &'static str,
+}
+
+fn device_identity(
+    headers: &HeaderMap,
+    ip: &str,
+    advertising_id: Option<&str>,
+) -> Option<DeviceIdentity> {
+    if let Some(advertising_id) = advertising_id.filter(|v| !v.trim().is_empty()) {
+        return Some(DeviceIdentity {
+            hash: crate::admin_auth::player_device_hash("advertising_id", advertising_id.trim()),
+            source: "advertising_id",
+        });
+    }
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .trim();
+    if ip.is_empty() && user_agent.is_empty() {
+        return None;
+    }
+    Some(DeviceIdentity {
+        hash: crate::admin_auth::player_device_hash(
+            "ip_user_agent",
+            &format!("{ip}\n{user_agent}"),
+        ),
+        source: "ip_user_agent",
+    })
+}
+
 /// Brána přihlášení do hry: zabanovaný hráč se nepřihlásí
 /// nikdy, při zapnutém whitelistu (`whitelist_enabled`) jen
 /// hráči na whitelistu. Při výchozím nastavení (whitelist
@@ -299,6 +340,7 @@ fn login_gate(
     ip: &str,
     user: &UserRecord,
     method: &str,
+    device: Option<DeviceIdentity>,
 ) -> Option<Response> {
     let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
     let access = match state.db.player_access(&mayhem_id) {
@@ -320,6 +362,25 @@ fn login_gate(
         Some((
             "not_whitelisted",
             "Account is not on the whitelist".to_owned(),
+        ))
+    } else if let Some(version) = state.config.public_tos_required_version()
+        && user
+            .user_email
+            .as_deref()
+            .is_some_and(|email| !email.trim().is_empty())
+        && !access.tos_accepted(version)
+    {
+        // Veřejný režim + TOS: účet s e-mailem musí mít
+        // přijatou aktuální verzi podmínek (přijetí na
+        // /public po přihlášení v user dashboardu).
+        // Anonymní účet bez e-mailu se nemá jak přihlásit
+        // na web, ten TOS brána do hry neblokuje.
+        Some((
+            "tos_not_accepted",
+            format!(
+                "Terms of service (version {version}) not accepted: \
+                 log in to the user dashboard and accept them at /public"
+            ),
         ))
     } else if state.config.public_mode_enabled && !access.is_approved() {
         // Jen veřejný režim: pending/blocked účet se do
@@ -347,6 +408,45 @@ fn login_gate(
         None => {
             track_session(state, headers, user);
             record_login(state, ip, user, method, "ok");
+            // Evidence zařízení + session conflict
+            // (best effort, přihlášení nikdy neblokuje):
+            // jiné zařízení téhož účtu aktivní v okně
+            // 15 minut se označí jako konflikt a zapíše
+            // do auditu jen s krátkým otiskem.
+            if let (Some(device), Some(mayhem_id)) = (device, &user.mayhem_id) {
+                match state.db.record_player_device_login(
+                    mayhem_id,
+                    user.user_id,
+                    &device.hash,
+                    device.source,
+                    now_secs(),
+                ) {
+                    Ok(outcome) if outcome.conflict => {
+                        let fingerprint = &device.hash[..8.min(device.hash.len())];
+                        tracing::warn!(
+                            mayhem_id,
+                            device = fingerprint,
+                            source = device.source,
+                            other_active = outcome.other_active,
+                            "session conflict: souběžné přihlášení z jiného zařízení"
+                        );
+                        crate::verification::audit(
+                            state,
+                            "session_conflict",
+                            method,
+                            Some(mayhem_id),
+                            &format!(
+                                "device={fingerprint} source={} other_active={}",
+                                device.source, outcome.other_active
+                            ),
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::error!(%err, mayhem_id, "evidence zařízení hráče selhala");
+                    }
+                }
+            }
             // Denní odměna za první přihlášení v daný den UTC
             // (config daily_reward_donuts, výchozí vypnuto);
             // opakované auth+token tentýž den nezdvojí.
@@ -783,6 +883,16 @@ fn merge_anonymous_town(
     if let Err(err) = state.db.clear_advertising_id(&anonymous_id) {
         tracing::error!(%err, anonymous_id, "odpojení zařízení od anonymního účtu selhalo");
     }
+    // Evidence zařízení anonymního účtu pokračuje na
+    // registrovaném (session-conflict přehled); best
+    // effort, sloučení města na tom nesmí ztroskotat.
+    if let Err(err) =
+        state
+            .db
+            .transfer_player_device_sessions(&anonymous_id, &registered_id, registered.user_id)
+    {
+        tracing::warn!(%err, registered_id, anonymous_id, "přesun evidence zařízení při sloučení selhal");
+    }
     tracing::info!(
         registered_id,
         anonymous_id,
@@ -836,7 +946,12 @@ async fn auth(
             Ok(result) => result,
             Err(response) => return response,
         };
-        if let Some(denied) = login_gate(&state, &headers, &ip, &user, "connect_auth") {
+        let device = device_identity(
+            &headers,
+            &ip,
+            advertising_id_from(&headers, &query).as_deref(),
+        );
+        if let Some(denied) = login_gate(&state, &headers, &ip, &user, "connect_auth", device) {
             return denied;
         }
         crate::verification::audit(
@@ -904,9 +1019,16 @@ async fn auth(
                 if let Some(advertising_id) = &advertising_id {
                     match state2.db.user_by_advertising_id(advertising_id) {
                         Ok(Some(existing)) => {
-                            if let Some(denied) =
-                                login_gate(&state2, &headers2, &ip2, &existing, "connect_auth")
-                            {
+                            let device =
+                                device_identity(&headers2, &ip2, Some(advertising_id.as_str()));
+                            if let Some(denied) = login_gate(
+                                &state2,
+                                &headers2,
+                                &ip2,
+                                &existing,
+                                "connect_auth",
+                                device,
+                            ) {
                                 return denied;
                             }
                             return auth_response(&refs, &existing);
@@ -918,11 +1040,14 @@ async fn auth(
                         }
                     }
                 }
+                let device = device_identity(&headers2, &ip2, advertising_id.as_deref());
                 match create_account(&state2, None, None, advertising_id) {
-                    Ok(user) => match login_gate(&state2, &headers2, &ip2, &user, "connect_auth") {
-                        Some(denied) => denied,
-                        None => auth_response(&refs, &user),
-                    },
+                    Ok(user) => {
+                        match login_gate(&state2, &headers2, &ip2, &user, "connect_auth", device) {
+                            Some(denied) => denied,
+                            None => auth_response(&refs, &user),
+                        }
+                    }
                     Err(response) => response,
                 }
             })
@@ -1005,7 +1130,8 @@ async fn auth(
                     tracing::warn!(%err, "aktualizace AdvertisingId selhala");
                 }
             }
-            if let Some(denied) = login_gate(&state, &headers, &ip, &user, "connect_auth") {
+            let device = device_identity(&headers, &ip, advertising_id.as_deref());
+            if let Some(denied) = login_gate(&state, &headers, &ip, &user, "connect_auth", device) {
                 return denied;
             }
             auth_response(&response_type_refs, &user)
@@ -1075,7 +1201,39 @@ fn token_response(state: &AppState, user: &UserRecord) -> Response {
     }
 }
 
+/// Sanitizace názvů parametrů neznámého grantu pro log:
+/// jen klíče z `[a-z0-9_]`, max 12 – hodnoty (tokeny,
+/// kódy) se nikdy nelogují. Slouží k zachycení tvaru
+/// případného refresh-token požadavku klienta, dokud
+/// přesný grant není ověřený (viz docs/security.md).
+fn sanitized_param_names(query: &HashMap<String, String>) -> String {
+    let mut names: Vec<&str> = query
+        .keys()
+        .map(String::as_str)
+        .filter(|name| {
+            !name.is_empty()
+                && name.len() <= 40
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        })
+        .collect();
+    names.sort_unstable();
+    names.truncate(12);
+    names.join(",")
+}
+
 /// POST /connect/token – výměna code za access_token + id_token.
+///
+/// Refresh token se záměrně neimplementuje od oka:
+/// odpověď dál nese `refresh_token: "NotImplemented"`
+/// jako originál, sloupec `UserRefreshToken` se nikdy
+/// nezapisuje a žádný `grant_type=refresh_token`
+/// požadavek nebyl u reálného klienta zachycen.
+/// Neznámý grant proto jen zaloguje svůj tvar (název
+/// grantu, názvy parametrů, přítomnost refresh_token
+/// parametru – nikdy hodnoty) a vrátí 400 jako dosud,
+/// aby šlo budoucí důkaz získat z logu.
 async fn token(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1087,10 +1245,17 @@ async fn token(
         Some("authorization_code" | "add_authenticator") => {
             let code = query.get("code").cloned().unwrap_or_default();
             match state.db.user_by_access_code(&code) {
-                Ok(Some(user)) => match login_gate(&state, &headers, &ip, &user, "connect_token") {
-                    Some(denied) => denied,
-                    None => token_response(&state, &user),
-                },
+                Ok(Some(user)) => {
+                    let device = device_identity(
+                        &headers,
+                        &ip,
+                        advertising_id_from(&headers, &query).as_deref(),
+                    );
+                    match login_gate(&state, &headers, &ip, &user, "connect_token", device) {
+                        Some(denied) => denied,
+                        None => token_response(&state, &user),
+                    }
+                }
                 Ok(None) => message(
                     StatusCode::BAD_REQUEST,
                     "No user could be found with that UserAccessCode",
@@ -1102,14 +1267,38 @@ async fn token(
             }
         }
         Some("remove_authenticator") => match create_account(&state, None, None, None) {
-            Ok(user) => match login_gate(&state, &headers, &ip, &user, "connect_token") {
-                Some(denied) => denied,
-                None => token_response(&state, &user),
-            },
+            Ok(user) => {
+                let device = device_identity(
+                    &headers,
+                    &ip,
+                    advertising_id_from(&headers, &query).as_deref(),
+                );
+                match login_gate(&state, &headers, &ip, &user, "connect_token", device) {
+                    Some(denied) => denied,
+                    None => token_response(&state, &user),
+                }
+            }
             Err(response) => response,
         },
-        // Originál na neznámý grant_type vůbec neodpověděl.
-        _ => message(StatusCode::BAD_REQUEST, "Unknown grant_type"),
+        // Originál na neznámý grant_type vůbec neodpověděl;
+        // tady 400 + záznam tvaru požadavku bez hodnot
+        // (důkaz pro případný refresh grant, viz výše).
+        other => {
+            let grant = other
+                .filter(|g| {
+                    g.len() <= 40
+                        && g.bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                })
+                .unwrap_or("<missing-or-invalid>");
+            tracing::warn!(
+                grant_type = grant,
+                params = sanitized_param_names(&query),
+                has_refresh_token = query.contains_key("refresh_token"),
+                "neznámý grant_type na /connect/token (hodnoty parametrů se nelogují)"
+            );
+            message(StatusCode::BAD_REQUEST, "Unknown grant_type")
+        }
     })
     .await
 }
@@ -1255,6 +1444,20 @@ mod tests {
         assert_eq!(decoded.len(), 2 + 16 + 4);
         assert!(!token.contains('='));
         assert_ne!(generate_token("AT", 1001), token);
+    }
+
+    #[test]
+    fn sanitized_param_names_never_include_values() {
+        let query: HashMap<String, String> = [
+            ("grant_type".to_owned(), "refresh_token".to_owned()),
+            ("refresh_token".to_owned(), "tajna-hodnota".to_owned()),
+            ("Bad Key!".to_owned(), "x".to_owned()),
+        ]
+        .into_iter()
+        .collect();
+        let names = sanitized_param_names(&query);
+        assert_eq!(names, "grant_type,refresh_token");
+        assert!(!names.contains("tajna"));
     }
 
     #[test]

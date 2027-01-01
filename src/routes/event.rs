@@ -7,6 +7,16 @@
 //! (viz [`crate::friend_events`]). Druhá GET registrace
 //! originálu (`?events=1`) je nedosažitelná, protože první
 //! handler vždy odpoví – v Rustu proto není.
+//!
+//! Fake friend: klient se ptá na event protoland i pro
+//! falešného přítele (žádný účet na serveru, `fakeFriendData`
+//! v městě je jen passthrough uložených dat, server ho
+//! nikdy nevytváří ani neplní). GET s platným tokenem na
+//! neresolvovatelné id proto vrací prázdný `EventsMessage`
+//! místo 400 – žádné falešné odměny ani cizí data. GET na
+//! existujícího jiného hráče dál vyžaduje token vlastníka
+//! (400), POST na fake/neexistující cíl se jako dosud tiše
+//! zahodí s úspěšnou odpovědí.
 
 use std::path::{Path, PathBuf};
 
@@ -48,8 +58,23 @@ pub fn clear_events_file(data_directory: &Path, mayhem_id: &str) {
     friend_events::clear_events(data_directory, mayhem_id);
 }
 
+/// Tvar id, které smí být fake friend: krátký
+/// alfanumerický identifikátor (číselné id, `fakefriend`
+/// apod.). Traversal a jiné tvary (`../`, lomítka, mezery)
+/// fake friend nejsou a dál dostanou 400.
+fn plausible_fake_friend_id(friend_id: &str) -> bool {
+    !friend_id.is_empty()
+        && friend_id.chars().count() <= 64
+        && friend_id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+}
+
 /// GET event protoland – čekající eventy vlastníka.
-/// Token musí patřit vlastníkovi (dřív bez autentizace).
+/// Token musí patřit vlastníkovi (dřív bez autentizace);
+/// výjimka je fake friend / neexistující id, které
+/// s platným tokenem dostane prázdný seznam místo 400
+/// (viz modulová dokumentace).
 async fn get_events(
     State(state): State<AppState>,
     AxumPath(friend_id): AxumPath<String>,
@@ -67,9 +92,19 @@ async fn get_events(
             return bad_token();
         };
         // URL může nést MayhemId i UserId; po resolvování
-        // musí jít o vlastníka tokenu.
+        // musí jít o vlastníka tokenu. Neresolvovatelné id
+        // je fake friend (nebo smazaný/nikdy neexistující
+        // účet): prázdný seznam, nic se nevytváří ani
+        // neprozrazuje. Existující cizí hráč = 400 jako dosud.
         match state.db.resolve_mayhem_id(&friend_id) {
             Ok(Some(requested)) if requested == owner_id => {}
+            Ok(None) if plausible_fake_friend_id(&friend_id) => {
+                tracing::info!(
+                    owner = owner_id,
+                    "event protoland pro fake friend / neexistující id: prázdný seznam"
+                );
+                return protobuf_response(&data::EventsMessage { event: Vec::new() });
+            }
             _ => return bad_token(),
         }
         let events =

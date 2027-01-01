@@ -507,6 +507,47 @@ pub struct Config {
     /// 0 = snímkuj každé herní uložení. Import a editory
     /// se snímkuje vždy.
     pub town_history_min_interval_secs: u64,
+    /// Karanténa měst (dávka 6, viz `town_safety`): true
+    /// (výchozí) = poškozené současné město se před
+    /// přepsáním platným městem zkopíruje do
+    /// `<město>.quarantine/` s důvodem, časem a SHA-256
+    /// a konfliktní herní uložení se tam uloží také;
+    /// karanténu maže/obnovuje jen plný admin z dashboardu
+    /// s auditem a úklid ji nikdy nemaže. false = vědomé
+    /// vypnutí ochrany (přepsání jako dosud).
+    pub town_quarantine_enabled: bool,
+    /// Veřejné nahrání města do pending fronty (dávka 6):
+    /// true = upload na `/public` město hned nepřepíše,
+    /// ale zařadí do `data/.pending-towns/` ke schválení
+    /// adminem v dashboardu (schválení validuje přes
+    /// town_store a před zápisem zálohuje současné město).
+    /// false (výchozí) = upload platí hned jako dosud.
+    /// Jen při zapnutém veřejném režimu a uploaderu.
+    pub public_town_upload_require_approval: bool,
+    /// Herní uložení při konfliktu do pending fronty
+    /// (dávka 6): true = když je u účtu aktivní session
+    /// konflikt (jiné zařízení v okně 15 minut) nebo
+    /// klient pošle nesouhlasící WholeLandToken, uložení
+    /// současné město nepřepíše, ale zařadí se do pending
+    /// fronty a kopie jde i do karantény (`conflict`);
+    /// klient dostane běžnou odpověď uložení. false
+    /// (výchozí) = ukládá se jako dosud. Zapínej vědomě:
+    /// schválení čeká na admina a hráč mezitím hraje
+    /// ze starého města.
+    pub town_pending_game_conflict_enabled: bool,
+    /// Strop pending položek na hráče (výchozích 3,
+    /// 0 = bez stropu).
+    pub town_pending_max_per_player: u32,
+    /// Strop pending položek celkem (výchozích 100,
+    /// 0 = bez stropu).
+    pub town_pending_max_total: u32,
+    /// Strop celkových bajtů pending fronty v MiB
+    /// (výchozích 100, 0 = bez stropu).
+    pub town_pending_max_total_mb: u64,
+    /// Expirace pending položky ve dnech (výchozích 7,
+    /// 0 = neexpiruje). Expirovaná položka se uklidí při
+    /// zařazení/výpisu; současné město se nikdy nemaže.
+    pub town_pending_ttl_days: u32,
     /// Veřejný režim: false (výchozí) = chování serveru se
     /// nemění a `/public` vrací 404. true = veřejný dashboard
     /// na `/public` (jen bezpečné údaje: název, online stav,
@@ -542,6 +583,30 @@ pub struct Config {
     /// Rate limit uploadu města: max. uploadů za hodinu
     /// na hráče i IP (0 = vypnuto).
     pub rate_limit_public_upload_per_hour: u32,
+    /// Verze podmínek použití (TOS) veřejného režimu.
+    /// Neprázdná (výchozí `"1"`) = hráč musí aktuální verzi
+    /// přijmout při registraci a před použitím veřejného
+    /// režimu (upload města/avataru, přihlášení do hry
+    /// účtem s e-mailem); přijetí se ukládá s verzí a časem.
+    /// Změna verze vynutí nové přijetí. Prázdná = TOS se
+    /// nevynucuje. Jen při zapnutém veřejném režimu.
+    pub public_tos_version: String,
+    /// Text podmínek použití zobrazený na `/public`
+    /// a v `GET /public/api/terms`. Výchozí je obecný text;
+    /// provozovatel si nastaví vlastní a při změně zvýší
+    /// `public_tos_version`.
+    pub public_tos_text: String,
+    /// Moderace avatarů ve veřejném režimu: true (výchozí)
+    /// = nahraný avatar čeká ve frontě na schválení
+    /// moderátorem/adminem a do té doby se servíruje starý,
+    /// resp. výchozí avatar. false = avatar platí hned i ve
+    /// veřejném režimu. Mimo veřejný režim platí avatar
+    /// vždy hned jako dosud.
+    pub public_avatar_moderation_enabled: bool,
+    /// Cooldown změny avataru ve veřejném režimu
+    /// v sekundách (výchozí 300; 0 = vypnuto). Mimo veřejný
+    /// režim se cooldown neuplatňuje.
+    pub public_avatar_cooldown_secs: u64,
     /// Sledování odpojení (možných pádů) herního klienta
     /// (viz `client_disconnect`): true (výchozí) = server si
     /// pro herní session pamatuje poslední požadavky
@@ -584,6 +649,16 @@ pub struct Config {
     /// takže server-side odvolání řeší rotace tokenu /
     /// „odhlásit všude“ v userdashi, ne tahle expirace.
     pub userdash_session_ttl_secs: u64,
+    /// Důvěryhodná zařízení admin 2FA: po úspěšném TOTP
+    /// si účet může zařízení výslovně označit (opt-in
+    /// checkbox při přihlášení) a po tuto dobu pak stačí
+    /// heslo bez druhého kroku. Výchozích 30 dní;
+    /// 0 = funkce vypnutá (checkbox se nenabízí a dřív
+    /// vydané cookie neplatí). V DB je jen SHA-256 hash
+    /// tokenu cookie, zařízení jde odvolat v sekci
+    /// Zabezpečení a změna hesla/2FA je zneplatní všechna.
+    /// Hodnoty nad 90 dní `config validate` hlásí.
+    pub admin_trusted_device_ttl_days: u64,
     /// Vynucení WholeLandToken při ukládání města
     /// (protoland): false (výchozí) = jako originál, token
     /// z hlavičky `land-update-token` se neověřuje (neshoda
@@ -611,6 +686,60 @@ pub struct Config {
     /// s `Retry-After`. Výchozích 256; DLC ani dashboardy se
     /// neomezují. 0 = vypnuto.
     pub game_max_concurrent_requests: u32,
+    /// Doménové fronty požadavků (viz `request_queues`):
+    /// true (výchozí) = land/friends/auth/identity/user/
+    /// game/slow mají vlastní limit souběžnosti, frontu
+    /// čekajících a deadline, takže zahlcení jedné domény
+    /// neblokuje ostatní. false = fronty se vůbec
+    /// neuplatňují (jen dosavadní globální limity).
+    /// Platí po restartu.
+    pub request_queues_enabled: bool,
+    /// Max. čekajících požadavků ve frontě jedné domény;
+    /// nad limit hned 503 + `Retry-After`. Výchozích 64;
+    /// 0 = bez fronty (při plné souběžnosti hned 503).
+    pub queue_max_waiting: u32,
+    /// Doména land (protoland, WholeLandToken): max.
+    /// souběžně (0 = bez limitu) a celkový deadline
+    /// požadavku včetně čekání ve frontě v sekundách
+    /// (0 = bez deadline). Výchozích 64 a 120 s; 120 s je
+    /// dosavadní `game_request_timeout_secs`, takže pomalé
+    /// uložení města se neusekne dřív než dosud, jen se do
+    /// deadline počítá i čekání ve frontě. Pro pomalé
+    /// ukládání deadline zvyš (i `game_request_timeout_secs`),
+    /// nebo nastav 0.
+    pub queue_land_max_concurrent: u32,
+    pub queue_land_deadline_secs: u64,
+    /// Doména friends (přátelé, pozvánky, friend eventy):
+    /// max. souběžně a deadline v sekundách (0 = vypnuto).
+    pub queue_friends_max_concurrent: u32,
+    pub queue_friends_deadline_secs: u64,
+    /// Doména auth (connect, probe, ověřovací kódy,
+    /// přihlášení): max. souběžně a deadline v sekundách
+    /// (0 = vypnuto). Výchozí deadline 90 s nechává prostor
+    /// odeslání kódu přes SMTP/TSTO.
+    pub queue_auth_max_concurrent: u32,
+    pub queue_auth_deadline_secs: u64,
+    /// Doména identity (personas, geo, links): max.
+    /// souběžně a deadline v sekundách (0 = vypnuto).
+    pub queue_identity_max_concurrent: u32,
+    pub queue_identity_deadline_secs: u64,
+    /// Doména user (mh/users, platformní API, avatar,
+    /// účet v userdashi): max. souběžně a deadline
+    /// v sekundách (0 = vypnuto).
+    pub queue_user_max_concurrent: u32,
+    pub queue_user_deadline_secs: u64,
+    /// Doména game (ostatní herní API: měna, configy,
+    /// lobby, telemetrie): max. souběžně a deadline
+    /// v sekundách (0 = vypnuto).
+    pub queue_game_max_concurrent: u32,
+    pub queue_game_deadline_secs: u64,
+    /// Doména slow (těžké dashboard operace): max.
+    /// souběžně a deadline v sekundách. Výchozí deadline
+    /// 0 = bez deadline, protože kontrola DLC, záloha
+    /// nebo patchování APK trvají minuty; souběžnost
+    /// jednotlivých operací dál hlídá dashboard guard.
+    pub queue_slow_max_concurrent: u32,
+    pub queue_slow_deadline_secs: u64,
     /// Čtecí pool SQLite (dávka 5): počet dodatečných
     /// read-only spojení, přes která jdou čistě čtecí
     /// dotazy (uživatel podle tokenu/ID, přátelé, pozvánky,
@@ -646,6 +775,16 @@ pub struct Config {
     /// `[A-Za-z0-9_.-]{1,64}` a strop různých názvů;
     /// hodnoty, ID hráčů ani texty se nikdy neukládají.
     pub telemetry_event_names_enabled: bool,
+    /// Descriptor-driven obnova historického eventu
+    /// (viz `event_restore`): sekce `[event_restore]`
+    /// v config.toml, výchozí vypnutá. Aktivní obnovený
+    /// event určuje herní čas lobby/time, posílá klientovi
+    /// výslovně zadané gameplayconfig položky a podle
+    /// politiky title screenu potlačí vestavěný Eden mod.
+    /// Změna platí po restartu; přehled je v dashboardu
+    /// (Event) a přes `event restore`. Musí být poslední
+    /// pole, aby se tabulka v TOML serializovala správně.
+    pub event_restore: crate::event_restore::EventRestoreConfig,
 }
 
 /// Debug záměrně nevypisuje tajemství (admin_key, jwt_secret,
@@ -765,6 +904,16 @@ impl Default for Config {
             town_history_keep: 20,
             town_history_max_age_days: 30,
             town_history_min_interval_secs: 600,
+            // Dávka 6: karanténa výchozí zapnutá (ochrana
+            // poškozeného města), pending fronta jen na
+            // vědomé zapnutí provozovatele.
+            town_quarantine_enabled: true,
+            public_town_upload_require_approval: false,
+            town_pending_game_conflict_enabled: false,
+            town_pending_max_per_player: 3,
+            town_pending_max_total: 100,
+            town_pending_max_total_mb: 100,
+            town_pending_ttl_days: 7,
             public_mode_enabled: false,
             public_registration_enabled: true,
             public_require_approval: false,
@@ -772,6 +921,18 @@ impl Default for Config {
             rate_limit_public_per_minute: 120,
             rate_limit_public_registration_per_hour: 5,
             rate_limit_public_upload_per_hour: 10,
+            public_tos_version: "1".to_owned(),
+            public_tos_text: "Používáním tohoto serveru souhlasíš s pravidly \
+                provozovatele: žádný nevhodný obsah (včetně avatarů), žádné \
+                podvádění ani zneužívání chyb, respekt k ostatním hráčům. \
+                Provozovatel může účet omezit nebo zablokovat při porušení \
+                pravidel. / By using this server you agree to the operator's \
+                rules: no inappropriate content (including avatars), no \
+                cheating or exploiting bugs, respect other players. The \
+                operator may restrict or block accounts that break the rules."
+                .to_owned(),
+            public_avatar_moderation_enabled: true,
+            public_avatar_cooldown_secs: 300,
             client_disconnect_tracking_enabled: true,
             client_disconnect_max_requests: 20,
             client_disconnect_max_records: 200,
@@ -782,10 +943,32 @@ impl Default for Config {
             age_requirements_ip_alias_enabled: false,
             friend_read_auth_mode: FriendReadAuthMode::Log,
             userdash_session_ttl_secs: 48 * 3600,
+            admin_trusted_device_ttl_days: 30,
             enforce_whole_land_token_on_save: false,
             trusted_proxies: String::new(),
             game_request_timeout_secs: 120,
             game_max_concurrent_requests: 256,
+            // Doménové fronty: součet souběžnosti herních
+            // domén je 256 jako globální limit, takže žádná
+            // doména sama nevyčerpá všechna místa. Deadline
+            // landu 120 s = dosavadní game timeout, slow
+            // bez deadline (dlouhé dashboard operace).
+            request_queues_enabled: true,
+            queue_max_waiting: 64,
+            queue_land_max_concurrent: 64,
+            queue_land_deadline_secs: 120,
+            queue_friends_max_concurrent: 32,
+            queue_friends_deadline_secs: 60,
+            queue_auth_max_concurrent: 32,
+            queue_auth_deadline_secs: 90,
+            queue_identity_max_concurrent: 32,
+            queue_identity_deadline_secs: 60,
+            queue_user_max_concurrent: 32,
+            queue_user_deadline_secs: 60,
+            queue_game_max_concurrent: 64,
+            queue_game_deadline_secs: 60,
+            queue_slow_max_concurrent: 32,
+            queue_slow_deadline_secs: 0,
             // Dávka 5: výkonové přepínače výchozí vypnuté
             // (pool i raw protoland), šablona města
             // minimální vlastní, názvy telemetrie ne.
@@ -793,6 +976,7 @@ impl Default for Config {
             protoland_raw_enabled: false,
             new_player_town_template: NewPlayerTownTemplate::Minimal,
             telemetry_event_names_enabled: false,
+            event_restore: crate::event_restore::EventRestoreConfig::default(),
         }
     }
 }
@@ -831,6 +1015,17 @@ impl Config {
                 max_age_days: self.town_history_max_age_days,
                 min_interval_secs: self.town_history_min_interval_secs,
             })
+    }
+
+    /// Stropy pending fronty měst (dávka 6, viz
+    /// [`crate::town_safety::PendingLimits`]).
+    pub fn town_pending_limits(&self) -> crate::town_safety::PendingLimits {
+        crate::town_safety::PendingLimits {
+            max_per_player: self.town_pending_max_per_player,
+            max_total: self.town_pending_max_total,
+            max_total_bytes: self.town_pending_max_total_mb.saturating_mul(1024 * 1024),
+            ttl_days: self.town_pending_ttl_days,
+        }
     }
 
     /// Načte konfiguraci ze souboru (pokud existuje) a přepíše ji
@@ -889,6 +1084,16 @@ impl Config {
         })
     }
 
+    /// Aktuální verze TOS, pokud se má vynucovat: veřejný
+    /// režim zapnutý a `public_tos_version` neprázdná.
+    pub fn public_tos_required_version(&self) -> Option<&str> {
+        if !self.public_mode_enabled {
+            return None;
+        }
+        let version = self.public_tos_version.trim();
+        (!version.is_empty()).then_some(version)
+    }
+
     /// Cesta k databázi uživatelů – stejně jako originál `data/users.db`.
     pub fn database_path(&self) -> PathBuf {
         self.data_directory.join("users.db")
@@ -919,6 +1124,13 @@ impl Config {
         }
         if self.verification_code_ttl_secs == 0 {
             issues.push("verification_code_ttl_secs nesmí být 0".to_owned());
+        }
+        if self.admin_trusted_device_ttl_days > 90 {
+            issues.push(
+                "admin_trusted_device_ttl_days je přes 90 dní; důvěryhodné zařízení \
+                 admin 2FA tak dlouho obchází druhý faktor"
+                    .to_owned(),
+            );
         }
         if self.verification_code_max_attempts == 0 {
             issues.push("verification_code_max_attempts nesmí být 0".to_owned());
@@ -958,6 +1170,7 @@ impl Config {
         if self.memory_dump_enabled && self.memory_dump_keep == 0 {
             issues.push("memory_dump_enabled je zapnuté, ale memory_dump_keep = 0".to_owned());
         }
+        issues.extend(self.event_restore.resolve().issues);
         for entry in self.trusted_proxies.split(',').map(str::trim) {
             if !entry.is_empty() && !crate::rate_limit::is_valid_trusted_proxy(entry) {
                 issues.push(format!(
@@ -1188,6 +1401,29 @@ impl Config {
             self.town_history_min_interval_secs =
                 parse_env("GSR_TOWN_HISTORY_MIN_INTERVAL_SECS", &v)?;
         }
+        if let Ok(v) = std::env::var("GSR_TOWN_QUARANTINE_ENABLED") {
+            self.town_quarantine_enabled = parse_env("GSR_TOWN_QUARANTINE_ENABLED", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_PUBLIC_TOWN_UPLOAD_REQUIRE_APPROVAL") {
+            self.public_town_upload_require_approval =
+                parse_env("GSR_PUBLIC_TOWN_UPLOAD_REQUIRE_APPROVAL", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TOWN_PENDING_GAME_CONFLICT_ENABLED") {
+            self.town_pending_game_conflict_enabled =
+                parse_env("GSR_TOWN_PENDING_GAME_CONFLICT_ENABLED", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TOWN_PENDING_MAX_PER_PLAYER") {
+            self.town_pending_max_per_player = parse_env("GSR_TOWN_PENDING_MAX_PER_PLAYER", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TOWN_PENDING_MAX_TOTAL") {
+            self.town_pending_max_total = parse_env("GSR_TOWN_PENDING_MAX_TOTAL", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TOWN_PENDING_MAX_TOTAL_MB") {
+            self.town_pending_max_total_mb = parse_env("GSR_TOWN_PENDING_MAX_TOTAL_MB", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_TOWN_PENDING_TTL_DAYS") {
+            self.town_pending_ttl_days = parse_env("GSR_TOWN_PENDING_TTL_DAYS", &v)?;
+        }
         if let Ok(v) = std::env::var("GSR_AUTO_RESTART_ENABLED") {
             self.auto_restart_enabled = parse_env("GSR_AUTO_RESTART_ENABLED", &v)?;
         }
@@ -1245,6 +1481,19 @@ impl Config {
             self.rate_limit_public_upload_per_hour =
                 parse_env("GSR_RATE_LIMIT_PUBLIC_UPLOAD_PER_HOUR", &v)?;
         }
+        if let Ok(v) = std::env::var("GSR_PUBLIC_TOS_VERSION") {
+            self.public_tos_version = v;
+        }
+        if let Ok(v) = std::env::var("GSR_PUBLIC_TOS_TEXT") {
+            self.public_tos_text = v;
+        }
+        if let Ok(v) = std::env::var("GSR_PUBLIC_AVATAR_MODERATION_ENABLED") {
+            self.public_avatar_moderation_enabled =
+                parse_env("GSR_PUBLIC_AVATAR_MODERATION_ENABLED", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_PUBLIC_AVATAR_COOLDOWN_SECS") {
+            self.public_avatar_cooldown_secs = parse_env("GSR_PUBLIC_AVATAR_COOLDOWN_SECS", &v)?;
+        }
         if let Ok(v) = std::env::var("GSR_CLIENT_DISCONNECT_TRACKING_ENABLED") {
             self.client_disconnect_tracking_enabled =
                 parse_env("GSR_CLIENT_DISCONNECT_TRACKING_ENABLED", &v)?;
@@ -1274,6 +1523,10 @@ impl Config {
         if let Ok(v) = std::env::var("GSR_USERDASH_SESSION_TTL_SECS") {
             self.userdash_session_ttl_secs = parse_env("GSR_USERDASH_SESSION_TTL_SECS", &v)?;
         }
+        if let Ok(v) = std::env::var("GSR_ADMIN_TRUSTED_DEVICE_TTL_DAYS") {
+            self.admin_trusted_device_ttl_days =
+                parse_env("GSR_ADMIN_TRUSTED_DEVICE_TTL_DAYS", &v)?;
+        }
         if let Ok(v) = std::env::var("GSR_ENFORCE_WHOLE_LAND_TOKEN_ON_SAVE") {
             self.enforce_whole_land_token_on_save =
                 parse_env("GSR_ENFORCE_WHOLE_LAND_TOKEN_ON_SAVE", &v)?;
@@ -1287,6 +1540,55 @@ impl Config {
         if let Ok(v) = std::env::var("GSR_GAME_MAX_CONCURRENT_REQUESTS") {
             self.game_max_concurrent_requests = parse_env("GSR_GAME_MAX_CONCURRENT_REQUESTS", &v)?;
         }
+        if let Ok(v) = std::env::var("GSR_REQUEST_QUEUES_ENABLED") {
+            self.request_queues_enabled = parse_env("GSR_REQUEST_QUEUES_ENABLED", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_MAX_WAITING") {
+            self.queue_max_waiting = parse_env("GSR_QUEUE_MAX_WAITING", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_LAND_MAX_CONCURRENT") {
+            self.queue_land_max_concurrent = parse_env("GSR_QUEUE_LAND_MAX_CONCURRENT", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_LAND_DEADLINE_SECS") {
+            self.queue_land_deadline_secs = parse_env("GSR_QUEUE_LAND_DEADLINE_SECS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_FRIENDS_MAX_CONCURRENT") {
+            self.queue_friends_max_concurrent = parse_env("GSR_QUEUE_FRIENDS_MAX_CONCURRENT", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_FRIENDS_DEADLINE_SECS") {
+            self.queue_friends_deadline_secs = parse_env("GSR_QUEUE_FRIENDS_DEADLINE_SECS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_AUTH_MAX_CONCURRENT") {
+            self.queue_auth_max_concurrent = parse_env("GSR_QUEUE_AUTH_MAX_CONCURRENT", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_AUTH_DEADLINE_SECS") {
+            self.queue_auth_deadline_secs = parse_env("GSR_QUEUE_AUTH_DEADLINE_SECS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_IDENTITY_MAX_CONCURRENT") {
+            self.queue_identity_max_concurrent =
+                parse_env("GSR_QUEUE_IDENTITY_MAX_CONCURRENT", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_IDENTITY_DEADLINE_SECS") {
+            self.queue_identity_deadline_secs = parse_env("GSR_QUEUE_IDENTITY_DEADLINE_SECS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_USER_MAX_CONCURRENT") {
+            self.queue_user_max_concurrent = parse_env("GSR_QUEUE_USER_MAX_CONCURRENT", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_USER_DEADLINE_SECS") {
+            self.queue_user_deadline_secs = parse_env("GSR_QUEUE_USER_DEADLINE_SECS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_GAME_MAX_CONCURRENT") {
+            self.queue_game_max_concurrent = parse_env("GSR_QUEUE_GAME_MAX_CONCURRENT", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_GAME_DEADLINE_SECS") {
+            self.queue_game_deadline_secs = parse_env("GSR_QUEUE_GAME_DEADLINE_SECS", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_SLOW_MAX_CONCURRENT") {
+            self.queue_slow_max_concurrent = parse_env("GSR_QUEUE_SLOW_MAX_CONCURRENT", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_QUEUE_SLOW_DEADLINE_SECS") {
+            self.queue_slow_deadline_secs = parse_env("GSR_QUEUE_SLOW_DEADLINE_SECS", &v)?;
+        }
         if let Ok(v) = std::env::var("GSR_DB_READ_POOL_SIZE") {
             self.db_read_pool_size = parse_env("GSR_DB_READ_POOL_SIZE", &v)?;
         }
@@ -1299,6 +1601,9 @@ impl Config {
         if let Ok(v) = std::env::var("GSR_TELEMETRY_EVENT_NAMES_ENABLED") {
             self.telemetry_event_names_enabled =
                 parse_env("GSR_TELEMETRY_EVENT_NAMES_ENABLED", &v)?;
+        }
+        if let Ok(v) = std::env::var("GSR_EVENT_RESTORE_ENABLED") {
+            self.event_restore.enabled = parse_env("GSR_EVENT_RESTORE_ENABLED", &v)?;
         }
         Ok(())
     }
@@ -1368,6 +1673,10 @@ mod tests {
         assert_eq!(c.rate_limit_public_per_minute, 120);
         assert_eq!(c.rate_limit_public_registration_per_hour, 5);
         assert_eq!(c.rate_limit_public_upload_per_hour, 10);
+        assert_eq!(c.public_tos_version, "1");
+        assert!(!c.public_tos_text.is_empty());
+        assert!(c.public_avatar_moderation_enabled);
+        assert_eq!(c.public_avatar_cooldown_secs, 300);
         assert!(c.client_disconnect_tracking_enabled);
         assert_eq!(c.client_disconnect_max_requests, 20);
         assert_eq!(c.client_disconnect_max_records, 200);
@@ -1475,5 +1784,43 @@ mod tests {
         )
         .unwrap();
         assert!(legacy.discord_presence_enabled);
+    }
+    #[test]
+    fn event_restore_descriptor_parses_from_toml() {
+        let config: Config = toml::from_str(
+            "[event_restore]\n\
+             enabled = true\n\
+             event_key = \"abartfuture\"\n\
+             restore_start = 1800000000\n\
+             offset_secs = -3600\n\
+             title_screen_package = \"example/EventMenus-1.zip\"\n\
+             [[event_restore.prize_track]]\n\
+             name = \"První cena\"\n\
+             threshold = 100\n\
+             [[event_restore.gameplay_overrides]]\n\
+             name = \"Example_GameConfig:MTX:Enabled\"\n\
+             value = \"0\"\n",
+        )
+        .unwrap();
+        assert!(config.event_restore.enabled);
+        assert_eq!(config.event_restore.event_key, "abartfuture");
+        assert_eq!(config.event_restore.prize_track[0].threshold, 100);
+        assert!(
+            config
+                .validate()
+                .iter()
+                .all(|i| !i.contains("event_restore")),
+            "{:?}",
+            config.validate()
+        );
+        // Uložení celého configu s vnořenou tabulkou musí
+        // projít a jít znovu načíst (dashboard config save).
+        let text = toml::to_string_pretty(&config).unwrap();
+        let reloaded: Config = toml::from_str(&text).unwrap();
+        assert_eq!(reloaded.event_restore.restore_start, 1_800_000_000);
+        assert_eq!(reloaded.event_restore.gameplay_overrides.len(), 1);
+        // Starý config bez sekce: restore vypnuté.
+        let old: Config = toml::from_str("listen_port = 4242\n").unwrap();
+        assert!(!old.event_restore.enabled);
     }
 }

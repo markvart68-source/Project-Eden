@@ -323,6 +323,28 @@ public_town_upload_enabled = true
 rate_limit_public_per_minute = 120
 rate_limit_public_registration_per_hour = 5
 rate_limit_public_upload_per_hour = 10
+# Podmínky použití (TOS) veřejného režimu: neprázdná verze
+# = hráč ji musí přijmout při registraci a před uploadem
+# města/avataru i přihlášením do hry (účet s e-mailem);
+# změna verze vynutí nové přijetí, prázdná verze TOS vypne.
+# Text si provozovatel nastaví vlastní.
+# EN: Public-mode terms of service: a non-empty version must
+# be accepted at registration and before town/avatar upload
+# and game login (e-mail accounts); bumping the version
+# forces re-acceptance, an empty version disables TOS.
+# Set your own text.
+public_tos_version = "1"
+public_tos_text = "Používáním tohoto serveru souhlasíš s pravidly provozovatele: žádný nevhodný obsah (včetně avatarů), žádné podvádění ani zneužívání chyb, respekt k ostatním hráčům. Provozovatel může účet omezit nebo zablokovat při porušení pravidel."
+# Moderace avatarů ve veřejném režimu: true = avatar čeká
+# na schválení moderátorem, do té doby platí starý/výchozí.
+# Cooldown změny avataru ve veřejném režimu v sekundách
+# (0 = vypnuto). Mimo veřejný režim platí avatar hned.
+# EN: Avatar moderation in public mode: true = the avatar
+# waits for moderator approval. Avatar change cooldown in
+# public mode in seconds (0 = off). Outside public mode
+# avatars apply immediately.
+public_avatar_moderation_enabled = true
+public_avatar_cooldown_secs = 300
 # Discord Rich Presence (volitelné, výchozí vypnuto): server přes
 # lokální Discord IPC nastaví aktivitu v Discord klientovi běžícím
 # na stejném počítači (details = hardcodovaný text „Hosting Project
@@ -406,6 +428,35 @@ town_history_enabled = true
 town_history_keep = 20
 town_history_max_age_days = 30
 town_history_min_interval_secs = 600
+# Karanténa měst: poškozené současné město se před
+# přepsáním platným městem zkopíruje do <město>.quarantine/
+# s důvodem (unparseable/conflict), časem a SHA-256;
+# obnovení/smazání jen plný admin v dashboardu s auditem,
+# úklid karanténu nikdy nemaže. false = vědomé vypnutí.
+# EN: Town quarantine: a corrupt current town is copied to
+# EN: <town>.quarantine/ with reason, time and SHA-256
+# EN: before being overwritten; restore/delete is full
+# EN: admin only with audit, cleanup never deletes it.
+town_quarantine_enabled = true
+# Pending fronta měst: veřejný upload ke schválení adminem
+# a herní uložení při konfliktu (session konflikt /
+# nesouhlasící WholeLandToken) místo okamžitého přepsání.
+# Obojí výchozí vypnuté. Stropy: položek na hráče / celkem
+# / celkových MiB (0 = bez stropu), expirace ve dnech
+# (0 = neexpiruje). Schválení validuje přes town_store a
+# před zápisem zálohuje současné město.
+# EN: Pending town queue: public uploads awaiting admin
+# EN: approval and conflicting game saves instead of an
+# EN: immediate overwrite. Both off by default. Caps:
+# EN: per player / total / total MiB (0 = no cap), expiry
+# EN: in days (0 = never). Approval validates via
+# EN: town_store and backs up the current town first.
+public_town_upload_require_approval = false
+town_pending_game_conflict_enabled = false
+town_pending_max_per_player = 3
+town_pending_max_total = 100
+town_pending_max_total_mb = 100
+town_pending_ttl_days = 7
 # Adresář se sprite katalogem a obrázky pro town viewer
 # v dashboardech (sprite_catalog.json + buildings/…, lite/…
 # ve struktuře normal serveru, například kopie webpanel/data).
@@ -543,6 +594,17 @@ friend_read_auth_mode = "log"
 # 172800 = 48 h; 0 = browser session). Server-side
 # revocation is token rotation / log out everywhere.
 userdash_session_ttl_secs = 172800
+# Důvěryhodná zařízení admin 2FA: po úspěšném TOTP si účet
+# může zařízení výslovně označit (opt-in) a po tuto dobu pak
+# stačí heslo bez druhého kroku (výchozí 30 dní, 0 = vypnuto).
+# V DB je jen hash tokenu cookie; odvolání v sekci
+# Zabezpečení, změna hesla/2FA zneplatní všechna zařízení.
+# EN: Trusted devices for admin 2FA: after a successful TOTP
+# the account may explicitly mark the device (opt-in) and
+# skip the second step for this many days (default 30,
+# 0 = disabled). Only the cookie token hash is stored;
+# revoke in Security, password/2FA changes invalidate all.
+admin_trusted_device_ttl_days = 30
 # Vynucení WholeLandToken při ukládání města: výchozí
 # vypnuté (neshoda se jen loguje). Zapni až po ověření
 # v logu, že ho klient posílá konzistentně.
@@ -566,6 +628,59 @@ trusted_proxies = ""
 # dashboards are not limited.
 game_request_timeout_secs = 120
 game_max_concurrent_requests = 256
+# Doménové fronty požadavků: land/friends/auth/identity/
+# user/game/slow mají vlastní limit souběžnosti, frontu
+# čekajících a celkový deadline (čekání + zpracování),
+# takže zahlcení jedné domény neblokuje ostatní. Plná
+# fronta i čekání přes deadline = 503 + Retry-After,
+# zpracování přes deadline = 504. Součet souběžnosti
+# herních domén je 256 jako globální limit výše. Deadline
+# landu 120 s = dosavadní game timeout, takže pomalé
+# uložení města se neusekne dřív než dosud (do deadline se
+# ale počítá i čekání ve frontě); pro pomalé ukládání
+# zvyš queue_land_deadline_secs i game_request_timeout_secs,
+# nebo deadline vypni 0. Souběžnost domény 0 = bez limitu,
+# queue_max_waiting 0 = bez fronty, request_queues_enabled
+# false = fronty vypnuté úplně. Slow (těžké dashboard
+# operace) má deadline 0, protože kontrola DLC/záloha/
+# patchování APK trvají minuty. Statistiky: admin
+# dashboard General, GET /dashboard/api/queue-stats a
+# /metrics (request_queue_*). Platí po restartu.
+# EN: Per-domain request queues (land/friends/auth/
+# identity/user/game/slow) with own concurrency limit,
+# waiting queue and total deadline (wait + processing),
+# so one overloaded domain does not block the others.
+# Full queue or waiting past the deadline = 503 +
+# Retry-After, processing past the deadline = 504. Game
+# domain concurrency sums to the global 256 above. The
+# land deadline of 120 s matches the previous game
+# timeout, so a slow town save is not cut earlier than
+# before (queue waiting counts towards it); raise
+# queue_land_deadline_secs and game_request_timeout_secs
+# for slow saves, or set the deadline to 0. Domain
+# concurrency 0 = unlimited, queue_max_waiting 0 = no
+# queue, request_queues_enabled false = queues off.
+# Slow (heavy dashboard operations) has deadline 0
+# because DLC checks/backups/APK patching take minutes.
+# Stats: admin dashboard General, GET
+# /dashboard/api/queue-stats and /metrics
+# (request_queue_*). Applies after restart.
+request_queues_enabled = true
+queue_max_waiting = 64
+queue_land_max_concurrent = 64
+queue_land_deadline_secs = 120
+queue_friends_max_concurrent = 32
+queue_friends_deadline_secs = 60
+queue_auth_max_concurrent = 32
+queue_auth_deadline_secs = 90
+queue_identity_max_concurrent = 32
+queue_identity_deadline_secs = 60
+queue_user_max_concurrent = 32
+queue_user_deadline_secs = 60
+queue_game_max_concurrent = 64
+queue_game_deadline_secs = 60
+queue_slow_max_concurrent = 32
+queue_slow_deadline_secs = 0
 # Čtecí pool SQLite: počet dodatečných read-only spojení
 # pro čistě čtecí dotazy (WAL), aby nečekaly na zámek
 # hlavního spojení během zápisu. 0 = vypnutý (výchozí);
@@ -614,3 +729,34 @@ new_player_town_template = "minimal"
 # When on, names are counted too (strict pattern, cap
 # on distinct names, no values or IDs).
 telemetry_event_names_enabled = false
+
+# Obnovený historický event (event restore): deskriptor
+# jako data, výchozí vypnutý, změna platí po restartu.
+# Aktivní restore určuje herní čas lobby/time
+# (reference_time + uplynulý reálný čas + offset_secs),
+# má přednost před plánem i ručním časem, posílá klientovi
+# výslovně zadané gameplayconfig položky a podle politiky
+# title screenu potlačí vestavěný Eden mod. Detail a příklad
+# aktů/prize tracku: docs/event-restore.md. Neplatný
+# deskriptor se neaktivuje a důvod ukáže dashboard,
+# `event restore` i `config validate`.
+# EN: Restored historical event (event restore): descriptor
+# as data, off by default, applies after restart. An active
+# restore drives lobby/time game time (reference_time plus
+# elapsed real time plus offset_secs), takes precedence over
+# schedules and the manual time, sends explicitly configured
+# gameplayconfig items to the client and, per the title
+# screen policy, suppresses the built-in Eden mod. Details
+# and an acts/prize-track example: docs/event-restore.md.
+# An invalid descriptor never activates; the dashboard,
+# `event restore` and `config validate` report why.
+[event_restore]
+enabled = false
+event_key = ""
+name = ""
+restore_start = 0
+reference_time = 0
+offset_secs = 0
+duration_secs = 0
+title_screen_package = ""
+title_screen_policy = "event"

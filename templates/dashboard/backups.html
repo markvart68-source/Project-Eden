@@ -7,7 +7,9 @@
   <button onclick="createBackup()">{{ ui.t.create_backup }}</button>
   <span class="dash-msg" id="msg"></span>
 </div>
-<pre class="dash-pre" id="list">{{ ui.t.loading }}</pre>
+<table class="dash-table"><thead><tr>
+<th id="bk-name">Název</th><th id="bk-created">Vytvořena</th><th>B</th><th id="bk-reason">Důvod</th><th id="bk-protected">Chráněná</th><th></th>
+</tr></thead><tbody id="list"></tbody></table>
 <h2>{{ ui.t.import_title }}</h2>
 <p>{{ ui.t.import_intro }}</p>
 <div class="dash-row">
@@ -23,10 +25,41 @@
 {% endblock %}
 {% block scripts %}
 <script>
+const BK_TEXT = document.documentElement.lang === 'en' ? {
+  name: 'Name', created: 'Created', reason: 'Reason', protectedLabel: 'Protected',
+  yes: 'yes', no: 'no', protect: 'Protect', unprotect: 'Unprotect', empty: 'No backups yet.',
+  confirmProtect: 'Protect this backup against rotation and deletion?',
+  confirmUnprotect: 'Remove protection? Rotation may then delete this backup.',
+  done: 'Done.'
+} : {
+  name: 'Název', created: 'Vytvořena', reason: 'Důvod', protectedLabel: 'Chráněná',
+  yes: 'ano', no: 'ne', protect: 'Chránit', unprotect: 'Zrušit ochranu', empty: 'Zatím žádné zálohy.',
+  confirmProtect: 'Chránit tuto zálohu proti rotaci a smazání?',
+  confirmUnprotect: 'Zrušit ochranu? Rotace pak může zálohu smazat.',
+  done: 'Hotovo.'
+};
+document.getElementById('bk-name').textContent = BK_TEXT.name;
+document.getElementById('bk-created').textContent = BK_TEXT.created;
+document.getElementById('bk-reason').textContent = BK_TEXT.reason;
+document.getElementById('bk-protected').textContent = BK_TEXT.protectedLabel;
 async function loadBackups(){
   const r = await api('/dashboard/api/backups/list');
-  document.getElementById('list').textContent =
-    r.ok ? JSON.stringify(r.data, null, 2) : r.text;
+  if (!r.ok) { document.getElementById('msg').textContent = r.text; return; }
+  const backups = r.data.backups || [];
+  document.getElementById('list').innerHTML = backups.length ? backups.map(b => `<tr>
+    <td>${esc(b.name)}</td><td>${esc(b.created)}</td><td>${esc(b.size)}</td>
+    <td>${esc(b.reason)}</td>
+    <td>${b.protected ? esc(BK_TEXT.yes) + (b.protectedBy ? ' (' + esc(b.protectedBy) + ')' : '') : esc(BK_TEXT.no)}</td>
+    <td><button onclick="protectBackup('${esc(b.name)}', ${b.protected ? 'false' : 'true'})">${esc(b.protected ? BK_TEXT.unprotect : BK_TEXT.protect)}</button></td>
+  </tr>`).join('') : `<tr><td colspan="6">${esc(BK_TEXT.empty)}</td></tr>`;
+}
+async function protectBackup(name, protected){
+  if (!confirm(protected ? BK_TEXT.confirmProtect : BK_TEXT.confirmUnprotect)) return;
+  const r = await api('/dashboard/api/backups/protect', {method: 'POST',
+    body: JSON.stringify({backupName: name, protected})});
+  document.getElementById('msg').textContent =
+    r.ok ? BK_TEXT.done : ((r.data && r.data.error) || r.text);
+  loadBackups();
 }
 async function createBackup(){
   const r = await api('/dashboard/api/backups/create', {method:'POST', body:'{}'});

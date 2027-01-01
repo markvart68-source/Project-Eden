@@ -50,6 +50,9 @@
 <h2>{{ ui.t.dlc_downloads_title }}</h2>
 <p class="dash-msg">{{ ui.t.dlc_downloads_intro }}</p>
 <ul id="dlc-downloads"><li>{{ ui.t.loading }}</li></ul>
+<h2>{{ ui.t.queue_stats_title }}</h2>
+<p class="dash-msg">{{ ui.t.queue_stats_intro }}</p>
+<ul id="queue-stats"><li>{{ ui.t.loading }}</li></ul>
 <h2>{{ ui.t.updates }}</h2>
 <div class="stats-grid">
   <div class="stat-card"><div class="stat-content">
@@ -143,6 +146,29 @@ async function loadStats(){
     dlc.appendChild(li);
   }
 }
+async function loadQueues(){
+  const r = await api('/dashboard/api/queue-stats');
+  const list = document.getElementById('queue-stats');
+  if (!r.ok || !r.data || !r.data.data) return;
+  const data = r.data.data;
+  list.textContent = '';
+  if (!data.enabled) {
+    const li = document.createElement('li');
+    li.textContent = '{{ ui.t.queue_stats_empty }}';
+    list.appendChild(li);
+    return;
+  }
+  for (const d of (data.domains || [])) {
+    const li = document.createElement('li');
+    li.textContent = d.domain + ': active ' + d.active + '/' + (d.max_concurrent || '∞')
+      + ', waiting ' + d.waiting + '/' + data.max_waiting_per_domain
+      + ', rejected ' + d.rejected_total + ', timeouts ' + d.timeouts_total
+      + ', wait avg/max ' + Math.round(d.avg_wait_ms) + '/' + Math.round(d.max_wait_ms) + ' ms'
+      + ', duration avg/max ' + Math.round(d.avg_duration_ms) + '/' + Math.round(d.max_duration_ms) + ' ms'
+      + (d.deadline_secs ? ', deadline ' + d.deadline_secs + ' s' : '');
+    list.appendChild(li);
+  }
+}
 async function setRunning(start){
   const r = await api('/dashboard/api/general/' + (start ? 'start' : 'stop'), {method:'POST', body:'{}'});
   document.getElementById('msg').textContent = r.text;
@@ -179,6 +205,7 @@ async function applyUpdate(){
   setTimeout(loadUpdate, 1500);
 }
 loadStats(); setInterval(loadStats, 5000);
+loadQueues(); setInterval(loadQueues, 5000);
 loadUpdate(); setInterval(loadUpdate, 10000);
 </script>
 {% endblock %}

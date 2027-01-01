@@ -102,15 +102,22 @@ fn prune_town_backups_at(
     let files = list_bak_files(town_path);
     let max_age = (max_age_days > 0).then(|| Duration::from_secs(u64::from(max_age_days) * 86_400));
     let mut report = PruneReport::default();
+    // Chráněné kopie (dávka 6) úklid nikdy nemaže
+    // a nepočítají se do stropu počtu.
+    let mut unprotected_index = 0usize;
     for (index, file) in files.iter().enumerate() {
         let newest = index == 0;
-        let over_count = keep > 0 && index >= keep as usize;
+        let protected = crate::town_safety::is_protected(&file.path);
+        let over_count = keep > 0 && unprotected_index >= keep as usize;
+        if !protected {
+            unprotected_index += 1;
+        }
         let too_old = max_age.is_some_and(|max_age| {
             file.modified
                 .and_then(|modified| now.duration_since(modified).ok())
                 .is_some_and(|age| age > max_age)
         });
-        if !newest && (over_count || too_old) {
+        if !newest && !protected && (over_count || too_old) {
             match std::fs::remove_file(&file.path) {
                 Ok(()) => report.removed += 1,
                 Err(err) => {
@@ -306,6 +313,25 @@ mod tests {
         assert!(dir.join("111.land.bak-abc").is_file());
         assert!(dir.join("222.land.bak-100").is_file());
         assert!(dir.join("notes.txt").is_file());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn prune_never_deletes_protected_bak() {
+        let (dir, town) = temp_town();
+        for stamp in [100, 200, 300, 400] {
+            make_bak(&town, stamp);
+        }
+        let protected = PathBuf::from(format!("{}.bak-100", town.display()));
+        crate::town_safety::set_protected(&protected, true, "admin@example.com").unwrap();
+        // Strop 1: nejnovější + chráněná navíc, ostatní pryč.
+        let report = prune_town_backups(&town, 1, 0);
+        assert_eq!(report.removed, 2);
+        assert!(protected.is_file());
+        assert!(PathBuf::from(format!("{}.bak-400", town.display())).is_file());
+        // Ani stáří chráněnou nesmaže.
+        let later = SystemTime::now() + Duration::from_secs(365 * 86_400);
+        prune_town_backups_at(&town, 0, 30, later);
+        assert!(protected.is_file());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

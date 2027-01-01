@@ -22,6 +22,7 @@
   <p>{{ ui.t.totp_prompt }}</p>
   <label for="code">{{ ui.t.verify_code }}</label>
   <input type="text" id="code" name="code" autocomplete="one-time-code" inputmode="numeric" required>
+  <label id="remember-row" hidden><input type="checkbox" id="remember-device"> {{ ui.t.remember_device }} <span id="remember-days"></span></label>
   <button type="submit">{{ ui.t.verify_btn }}</button>
   <p id="totp-msg" role="alert"></p>
 </form>
@@ -46,6 +47,11 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
   if (r.ok && r.data && r.data.totp_required) {
     document.getElementById('login-form').hidden = true;
     document.getElementById('totp-form').hidden = false;
+    if (r.data.trusted_device_available) {
+      document.getElementById('remember-row').hidden = false;
+      document.getElementById('remember-days').textContent =
+        '(' + r.data.trusted_device_ttl_days + ' d)';
+    }
     document.getElementById('code').focus();
   } else if (r.ok) {
     location.href = '/dashboard';
@@ -57,7 +63,8 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
 document.getElementById('totp-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const r = await postJson('/dashboard/login/totp', {
-    code: document.getElementById('code').value
+    code: document.getElementById('code').value,
+    remember_device: document.getElementById('remember-device').checked
   });
   if (r.ok) { location.href = '/dashboard'; }
   else {

@@ -1,4 +1,7 @@
-//! Plánování eventů od–do (dashboard Event).
+//! Plánování eventů od–do (dashboard Event) a precedence
+//! herního času: aktivní obnovený event (`event_restore`)
+//! má přednost před aktivním plánem, ten před ručním
+//! nastavením a to před reálným časem.
 //!
 //! Admin naplánuje okno (začátek/konec) a herní čas eventu
 //! (`lobbyTime`, stejně jako ruční nastavení). Plánovač
@@ -129,6 +132,71 @@ pub fn desired_schedule(schedules: &[EventSchedule], now: i64) -> Option<&EventS
 /// (čte databázi); chybu databáze jen zaloguje a čas nemění.
 pub fn reconcile(state: &AppState, now: i64) {
     state.last_schedule_check.store(now, Ordering::Relaxed);
+    // Obnovený event má přednost před plánem i ručním
+    // časem. Přechod stavu se audituje a zaloguje včetně
+    // očekávaného title screenu; politika `event` zároveň
+    // potlačí vestavěný Eden title screen mod.
+    let restore = &state.event_restore;
+    let restore_active = restore.is_active(now);
+    let suppressed = restore.suppress_eden_title_screen(now);
+    if state.mods.set_title_screen_suppressed(suppressed) {
+        tracing::info!(
+            suppressed,
+            expected_title_screen = restore
+                .expected_title_screen(now, state.mods.eden_title_screen_active()),
+            title_screen_package = %restore.title_screen_package,
+            "title screen politika event restore"
+        );
+    }
+    if state.restore_active.swap(restore_active, Ordering::Relaxed) != restore_active {
+        if restore_active {
+            audit_system(
+                state,
+                "event_restore_started",
+                &format!(
+                    "key={} name={:?} event_time={} restore_end={} title_screen={}",
+                    restore.event_key,
+                    restore.name,
+                    restore.event_time_secs(now),
+                    restore.restore_end,
+                    restore.expected_title_screen(now, state.mods.eden_title_screen_active())
+                ),
+                now,
+            );
+            tracing::info!(
+                event_key = %restore.event_key,
+                event_name = %restore.name,
+                event_time = restore.event_time_secs(now),
+                restore_end = restore.restore_end,
+                expected_title_screen = restore
+                    .expected_title_screen(now, state.mods.eden_title_screen_active()),
+                title_screen_package = %restore.title_screen_package,
+                "obnovený event aktivní"
+            );
+            if restore.event_time_in_catalog_window(now) == Some(false) {
+                tracing::warn!(
+                    event_key = %restore.event_key,
+                    event_time = restore.event_time_secs(now),
+                    catalog_start = restore.catalog_start,
+                    catalog_end = restore.catalog_end,
+                    "herní čas obnoveného eventu je mimo katalogové okno, klient event nemusí vidět"
+                );
+            }
+        } else if restore.enabled {
+            audit_system(
+                state,
+                "event_restore_ended",
+                &format!("key={} name={:?}", restore.event_key, restore.name),
+                now,
+            );
+            tracing::info!(
+                event_key = %restore.event_key,
+                expected_title_screen = restore
+                    .expected_title_screen(now, state.mods.eden_title_screen_active()),
+                "obnovený event skončil"
+            );
+        }
+    }
     let schedules = match state.db.list_event_schedules() {
         Ok(schedules) => schedules,
         Err(err) => {
@@ -138,10 +206,14 @@ pub fn reconcile(state: &AppState, now: i64) {
     };
     let desired = desired_schedule(&schedules, now);
     let desired_id = desired.map_or(0, |s| s.id);
-    let desired_lobby = desired.map_or_else(
-        || state.manual_lobby_time.load(Ordering::Relaxed),
-        |s| s.lobby_time_ms,
-    );
+    let desired_lobby = if restore_active {
+        restore.event_time_ms(now.saturating_mul(1000))
+    } else {
+        desired.map_or_else(
+            || state.manual_lobby_time.load(Ordering::Relaxed),
+            |s| s.lobby_time_ms,
+        )
+    };
     let previous_id = state.active_schedule_id.load(Ordering::Relaxed);
     if desired_id != previous_id {
         state

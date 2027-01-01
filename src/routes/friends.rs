@@ -5,7 +5,7 @@
 //! (stejně jako v routes.js originálu), proto obsahuje i alias
 //! `/2/users/{userId}/friends`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use axum::Router;
 use axum::body::Bytes;
@@ -104,7 +104,15 @@ async fn friends_list(
             .db
             .accepted_friends(&owner_id, start, count)
             .unwrap_or_default();
-        let formatted: Vec<Value> = entries.iter().map(format_friend_entry).collect();
+        // Deduplikace podle MayhemId (starší data můžou mít
+        // duplicitní řádky Friends), jinak klient přítele
+        // ukáže víckrát.
+        let mut seen = HashSet::new();
+        let formatted: Vec<Value> = entries
+            .iter()
+            .filter(|entry| seen.insert(entry.mayhem_id.clone()))
+            .map(format_friend_entry)
+            .collect();
         axum::Json(json!({
             "entries": formatted,
             "pagingInfo": {
@@ -172,7 +180,16 @@ async fn friend_data_list(State(state): State<AppState>, headers: HeaderMap) -> 
             && let Some(owner_id) = owner.mayhem_id
             && let Ok(friends) = state.db.accepted_friends_with_land(&owner_id)
         {
+            // Deduplikace podle MayhemId a externalId shodné
+            // s userId/personaId v seznamu přátel: bez něj
+            // klient Origin přítele nespáruje se sousedem
+            // z friendData a ukáže ho dvakrát (Neighbor
+            // i Origin Friends not in game).
+            let mut seen = HashSet::new();
             for friend in friends {
+                if !seen.insert(friend.mayhem_id.clone()) {
+                    continue;
+                }
                 let friend_data = friend_data_for(
                     &state,
                     &friend.mayhem_id,
@@ -181,11 +198,11 @@ async fn friend_data_list(State(state): State<AppState>, headers: HeaderMap) -> 
                     friend.last_played_time,
                 );
                 pairs.push(data::get_friend_data_response::FriendDataPair {
-                    friend_id: Some(friend.mayhem_id),
+                    friend_id: Some(friend.mayhem_id.clone()),
                     friend_data: Some(friend_data),
                     error: None,
                     auth_service: Some(0),
-                    external_id: None,
+                    external_id: Some(friend.mayhem_id),
                 });
             }
             if !pairs.is_empty() {
@@ -228,11 +245,11 @@ async fn own_friend_data(State(state): State<AppState>, headers: HeaderMap) -> R
         tracing::info!(user_id = owner_id, "odesílám vlastní friendData (POST)");
         protobuf_response(&data::GetFriendDataResponse {
             friend_data: vec![data::get_friend_data_response::FriendDataPair {
-                friend_id: Some(owner_id),
+                friend_id: Some(owner_id.clone()),
                 friend_data: Some(friend_data),
                 error: None,
                 auth_service: Some(0),
-                external_id: None,
+                external_id: Some(owner_id),
             }],
             error: None,
         })

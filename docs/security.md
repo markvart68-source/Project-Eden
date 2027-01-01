@@ -25,11 +25,37 @@ Admin a hráčské účty, oprávnění, rate limiting, audit a HTTPS.
   15 minut. Cookie `adminSession` obsahuje jen náhodný
   server-side session token (platnost 48 h), je HttpOnly a
   SameSite=Strict; logout session na serveru ruší.
+- **Důvěryhodná zařízení admin 2FA** (opt-in): po úspěšném
+  TOTP kroku si účet může zařízení výslovně označit
+  checkboxem při přihlášení („Zapamatovat si toto
+  zařízení“); po `admin_trusted_device_ttl_days` (výchozí
+  30 dní, 0 = funkce vypnutá) pak na něm stačí heslo bez
+  kódu z aplikace. Po záložním kódu důvěra nevzniká.
+  Cookie `adminTrustedDevice` nese náhodný token
+  (HttpOnly, SameSite=Strict, `Secure` s HTTPS), v DB
+  (tabulka `AdminTrustedDevice`) je jen jeho SHA-256 hash
+  a hrubý popisek prohlížeče/OS – únik DB token
+  neprozradí. Strop je 10 zařízení na účet (nejstarší se
+  odvolají), prošlá se mažou. Přehled a odvolání (jedno
+  i všechna) je v sekci **Zabezpečení**, každá role jen
+  svá zařízení; API `GET
+  /dashboard/api/security/trusted-devices`, `POST
+  .../trusted-devices/revoke|revoke-all`. Změna hesla,
+  zapnutí/vypnutí 2FA i smazání účtu všechna zařízení
+  zneplatní a cookie se smaže; logout důvěru neruší
+  (od toho je odvolání). Vznik, použití i odvolání se
+  auditují bez hodnot tokenů, rate limit přihlášení
+  platí dál a špatné heslo důvěra nezachrání.
 - **Více účtů s rolemi**: účtů dashboardu může být víc, každý
-  s rolí `admin` (smí vše) nebo `moderator` (jen čtení
+  s rolí `admin` (smí vše), `moderator` (jen čtení
   a bezpečné akce: ban/odbanování a whitelist hráčů, nastavení
   donutů, reset timerů, event a plánování eventů, vytvoření
-  zálohy, vlastní heslo a 2FA). Moderátor nesmí konfiguraci
+  zálohy, vlastní heslo a 2FA) nebo `town_operator` (jen
+  města: výpis bez e-mailů/donutů, town viewer, editor,
+  analýza, export/import, historie a její obnova, vlastní
+  heslo a 2FA; bez účtů hráčů, tokenů, moderace, měn,
+  latest logins, auditu, SQL konzole a konfigurace).
+  Moderátor nesmí konfiguraci
   (ani číst), obnovu ani mazání záloh, mazání hráčů/měst/logů,
   úpravu identity hráče, import města, hromadné akce,
   start/stop/restart serveru, aktualizace ani správu účtů –
@@ -187,11 +213,40 @@ Admin a hráčské účty, oprávnění, rate limiting, audit a HTTPS.
   Obnova verze validuje město přes town_store, současné
   město před ní zálohuje (`.bak` i verze `pre_restore`),
   zapisuje atomicky a jde do audit logu bez obsahu města.
-  Přehled verzí smí admin i moderátor, obnovu v admin
-  dashboardu jen plný admin (přepisuje celé město jako
-  import) a hráč jen vlastní město ze session – cizí
+  Přehled verzí smí admin, moderátor i town operator,
+  obnovu v admin dashboardu plný admin a town operator
+  (přepisuje celé město jako import) a hráč jen vlastní
+  město ze session – cizí
   MayhemId v těle se ignoruje a cizí ID verze se nenajde.
   Při online hráči obnova vyžaduje potvrzení navíc.
+- **Karanténa a pending fronta měst** (`town_safety`):
+  poškozené současné město se před přepsáním platným
+  městem kopíruje do `<město>.quarantine/` s důvodem
+  (`unparseable`/`conflict`), časem, velikostí a SHA-256
+  (`town_quarantine_enabled`, výchozí zapnuté; při selhání
+  karantény se nepřepisuje). Veřejný upload
+  (`public_town_upload_require_approval`) a konfliktní
+  herní uložení (`town_pending_game_conflict_enabled`;
+  session konflikt nebo nesouhlasící WholeLandToken)
+  můžou místo přepsání jít do `data/.pending-towns/`
+  se stropy počtu/bajtů a expirací
+  (`town_pending_*`). Přehled smí staff i town operator,
+  obnovení/smazání karantény a schválení/zamítnutí
+  pending položky jen plný admin s auditem; schválení
+  validuje přes town_store a před zápisem zálohuje
+  současné město. Obsah města se do API ani audit logu
+  neposílá, jen metadata a hashe. Smazání města se
+  odmítne, dokud existují karanténní/pending položky
+  nebo chráněné verze hráče.
+- **Chráněné zálohy a verze**: celá záloha
+  (`protected` v metadatech) i verze města/`.bak` kopie
+  (marker `<soubor>.protected`) jde označit jako
+  chráněná; rotace/úklid ji nikdy nemaže, nepočítá se
+  do stropů a chráněnou zálohu nesmaže ani ruční
+  smazání. Označit smí staff (záloha) resp. admin/town
+  operator (verze), zrušit ochranu jen plný admin,
+  obojí s auditem; CLI `backup protect|unprotect`
+  je lokálně důvěryhodné.
 - **Pre-sql záloha** před zápisem z SQL konzole (a před
   VACUUM) vzniká před maintenance write zámkem, takže
   plná záloha neblokuje herní požadavky; zámek drží jen
@@ -199,7 +254,8 @@ Admin a hráčské účty, oprávnění, rate limiting, audit a HTTPS.
 - **Audit log admin akcí** v tabulce `AdminAuditLog`
   v `users.db`: kdo (e-mail účtu, `x-admin-key` pro API
   klienty, nebo `system`), s jakou rolí (`admin`/`moderator`/
-  `system`; starší záznamy roli nemají), co, kdy a detail bez
+  `town_operator`/`system`; starší záznamy roli nemají), co,
+  kdy a detail bez
   citlivých dat (nikdy hesla, kódy, secrety ani pozvánkové
   tokeny; u změn konfigurace jen názvy klíčů). Loguje se
   setup/login/logout, pozvánky, přijetí pozvánky, změny rolí
@@ -312,6 +368,44 @@ hodnoty chování hry nemění:
   najednou a herní session skončí; nový token hráč dostane
   při dalším přihlášení, účet se nezamkne. Akce se auditují
   bez hodnot tokenů.
+- **Zařízení hráčů a session conflict**: úspěšné
+  přihlášení do hry (connect auth/token) eviduje zařízení
+  účtu v tabulce `PlayerDeviceSession` jen jako SHA-256
+  otisk existujícího identifikátoru – přednostně
+  `advertisingId`, bez něj IP + User-Agent (zdroj je
+  u záznamu vidět; sdílená IP/NAT může zařízení splést).
+  Hodnota identifikátoru se neukládá ani neloguje.
+  Když bylo jiné neodvolané zařízení téhož účtu viděno
+  v posledních 15 minutách, obě se označí jako konflikt
+  a zapíše se audit `session_conflict` (jen krátký otisk
+  a počet). Přihlášení se kvůli konfliktu nikdy
+  neblokuje a převod/sloučení anonymního města evidenci
+  přesune na registrovaný účet. Přehled je v dashboardu
+  na stránce **Přihlášení** a přes `GET
+  /dashboard/api/users/device-sessions?mayhemId=…`
+  (jen admin/moderátor, town operator ne). Odhlášení
+  ostatních zařízení: `POST
+  /dashboard/api/users/logout-others` `{mayhemId,
+  keepDeviceId?}` zrotuje access token i code a ostatní
+  zařízení označí odvolaná; protože hráč má jeden sdílený
+  token, i ponechané zařízení se musí přihlásit znovu
+  (nové přihlášení ho v evidenci znovu aktivuje). Rotace
+  tokenu z userdashe i dashboardu evidovaná zařízení
+  odvolá také. Záznamy neviděné přes 180 dní se mažou.
+- **Refresh token hráče se neimplementuje od oka**:
+  odpověď `/connect/token` dál nese
+  `refresh_token: "NotImplemented"` jako originál,
+  sloupec `UserRefreshToken` existuje ve schématu, ale
+  nikdy se nezapisuje, v proto ani v zachyceném provozu
+  reálného klienta není ověřený `grant_type` pro obnovu
+  (známé granty jsou `authorization_code`,
+  `add_authenticator`, `remove_authenticator`). Neznámý
+  grant proto vrací 400 jako dosud a do logu zapíše jen
+  tvar požadavku – název grantu, názvy parametrů a zda
+  byl přítomen parametr `refresh_token`, nikdy hodnoty.
+  Až log takový požadavek reálného klienta ukáže, půjde
+  grant implementovat podle důkazu (rotace, expirace,
+  vazba na zařízení) místo hádání.
 - `userdash_session_ttl_secs = 172800` – platnost cookie
   user dashboardu (48 h jako dosud; 0 = do zavření
   prohlížeče). Cookie nese samotný access token, takže
@@ -338,3 +432,24 @@ hodnoty chování hry nemění:
   limit souběžnosti (503 s `Retry-After`) herních
   požadavků; 0 daný limit vypne. DLC stahování ani
   dashboardy se neomezují.
+- Doménové fronty požadavků (`request_queues_enabled`,
+  výchozí zapnuté): land/friends/auth/identity/user/game/
+  slow mají vlastní limit souběžnosti
+  (`queue_*_max_concurrent`), frontu čekajících
+  (`queue_max_waiting`, výchozí 64 na doménu) a celkový
+  deadline včetně čekání (`queue_*_deadline_secs`).
+  Plná fronta i čekání přes deadline vrací 503
+  s `Retry-After`, zpracování přes deadline 504. Zahlcená
+  doména tak neblokuje ostatní (např. ukládání měst
+  přihlášení ani přátele); globální limit výše zůstává
+  pojistkou. 0 u souběžnosti/deadline daný limit vypne,
+  `queue_max_waiting = 0` vypne frontu a
+  `request_queues_enabled = false` fronty úplně. DLC
+  stahování, health, metriky a běžné dashboard stránky
+  frontou neprocházejí. Statistiky (aktivní, čekající,
+  odmítnuté, timeouty, průměr/max čekání a zpracování
+  podle domény, bez cest a ID) jsou v admin dashboardu
+  na General, přes `GET /dashboard/api/queue-stats`
+  (jen admin/moderátor) a v `/metrics` jako
+  `request_queue_*`. Detail a dopad na pomalé ukládání
+  města: [operations.md](operations.md).

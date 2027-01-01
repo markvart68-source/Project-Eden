@@ -11,25 +11,43 @@ Technická a vývojová dokumentace je v [`docs/`](docs/README.md).
 GitHub Wiki je rozcestník pro provozovatele, hráče i vývojáře a odkazuje
 do `docs/`, kde je zdroj pravdy verzovaný spolu s kódem.
 
-## Alpha release v0.1.0-alpha.30
+## Alpha release v0.1.0-alpha.32
 
 Aktuální alpha verze (31. 12. 2026) je zkompilovaná a zabalená pro Windows
 i Ubuntu, bez nutnosti instalovat Rust:
 
-- `Project-Eden-v0.1.0-alpha.30-windows-x64.zip` – rozbal a dvojklik
+- `Project-Eden-v0.1.0-alpha.32-windows-x64.zip` – rozbal a dvojklik
   na `Project-Eden.exe`, dashboard se otevře v prohlížeči.
-- `Project-Eden-v0.1.0-alpha.30-ubuntu-x64.tar.gz` – rozbal a spusť
+- `Project-Eden-v0.1.0-alpha.32-ubuntu-x64.tar.gz` – rozbal a spusť
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – kontrolní součty balíčků.
 - `sbom-server.cdx.json` a `sbom-launcher.cdx.json` – SBOM;
   balíčky i SBOM mají GitHub atestaci původu.
 
 Balíčky jsou v sekci Releases:
-[v0.1.0-alpha.30](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.30).
+[v0.1.0-alpha.32](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.32).
 Změny a známá omezení popisuje [CHANGELOG.md](CHANGELOG.md).
 
-Novinky alpha.30: avatary následují dvoufázový
-Origin protokol, který herní klient skutečně používá.
+Novinky alpha.32: přátelé se ve hře už nezobrazují dvakrát jako sousedé a zároveň Origin Friends not in game a avatar se váže na souseda. Alpha.31 předtím přinesla sedm dávek poznatků z analýzy
+klienta a provozu. Rychlé výhry (custom config aliasy,
+prázdné offers, telemetrylog a přehled neznámých cest
+s časem posledního výskytu), zrušení odeslané pozvánky
+přes DELETE, snímek historie města na pozadí a měření
+fází pomalého ukládání, event restore deskriptor
+s referenčním časem a fake friend bez HTTP 400.
+Veřejný režim má podmínky použití (TOS), cooldown
+a moderaci avatarů, roli Town Operator, opravu účtu
+a přehled posledních přihlášení; provozní fronty
+s queue-stats chrání server před zahlcením jedné
+domény. Admin 2FA umí důvěryhodná zařízení, hráčská
+zařízení se sledují kvůli session konfliktům,
+poškozená města jdou do karantény, konfliktní nahrání
+do pending fronty a zálohy lze chránit před rotací.
+Town viewer má katalog spritů, atlas a sprity z modů.
+Refresh token se bez důkazu z reálného klienta
+neimplementoval, jen se zachycuje tvar požadavku bez
+hodnot. Alpha.30 předtím přinesla dvoufázový
+Origin protokol avatarů, který herní klient skutečně používá.
 Klient na `/avatar/user/<id>/avatars` nečeká obrázek,
 ale XML seznam avatarů, a teprve z něj si podle
 odkazu stáhne `avatar.jpg` jako druhý požadavek;
@@ -228,6 +246,7 @@ Hlavní nastavení je v `config.toml`, ukázka s komentáři v
 | `enforce_whole_land_token_on_save` | vynucení WholeLandToken při ukládání města (výchozí vypnuté) |
 | `trusted_proxies` | důvěryhodné proxy pro `x-forwarded-for` (IP/CIDR; prázdné = jen lokální/privátní) |
 | `game_request_timeout_secs`, `game_max_concurrent_requests` | timeout a limit souběžnosti herních požadavků (0 = vypnuto) |
+| `request_queues_enabled`, `queue_max_waiting`, `queue_*_max_concurrent`, `queue_*_deadline_secs` | doménové fronty land/friends/auth/identity/user/game/slow: vlastní souběžnost, fronta a deadline, overload 503 + `Retry-After` (0 = vypnuto; statistiky v dashboardu General a `/dashboard/api/queue-stats`) |
 | `db_read_pool_size` | čtecí pool SQLite přes WAL pro čtecí dotazy (výchozí 0 = vypnutý, zapni podle metrik `db_lock_wait_ms`) |
 | `protoland_raw_enabled` | vlastní město bez dekódování/re-enkódování, zachová neznámá pole (výchozí vypnuté) |
 | `new_player_town_template` | šablona města nového hráče: `minimal` (výchozí, vlastní minimální) / `copy` (kopie prvního města) / `empty` |
@@ -245,7 +264,7 @@ e-mailem a heslem.
 Adresa: `/dashboard`. Hlavní sekce:
 
 - **Přehled** – stav, průvodce prvním spuštěním a aktualizace.
-- **Event** – herní čas, historické předvolby a plánování eventů.
+- **Event** – herní čas, historické předvolby, plánování eventů a přehled obnoveného eventu (`[event_restore]`, viz [docs/event-restore.md](docs/event-restore.md)).
 - **Uživatelé a Hráči** – účty, role, bany, whitelist a přihlášení.
 - **Uložená města** – analyzátor města, editor měn, editor
   inventáře a questů, historie verzí města, reset timerů.
@@ -279,9 +298,14 @@ veřejný dashboard jen s bezpečnými údaji (název, online stav, počty,
 žebříček jmen/úrovní – žádné e-maily ani tokeny), registrace hráčů
 a town uploader pro přihlášeného hráče (město se validuje, původní
 zálohuje). Volitelně jde vyžadovat schválení nového účtu moderátorem
-(`public_require_approval`); moderace i oprava účtu jsou v admin
-dashboard API. Registrace, upload i čtení mají rate limity a akce
-jdou do audit logu. Detail: [docs/public-mode.md](docs/public-mode.md).
+(`public_require_approval`). Podmínky použití (TOS) s verzí
+(`public_tos_version`) musí hráč přijmout při registraci a před
+uploadem i hrou, avatary mají ve veřejném režimu cooldown
+a moderaci schvalování, dashboard má roli `town_operator` jen
+na města a stránka Users tlačítka moderace, opravy účtu
+a přehled posledních přihlášení. Registrace, upload i čtení mají
+rate limity a akce jdou do audit logu. Detail:
+[docs/public-mode.md](docs/public-mode.md).
 
 ## Funkce
 
@@ -363,7 +387,7 @@ Server má příkazy pro terminál i bez běžícího serveru:
 `config validate|show`, `backup create|list|verify`,
 `user list|search|ban|unban`, `town export|import|analyze`, `import`,
 `dlc check|index|build`, `mods preview`, `rgb check|encode|decode`, `update check`, `logs tail`,
-`crash list|show|dump`, `event list|schedule` a `db …`.
+`crash list|show|dump`, `event list|schedule|restore` a `db …`.
 Autocomplete pro bash, zsh, fish a PowerShell nainstaluje
 `project-eden-server completions install <shell>`. Stejná
 nápověda je v admin dashboardu v sekci **Příkazy** a SQL

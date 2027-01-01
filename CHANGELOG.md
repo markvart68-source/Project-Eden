@@ -2,7 +2,36 @@
 
 ## Unreleased
 
+## v0.1.0-alpha.32 — 2026-12-31
+
 ### Fixed
+
+- Friends no longer show twice in game (Neighbor and
+  Origin Friends not in game at the same time):
+  `friendData` pairs now carry `externalId` equal to the
+  friend's MayhemId, matching `userId`/`personaId` in the
+  friends list, so the client can pair the Origin friend
+  with the in-game neighbor. Both `friendData` and the
+  friends list also deduplicate by MayhemId.
+
+## v0.1.0-alpha.31 — 2026-12-31
+
+### Fixed
+
+- Fake friend no longer gets HTTP 400 from event
+  protoland. The client asks for friend events also for
+  the fake friend, who has no account on the server
+  (`fakeFriendData` in the stored town is client
+  passthrough only; the server never creates or fills
+  it). `GET .../event/{id}/protoland/` with a valid
+  token and an id that does not resolve to an account
+  now returns an empty `EventsMessage` instead of
+  `400 bad_token`, posting an action to such a target
+  is silently discarded as before, and
+  `GET .../protoland/{unknown}` keeps returning an
+  empty town without invented `fakeFriendData`. No
+  rewards are granted and an existing other player's
+  events still require the owner token.
 
 - Cancelling a sent friend invitation works:
   `DELETE .../invitations/outbound/{toUserId}` on every
@@ -28,6 +57,145 @@
 
 ### Added
 
+- Sprite catalog, atlas and mod sprites for the town
+  viewer (batch 7). The game-data browser gains a sprite
+  catalog (buildings, decorations, characters, skins and
+  other/mod sprites from the generated dictionaries, the
+  operator's DLC index and enabled mods, with source,
+  variants, dimensions and package per entry) and a sprite
+  atlas endpoint that packs up to 64 selected sprites into
+  PNG pages (2048×2048, max 8 pages / 32 Mpx) with a rect
+  manifest, ETag/304 and disk cache outside `dlc/`.
+  Enabled mods now feed the town viewer, catalog, atlas
+  and game-data previews with the same priority as DLC
+  overrides: the winning override package/file replaces
+  the DLC entries of that package/file, new mod packages
+  and loose sprite files (`.rgb`/`.bcell`/`.bsv3`/png/jpg/
+  webp) are added and win over DLC, manifest priority
+  decides between mods, and disabled mods change nothing.
+  Source priority is supplied folder > mod > DLC >
+  schematic; the layout, catalog and sprite responses
+  report the `mod` source. No catalog or assets are copied
+  from another server and nothing is written to `dlc/` or
+  the mods folder.
+
+
+- Town quarantine, pending upload queue and protected
+  backups. A corrupt current town is copied to
+  `<town>.quarantine/` with reason (`unparseable` /
+  `conflict`), time, size and SHA-256 before any valid
+  town overwrites it (`town_quarantine_enabled`, on by
+  default; if quarantining fails the town is not
+  overwritten), and cleanup never deletes quarantine.
+  Public town uploads
+  (`public_town_upload_require_approval`) and
+  conflicting game saves
+  (`town_pending_game_conflict_enabled`; session
+  conflict or a mismatched WholeLandToken) can wait in
+  `data/.pending-towns/` instead of overwriting, with
+  per-player/total/byte caps and expiry
+  (`town_pending_*`). The Saved towns dashboard section
+  lists quarantine and the queue (including whether
+  the current town changed since enqueue); restore/
+  delete and approve/reject are full-admin only with
+  audit, approval validates via town_store and backs
+  up the current town before writing, and deleting a
+  town is refused while quarantine, pending or
+  protected entries exist. Whole backups and town
+  versions/`.bak` copies can be marked protected:
+  rotation and cleanup never delete them and they do
+  not count toward caps, a protected backup cannot be
+  deleted manually either, and only a full admin can
+  unprotect (audited). CLI: `town safety`,
+  `backup protect|unprotect`, protection shown in
+  `backup list`.
+
+- Trusted devices for admin 2FA (opt-in): after a
+  successful TOTP step the account may explicitly mark
+  the device ("Remember this device" on the login form)
+  and skip the code step for
+  `admin_trusted_device_ttl_days` (default 30 days,
+  0 disables the feature). Trust is never created after
+  a recovery code. The `adminTrustedDevice` cookie
+  carries a random token (HttpOnly, SameSite=Strict,
+  Secure with HTTPS); only its SHA-256 hash and a coarse
+  browser/OS label are stored (`AdminTrustedDevice`),
+  at most 10 devices per account, expired ones are
+  pruned. Devices are listed and revoked (one or all)
+  in Security, each role only its own
+  (`GET /dashboard/api/security/trusted-devices`,
+  `POST .../trusted-devices/revoke|revoke-all`).
+  Changing the password, enabling/disabling 2FA or
+  deleting the account invalidates all devices; logout
+  does not. Creation, use and revocation are audited
+  without token values and the login rate limit still
+  applies.
+- Player device sessions and session-conflict model:
+  successful game logins (connect auth/token) record
+  the account's device in `PlayerDeviceSession` as a
+  SHA-256 fingerprint of an existing identifier only
+  (`advertisingId`, else IP + User-Agent; the value is
+  never stored or logged). Another non-revoked device
+  of the same account seen within 15 minutes marks both
+  as conflict and writes a `session_conflict` audit
+  entry (short fingerprint and count only); logins are
+  never blocked and anonymous-town merge/conversion
+  keeps working, with device records transferred to the
+  registered account. Overview on the dashboard Logins
+  page and `GET /dashboard/api/users/device-sessions`
+  (admin/moderator only). `POST
+  /dashboard/api/users/logout-others` `{mayhemId,
+  keepDeviceId?}` rotates the access token and code and
+  marks the other devices revoked (the kept device must
+  log in again too, since the player has one shared
+  token; a fresh login reactivates it in the records).
+  Token rotation from userdash/dashboard also revokes
+  recorded devices. Records unseen for 180 days are
+  pruned.
+- Refresh-token evidence capture instead of guessing:
+  `/connect/token` still returns
+  `refresh_token: "NotImplemented"`, the
+  `UserRefreshToken` column is never written and no
+  refresh grant has been observed from the real client,
+  so an unknown `grant_type` keeps returning 400 and
+  now logs only the request shape (grant name, parameter
+  names, whether a `refresh_token` parameter was
+  present — never values) so a future implementation
+  can follow evidence. See `docs/security.md`.
+
+- Per-domain request queues with queue stats
+  (`request_queues`, on by default; see
+  `docs/operations.md`). Land, friends, auth, identity,
+  user, game and slow (heavy dashboard operations) each
+  have their own concurrency limit
+  (`queue_*_max_concurrent`), waiting queue
+  (`queue_max_waiting`, default 64 per domain) and total
+  deadline including queue waiting
+  (`queue_*_deadline_secs`), so one overloaded domain no
+  longer blocks the others; the global game concurrency
+  and timeout stay as a backstop and rate limits still
+  run first. A full queue or waiting past the deadline
+  returns 503 + `Retry-After`, processing past the
+  deadline 504 + `Retry-After`. Game-domain concurrency
+  sums to the global 256 and the land deadline defaults
+  to the previous 120 s game timeout, so a slow town
+  save is not cut earlier than before (queue waiting now
+  counts towards it; raise `queue_land_deadline_secs`
+  with `game_request_timeout_secs` or set it to 0 for
+  slow saves, a land deadline under 30 s warns in the
+  dashboard). Slow has no deadline by default because
+  DLC checks, backups and APK patching take minutes.
+  0 disables a domain limit/deadline, `queue_max_waiting
+  = 0` disables waiting and `request_queues_enabled =
+  false` disables the queues entirely. Stats (active,
+  waiting, completed, rejected, timeouts, average/max
+  wait and processing time per domain, counts and times
+  only) show on the admin dashboard General page, at
+  `GET /dashboard/api/queue-stats` (admin/moderator
+  only, not queued itself) and in `/metrics` as
+  `request_queue_*` with a `domain` label. DLC
+  downloads, health, metrics and normal dashboard pages
+  are not queued; background jobs have no HTTP queue.
 - Quick wins from the static client analysis: `/custom`
   variants of the gameplay and client configs
   (`/mh/gameplayconfig/custom`,
@@ -43,6 +211,63 @@
   aggregation in the dashboard now also shows when each
   unknown path was last seen (method, normalized path
   without ids or query, count, last seen).
+- Descriptor-driven event restore (`[event_restore]` in
+  `config.toml`, off by default, applies after restart;
+  see `docs/event-restore.md`). The descriptor references
+  the historical event catalog by `event_key` and carries
+  the real restore window start, reference time, offset,
+  duration, acts, prize track thresholds, an optional
+  title screen menu package reference and explicit
+  gameplayconfig name/value items. While active, game
+  time runs at real speed from the reference time plus
+  offset, takes precedence over scheduled events and the
+  manual lobby time, and the configured gameplay items
+  override the gameplay config response (uncached while
+  restore is enabled); no gamescript keys are guessed,
+  and friend-event protoland/`pinEvents` are not used as
+  seasonal-event channels. With the default
+  `title_screen_policy = "event"` the built-in Eden title
+  screen mod overrides (package and generated indexes
+  together) are not served during the active window so
+  the event title screen from the original DLC menu
+  packages can show; the expected title screen is logged
+  on transitions and shown in the dashboard Event
+  overview and `event restore` CLI. An invalid descriptor
+  never activates and reports its issues in the
+  dashboard, CLI and `config validate`. Live verification
+  with the real client and complete DLC is still pending.
+
+- Public mode terms, avatar moderation, Town Operator
+  role and moderation UI (see `docs/public-mode.md`).
+  Terms of service: `public_tos_version` (default `"1"`,
+  empty disables) and `public_tos_text` in config; players
+  must accept the current version at public registration
+  and userdash signup and before town/avatar upload and
+  game login (accounts with an e-mail), acceptance
+  (version + time) is stored and audited (`tos_accept`),
+  bumping the version forces re-acceptance via
+  `GET /public/api/terms` + `POST /public/api/terms/accept`
+  and the checkbox/button on `/public`. Avatars in public
+  mode get a change cooldown
+  (`public_avatar_cooldown_secs`, default 300, 429 +
+  Retry-After), decodable-image validation and, with
+  `public_avatar_moderation_enabled` (default on), a
+  moderator approval queue: the pending avatar is never
+  served to players, approval moves it into place,
+  rejection removes it and the previous avatar so the
+  default avatar shows; uploads, approvals, rejections
+  and content violations are audited. Outside public
+  mode avatars still apply immediately. New dashboard
+  role `town_operator` can only work with towns (list
+  without e-mails/donuts, viewer, editor, analysis,
+  export/import, history and restore) and its own
+  account; accounts, tokens, SQL console, config,
+  moderation, logins and audit stay forbidden, and
+  moderators gain no new rights. The Users page now has
+  account/avatar moderation queues with approve/block/
+  reject buttons, an account-repair button (admin only)
+  and a latest-logins overview without e-mails or
+  tokens.
 
 ## v0.1.0-alpha.30 — 2026-12-31
 

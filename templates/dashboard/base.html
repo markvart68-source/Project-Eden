@@ -16,27 +16,27 @@
 <nav class="sidebar">
   <div class="sidebar-header"><h1>Server Admin</h1></div>
   <ul class="navbar">
-    <li class="navbar-item"><a href="/dashboard"><span>{{ ui.t.nav_general }}</span></a></li>
-    <li class="navbar-item"><a href="/dashboard/event"><span>{{ ui.t.nav_event }}</span></a></li>
-    <li class="navbar-item"><a href="/dashboard/users"><span>{{ ui.t.nav_users }}</span></a></li>
-    <li class="navbar-item"><a href="/dashboard/players"><span>{{ ui.t.nav_players }}</span></a></li>
+    <li class="navbar-item" data-staff-only><a href="/dashboard"><span>{{ ui.t.nav_general }}</span></a></li>
+    <li class="navbar-item" data-staff-only><a href="/dashboard/event"><span>{{ ui.t.nav_event }}</span></a></li>
+    <li class="navbar-item" data-staff-only><a href="/dashboard/users"><span>{{ ui.t.nav_users }}</span></a></li>
+    <li class="navbar-item" data-staff-only><a href="/dashboard/players"><span>{{ ui.t.nav_players }}</span></a></li>
     <li class="navbar-item"><a href="/dashboard/savefiles"><span>{{ ui.t.nav_savefiles }}</span></a></li>
-    <li class="navbar-item"><a href="/dashboard/backups"><span>{{ ui.t.nav_backups }}</span></a></li>
+    <li class="navbar-item" data-staff-only><a href="/dashboard/backups"><span>{{ ui.t.nav_backups }}</span></a></li>
     <li class="navbar-item" data-admin-only><a href="/dashboard/config"><span>{{ ui.t.nav_config }}</span></a></li>
-    <li class="navbar-item"><a href="/dashboard/logs"><span>{{ ui.t.nav_logs }}</span></a></li>
-    <li class="navbar-item"><a href="/dashboard/console"><span>{{ ui.t.nav_console }}</span></a></li>
+    <li class="navbar-item" data-staff-only><a href="/dashboard/logs"><span>{{ ui.t.nav_logs }}</span></a></li>
+    <li class="navbar-item" data-staff-only><a href="/dashboard/console"><span>{{ ui.t.nav_console }}</span></a></li>
     <li class="navbar-item"><a href="/dashboard/security"><span>{{ ui.t.nav_security }}</span></a></li>
-    <li class="navbar-item"><a href="/dashboard/audit"><span>{{ ui.t.nav_audit }}</span></a></li>
+    <li class="navbar-item" data-staff-only><a href="/dashboard/audit"><span>{{ ui.t.nav_audit }}</span></a></li>
     <li class="navbar-item" data-admin-only><a href="/dashboard/bulk"><span>{{ ui.t.nav_bulk }}</span></a></li>
-    <li class="navbar-item"><a href="/dashboard/logins"><span>{{ ui.t.nav_logins }}</span></a></li>
-    <li class="navbar-item"><a href="/dashboard/stats"><span>{{ ui.t.nav_stats }}</span></a></li>
+    <li class="navbar-item" data-staff-only><a href="/dashboard/logins"><span>{{ ui.t.nav_logins }}</span></a></li>
+    <li class="navbar-item" data-staff-only><a href="/dashboard/stats"><span>{{ ui.t.nav_stats }}</span></a></li>
     <li class="navbar-item" data-admin-only><a href="/dashboard/database"><span>{{ ui.t.nav_database }}</span></a></li>
-    <li class="navbar-item"><a href="/dashboard/gamedata"><span>{{ ui.t.nav_gamedata }}</span></a></li>
-    <li class="navbar-item"><a href="/dashboard/dlc"><span>{{ ui.t.nav_dlc }}</span></a></li>
+    <li class="navbar-item" data-staff-only><a href="/dashboard/gamedata"><span>{{ ui.t.nav_gamedata }}</span></a></li>
+    <li class="navbar-item" data-staff-only><a href="/dashboard/dlc"><span>{{ ui.t.nav_dlc }}</span></a></li>
     <li class="navbar-item" data-admin-only><a href="/dashboard/mods"><span>{{ ui.t.nav_mods }}</span></a></li>
     <li class="navbar-item"><a href="/dashboard/townviewer"><span>{{ ui.t.nav_townviewer }}</span></a></li>
-    <li class="navbar-item"><a href="/dashboard/commands"><span>{{ ui.t.nav_commands }}</span></a></li>
-    <li class="navbar-item"><a href="/dashboard/client-crashes"><span>{{ ui.t.nav_client_crashes }}</span></a></li>
+    <li class="navbar-item" data-staff-only><a href="/dashboard/commands"><span>{{ ui.t.nav_commands }}</span></a></li>
+    <li class="navbar-item" data-staff-only><a href="/dashboard/client-crashes"><span>{{ ui.t.nav_client_crashes }}</span></a></li>
     <li class="navbar-item" data-admin-only><a href="/dashboard/crashes"><span>{{ ui.t.nav_crashes }}</span></a></li>
     <li class="navbar-item" data-admin-only><a href="/dashboard/apkpatcher"><span>{{ ui.t.nav_apkpatcher }}</span></a></li>
   </ul>
@@ -82,13 +82,20 @@ async function api(path, opts) {
   return {status: res.status, ok: res.ok, text, data};
 }
 function esc(s){return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-// Sekce jen pro plného admina moderátorovi v menu schováme;
+// Sekce jen pro plného admina moderátorovi v menu schováme
+// a town operatorovi vše kromě měst a vlastního účtu;
 // server oprávnění vynucuje i tak (403).
-fetch('/dashboard/api/security/status').then(r => r.ok ? r.json() : null).then(d => {
-  if (d && d.role !== 'admin') {
-    document.querySelectorAll('[data-admin-only]').forEach(el => el.hidden = true);
-  }
-}).catch(() => {});
+window.DASH_ROLE = fetch('/dashboard/api/security/status')
+  .then(r => r.ok ? r.json() : null).then(d => {
+    const role = d && d.role;
+    if (role && role !== 'admin') {
+      document.querySelectorAll('[data-admin-only]').forEach(el => el.hidden = true);
+    }
+    if (role === 'town_operator') {
+      document.querySelectorAll('[data-staff-only]').forEach(el => el.hidden = true);
+    }
+    return role;
+  }).catch(() => null);
 async function adminLogout(){
   await fetch('/dashboard/logout', {method:'POST'});
   location.href = '/dashboard';
