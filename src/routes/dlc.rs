@@ -800,7 +800,8 @@ async fn fetch_upstream(
     let upstream = state.config.dlc_upstream_url.trim_end_matches('/');
     let url_path = relative.to_string_lossy().replace('\\', "/");
     let url = format!("{upstream}/{url_path}");
-    let response = reqwest::Client::new()
+    let response = state
+        .http_client
         .get(&url)
         .timeout(std::time::Duration::from_secs(60))
         .send()

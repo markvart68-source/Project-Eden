@@ -275,7 +275,7 @@ async fn get_land(
         };
         let summary_ms = record_phase("load", "summary", summary_started);
         // Dávka 5: vlastní město bez dekódování a re-enkódování
-        // (protoland_raw_enabled, výchozí vypnuté). Uložené
+        // (protoland_raw_enabled, výchozí zapnuté). Uložené
         // bajty se pošlou jak jsou, jen se na úrovni drátů
         // nahradí id a allFriendActionsCount; neznámá pole
         // novějšího klienta se zachovají. Poškozený drátový

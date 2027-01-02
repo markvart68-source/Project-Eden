@@ -719,28 +719,28 @@ queue_slow_max_concurrent = 32
 queue_slow_deadline_secs = 0
 # Čtecí pool SQLite: počet dodatečných read-only spojení
 # pro čistě čtecí dotazy (WAL), aby nečekaly na zámek
-# hlavního spojení během zápisu. 0 = vypnutý (výchozí);
+# hlavního spojení během zápisu. Výchozí 2; 0 = vypnutý;
 # zapni typicky 2-4 (strop 16) až když metriky
 # db_lock_wait_ms v /metrics ukážou čekání na zámek.
 # Platí po restartu.
 # EN: SQLite read pool: extra read-only connections for
 # pure reads (WAL) so they do not wait on the main
-# connection lock during writes. 0 = off (default);
+# connection lock during writes. Default 2; 0 = off;
 # enable 2-4 (max 16) only when db_lock_wait_ms in
 # /metrics shows lock waiting. Applies after restart.
-db_read_pool_size = 0
+db_read_pool_size = 2
 # GET protoland vlastního města bez dekódování a
 # re-enkódování celého města: uložené bajty se pošlou
 # jak jsou, jen se nahradí id a allFriendActionsCount
 # (neznámá pole novějšího klienta se zachovají).
-# Výchozí vypnuté, zapni po ověření s reálným klientem.
+# Výchozí zapnuté; poškozený drát spadne zpět na dekódování.
 # Návštěva města přítele jde dál přes dekódování.
 # EN: Own-town GET protoland without decoding and
 # re-encoding the whole town: stored bytes are sent
 # as-is, only id and allFriendActionsCount are patched
-# (unknown newer-client fields are preserved). Off by
-# default; enable after verifying with the real client.
-protoland_raw_enabled = false
+# (unknown newer-client fields are preserved). On by
+# default; damaged wire falls back to decoding.
+protoland_raw_enabled = true
 # Šablona města nového hráče: "minimal" (výchozí) =
 # vlastní minimální město serveru (úroveň 1), nový hráč
 # nedostane kopii cizího města. "copy" = původní chování

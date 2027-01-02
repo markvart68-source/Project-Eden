@@ -247,14 +247,14 @@ Main settings live in `config.toml`; see the commented
 | `town_backup_keep`, `town_backup_max_age_days` | cap on `.bak` town copies per player |
 | `town_history_enabled`, `town_history_keep`, `town_history_max_age_days`, `town_history_min_interval_secs` | town version history and restoring an earlier version |
 | `client_disconnect_tracking_enabled`, `client_disconnect_max_requests`, `client_disconnect_max_records`, `client_disconnect_max_age_days`, `client_disconnect_idle_secs` | client disconnect/crash tracking in the dashboard (in memory only, no tokens or e-mails) |
-| `age_requirements_ip_alias_enabled` | unverified `/rest/agerequirements/ip` alias (off by default) |
+| `age_requirements_ip_alias_enabled` | unverified `/rest/agerequirements/ip` alias (on by default, fallback on damaged wire) |
 | `friend_read_auth_mode` | friend/invitation read auth: `log` (default) / `enforce` / `off` |
 | `userdash_session_ttl_secs` | user dashboard cookie lifetime (default 48 h, 0 = browser session) |
 | `enforce_whole_land_token_on_save` | enforce the WholeLandToken on town save (off by default) |
 | `trusted_proxies` | trusted proxies for `x-forwarded-for` (IP/CIDR; empty = local/private only) |
 | `game_request_timeout_secs`, `game_max_concurrent_requests` | game request timeout and concurrency limit (0 = off) |
 | `request_queues_enabled`, `queue_max_waiting`, `queue_*_max_concurrent`, `queue_*_deadline_secs` | per-domain queues land/friends/auth/identity/user/game/slow: own concurrency, queue and deadline, overload 503 + `Retry-After` (0 = off; stats in dashboard General and `/dashboard/api/queue-stats`) |
-| `db_read_pool_size` | SQLite read pool over WAL for read queries (default 0 = off, enable based on `db_lock_wait_ms` metrics) |
+| `db_read_pool_size` | SQLite read pool over WAL for read queries (default 2, 0 = off) |
 | `protoland_raw_enabled` | own town without decode/re-encode, preserves unknown fields (off by default) |
 | `new_player_town_template` | new-player town template: `minimal` (default, own minimal town) / `copy` (copy of the first town) / `empty` |
 | `telemetry_event_names_enabled` | aggregate telemetry event names in dashboard/metrics (off by default, counts and sizes only) |

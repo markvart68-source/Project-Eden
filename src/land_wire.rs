@@ -13,8 +13,8 @@
 //! validuje (délky, varinty, skupiny); cokoli podezřelého
 //! vrátí `None` a volající spadne zpět na dekódovací
 //! cestu, která poškozené město odmítne jako dosud.
-//! Zapíná se volbou `protoland_raw_enabled` (výchozí
-//! vypnuté), návštěva města přítele jde dál přes
+//! Volba `protoland_raw_enabled` (výchozí zapnutá),
+//! návštěva města přítele jde dál přes
 //! dekódování, protože se do něj doplňuje seznam
 //! návštěvníků.
 //!

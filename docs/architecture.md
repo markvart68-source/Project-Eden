@@ -110,9 +110,10 @@ Technický přehled struktury serveru, modulů a provozních částí. Uživatel
   (`town_load_slow_total`/`town_save_slow_total`).
   Herní uložení dekóduje město při validaci jen jednou;
   zápis ověřeného města už znovu nedekóduje.
-- **Výkonové přepínače (dávka 5):** vše výchozí vypnuté
-  nebo konzervativní, zapíná se podle provozu a metrik.
-  Čtecí pool SQLite (`db_read_pool_size`, výchozí 0,
+- **Výkonové přepínače:** bezpečné zrychlení je výchozí
+  zapnuté (čtecí pool 2, raw protoland s fallbackem),
+  ostatní konzervativní podle provozu a metrik.
+  Čtecí pool SQLite (`db_read_pool_size`, výchozí 2,
   strop 16): čistě čtecí dotazy jdou přes dodatečná
   read-only spojení nad WAL a nečekají na zámek hlavního
   spojení během zápisu; zápisy, transakce a SQL konzole
@@ -120,7 +121,7 @@ Technický přehled struktury serveru, modulů a provozních částí. Uživatel
   (pool nic necachuje). Podklad pro zapnutí je histogram
   `db_lock_wait_ms` (label main/read_pool) a čítač
   `db_read_queries_total` v `/metrics`. Raw protoland
-  (`protoland_raw_enabled`, výchozí vypnuté): GET
+  (`protoland_raw_enabled`, výchozí zapnuté): GET
   vlastního města pošle uložené bajty bez dekódování
   a re-enkódování, jen na úrovni protobuf drátů nahradí
   `id` a `allFriendActionsCount` – neznámá pole

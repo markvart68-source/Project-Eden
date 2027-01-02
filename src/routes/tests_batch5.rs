@@ -130,8 +130,8 @@ async fn call(
 #[test]
 fn batch5_config_defaults_are_safe() {
     let config = Config::default();
-    assert_eq!(config.db_read_pool_size, 0);
-    assert!(!config.protoland_raw_enabled);
+    assert_eq!(config.db_read_pool_size, 2);
+    assert!(config.protoland_raw_enabled);
     assert_eq!(
         config.new_player_town_template,
         NewPlayerTownTemplate::Minimal
@@ -150,9 +150,9 @@ fn batch5_config_defaults_are_safe() {
 
 #[tokio::test]
 async fn protoland_raw_preserves_unknown_fields_only_when_enabled() {
-    // Výchozí vypnuté: dekódování + re-enkódování neznámé
-    // pole zahodí jako dosud.
-    let fixture_off = fixture(|_| {});
+    // Vypnuté: dekódování + re-enkódování neznámé pole
+    // zahodí jako dosud.
+    let fixture_off = fixture(|config| config.protoland_raw_enabled = false);
     let (status, bytes) = call(
         &fixture_off.app,
         "GET",

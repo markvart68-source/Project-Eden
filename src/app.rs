@@ -48,6 +48,10 @@ impl Predicate for NotForAcceptRanges {
 pub struct AppState {
     pub config: Arc<Config>,
     pub db: Arc<Database>,
+    /// Sdílený HTTP klient pro odchozí volání (TSTO API,
+    /// DLC upstream): jeden connection pool a TLS relace
+    /// místo nového klienta při každém volání.
+    pub http_client: reqwest::Client,
     pub sessions: Arc<SessionManager>,
     pub started_at: Instant,
     /// Efektivní herní čas pro lobby/time; 0 = aktuální čas
@@ -160,6 +164,7 @@ impl AppState {
             restore_active: Arc::new(AtomicBool::new(false)),
             config: Arc::new(config),
             db: Arc::new(db),
+            http_client: reqwest::Client::new(),
             sessions,
             started_at: Instant::now(),
             lobby_time: Arc::new(AtomicI64::new(0)),

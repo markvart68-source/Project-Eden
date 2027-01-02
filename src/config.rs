@@ -843,7 +843,7 @@ pub struct Config {
     /// dotazy (uživatel podle tokenu/ID, přátelé, pozvánky,
     /// žebříček…), aby nečekaly na mutex hlavního spojení,
     /// když běží zápis. WAL režim už server používá, takže
-    /// čtenáři zapisujícího neblokují. 0 (výchozí) = pool
+    /// čtenáři zapisujícího neblokují. Výchozí 2; 0 = pool
     /// vypnutý, vše jako dosud přes jedno spojení; zapni
     /// (typicky 2–4, strop 16) až když metriky
     /// `db_lock_wait_ms` ukážou čekání na zámek. Disk
@@ -855,7 +855,7 @@ pub struct Config {
     /// uložené bajty se pošlou jak jsou, jen se na úrovni
     /// protobuf drátů nahradí `id` a `allFriendActionsCount`
     /// (neznámá pole novějšího klienta se tak zachovají).
-    /// false (výchozí) = dosavadní dekódování a re-enkódování;
+    /// Výchozí true; false = dosavadní dekódování a re-enkódování;
     /// zapni po ověření s reálným klientem. Návštěva města
     /// přítele jde dál přes dekódování (doplňuje se seznam
     /// návštěvníků) a poškozený drátový formát spadne zpět
@@ -1072,11 +1072,11 @@ impl Default for Config {
             queue_game_deadline_secs: 60,
             queue_slow_max_concurrent: 32,
             queue_slow_deadline_secs: 0,
-            // Dávka 5: výkonové přepínače výchozí vypnuté
+            // Bezpečné zrychlení výchozí zapnuté
             // (pool i raw protoland), šablona města
             // minimální vlastní, názvy telemetrie ne.
-            db_read_pool_size: 0,
-            protoland_raw_enabled: false,
+            db_read_pool_size: 2,
+            protoland_raw_enabled: true,
             new_player_town_template: NewPlayerTownTemplate::Minimal,
             telemetry_event_names_enabled: false,
             event_restore: crate::event_restore::EventRestoreConfig::default(),

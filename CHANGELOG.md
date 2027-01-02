@@ -25,6 +25,14 @@ modingu.
 
 ### Changed
 
+- Safe speedups are now on by default: SQLite read pool
+  (`db_read_pool_size = 2`, 0 disables) and raw own-town
+  protoland (`protoland_raw_enabled = true`, damaged wire
+  still falls back to decoding). Outbound TSTO API and DLC
+  upstream calls share one HTTP client (connection pool /
+  TLS reuse), and repeated static SQLite queries use
+  `prepare_cached`. Existing config files keep their
+  explicit values.
 - Town viewer is now a subpage behind a button in both
   dashboards: the admin dashboard keeps its
   `/dashboard/townviewer` page from the menu, and the

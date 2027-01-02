@@ -84,8 +84,12 @@ async fn tsto_handshake(State(state): State<AppState>, headers: HeaderMap) -> Re
             "team": state.config.tsto_api_team.trim(),
             "message": if valid { "TSTO API klíč je platný." } else { "TSTO API klíč není platný." }})).into_response();
     }
-    match crate::tsto::handshake_at(&state.config.tsto_api_base_url, &state.config.tsto_api_key)
-        .await
+    match crate::tsto::handshake_at(
+        &state.http_client,
+        &state.config.tsto_api_base_url,
+        &state.config.tsto_api_key,
+    )
+    .await
     {
         Ok(valid) => {
             if let Ok(mut guard) = cache.lock() {

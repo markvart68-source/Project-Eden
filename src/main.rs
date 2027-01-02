@@ -102,9 +102,8 @@ async fn run_server() -> anyhow::Result<()> {
     }
 
     let db_path = config.database_path();
-    // Čtecí pool SQLite (dávka 5): výchozí vypnutý
-    // (db_read_pool_size = 0), zapíná se podle metrik
-    // db_lock_wait_ms. Selhání poolu start neshodí.
+    // Čtecí pool SQLite: výchozí 2 (0 = vypnutý).
+    // Selhání poolu start neshodí.
     let db = Database::open_with_read_pool(&db_path, config.db_read_pool_size)
         .with_context(|| format!("databáze {}", db_path.display()))?;
     tracing::info!(
