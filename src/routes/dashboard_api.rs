@@ -5449,18 +5449,29 @@ pub(super) fn town_layout_json(
     // cachuje v guardu, ne statuje při každém požadavku.
     let mut sources = std::collections::HashSet::new();
     for sprite in layout.sprites.values_mut() {
-        let supplied_file = sprite.paths.get("neutral").is_some_and(|path| {
+        // Směrový/flipped sprite může existovat, i když
+        // neutrální cesta chybí; zdroj proto určuje libovolná
+        // varianta, ne jen neutral.
+        let supplied_paths = sprite.paths.values().map(String::as_str).chain(
+            sprite
+                .directional
+                .values()
+                .flat_map(|dir| [dir.path.as_deref(), dir.snow_path.as_deref()])
+                .flatten(),
+        );
+        let supplied_file = supplied_paths.into_iter().any(|path| {
             crate::town_viewer::safe_sprite_path(&state.config.town_viewer_assets_dir, path)
                 .is_some_and(|full| state.town_viewer_guard.supplied_sprite_exists(&full))
         });
+        let dlc_sprite = dlc_ready.as_ref().is_some_and(|(index, _)| {
+            std::iter::once(sprite.sprite.as_str())
+                .chain(sprite.directional.values().map(|dir| dir.sprite.as_str()))
+                .any(|stem| index.candidate_with_fallback(stem, false, false).is_some())
+        });
         sprite.source = if supplied_file {
             "assets"
-        } else if let Some(label) = dlc_ready.as_ref().and_then(|(index, _)| {
-            index
-                .candidate_with_fallback(&sprite.sprite, false, false)
-                .map(|_| "dlc")
-        }) {
-            label
+        } else if dlc_sprite {
+            "dlc"
         } else if dlc_status.state == "indexing" {
             "dlc-indexing"
         } else {

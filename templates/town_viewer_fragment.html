@@ -81,18 +81,22 @@ $('tv-info').textContent = L.loading;
 
 const canvas = $('tv-canvas');
 const ctx = canvas.getContext('2d');
-let data = null, objects = [], cam = {x:0, y:0, zoom:1}, selected = null;
+let data = null, objects = [], drawOrder = [], cam = {x:0, y:0, zoom:1}, selected = null;
 let searchIndex = -1;
 const images = new Map();
 let spritesLoaded = 0, spritesFailed = 0;
 let indexingTimer = null, indexingPolls = 0;
 
+// Klientská izometrická projekce: poměr 68:37, +y k divákovi,
+// +x doprava od diváka. Dřívější (x-y, x+y) v poměru 2:1
+// město zrcadlilo a sprity roztahovalo vůči půdorysu.
+const ISO_X = 12.5, ISO_Y = 12.5 * 37 / 68;
 function project(x, y){
-  return [(x - y) * 16 * cam.zoom + cam.x, (x + y) * 8 * cam.zoom + cam.y];
+  return [(x + y) * ISO_X * cam.zoom + cam.x, (y - x) * ISO_Y * cam.zoom + cam.y];
 }
 function unproject(px, py){
-  const a = (px - cam.x) / (16 * cam.zoom), b = (py - cam.y) / (8 * cam.zoom);
-  return [(a + b) / 2, (b - a) / 2];
+  const a = (px - cam.x) / (ISO_X * cam.zoom), b = (py - cam.y) / (ISO_Y * cam.zoom);
+  return [(a - b) / 2, (a + b) / 2];
 }
 function resize(){
   const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
@@ -120,8 +124,10 @@ function fit(){
   cam.y = vh/2 - (center[1]-cam.y);
   draw();
 }
+// Půdorys od anchoru (jihozápadní roh): táhne se +x a -y,
+// stejně jako klientské GetCorners.
 function diamond(x, y, w, h){
-  const p = [project(x,y), project(x+w,y), project(x+w,y+h), project(x,y+h)];
+  const p = [project(x,y), project(x+w,y), project(x+w,y-h), project(x,y-h)];
   ctx.beginPath();
   ctx.moveTo(p[0][0], p[0][1]);
   for (let i=1;i<4;i++) ctx.lineTo(p[i][0], p[i][1]);
@@ -134,6 +140,14 @@ function colorFor(type){
   for (let i=0;i<s.length;i++) hash = (hash*31 + s.charCodeAt(i)) >>> 0;
   return 'hsl(' + (hash % 360) + ' 45% 55%)';
 }
+function isFlipped(obj){
+  return !!obj.flipped || obj.flipState === 1 || obj.flipState === 3;
+}
+function directionalSprite(obj){
+  const sprite = data.sprites && data.sprites[obj.type];
+  if (!sprite || !sprite.directional) return null;
+  return sprite.directional[['se','sw','nw','ne'][obj.flipState || 0]] || null;
+}
 function spritePath(obj){
   const sprite = data.sprites && data.sprites[obj.type];
   if (!sprite || !sprite.paths) return null;
@@ -143,8 +157,10 @@ function spritePath(obj){
   // indexace, takže viewer zůstal bez spritů.
   if (!['assets', 'dlc'].includes(sprite.source)) return null;
   const snow = $('tv-snow').checked;
-  if (obj.flipped && snow && sprite.paths.flippedSnow) return sprite.paths.flippedSnow;
-  if (obj.flipped && sprite.paths.flipped) return sprite.paths.flipped;
+  const directional = directionalSprite(obj);
+  if (directional) return (snow && directional.snowPath) || directional.path || null;
+  if (isFlipped(obj) && snow && sprite.paths.flippedSnow) return sprite.paths.flippedSnow;
+  if (isFlipped(obj) && sprite.paths.flipped) return sprite.paths.flipped;
   if (snow && sprite.paths.snow) return sprite.paths.snow;
   return sprite.paths.neutral || null;
 }
@@ -182,96 +198,201 @@ function resetFailedImages(){
   spritesLoaded = [...images.values()].filter(entry => entry.loaded).length;
   spritesFailed = 0;
 }
-function drawTerrain(){
+// Pořadí kreslení podle klienta: ploché základy zvlášť pod
+// terénem, ostatní vkládacím řazením podle půdorysu
+// (anchor, severní a východní hrana), ne podle x+y.
+function sortObjects(list){
+  const flats = [], recs = [];
+  list.forEach((obj, idx) => {
+    let fw = obj.gridW || 2, fh = obj.gridH || 2;
+    if (obj.decoration && fw < fh) fh -= 1;
+    const rec = {obj, idx, owner: obj.subLandId || 0, flip: obj.flipState || 0,
+      sortZ: Math.trunc(obj.y), sortX: Math.trunc(obj.x),
+      originZ: Math.trunc(obj.y), originX: Math.trunc(obj.x),
+      northY: Math.trunc(obj.y - fh), eastX: Math.trunc(obj.x + fw)};
+    if (obj.flat) flats.push(obj); else recs.push(rec);
+  });
+  recs.sort((a,b) => (b.sortZ-a.sortZ) || (b.originX-a.originX) || (a.idx-b.idx));
+  const out = [];
+  let calls = 0;
+  function insertRec(rec, depth, cascade){
+    calls++;
+    let lSortX = rec.sortX, lEastX = rec.eastX, lOriginZ = rec.originZ;
+    const nSortZ = rec.sortZ, nNorthY = rec.northY, nOriginX = rec.originX;
+    let pos = -1;
+    for (let i=out.length-1;i>=0;i--) {
+      const ex = out[i];
+      const sameFar = lEastX === ex.eastX && nNorthY === ex.northY;
+      const sameOrigin = lOriginZ === ex.originZ && nOriginX === ex.originX;
+      if ((sameFar || sameOrigin) && rec.owner === ex.owner) {
+        if (rec.flip === 0 || rec.flip === 1) { lEastX--; lOriginZ++; lSortX--; }
+        if (rec.flip === 2 || rec.flip === 3) { lEastX++; lOriginZ--; lSortX++; }
+      }
+      if ((nSortZ > ex.originZ && lSortX < ex.eastX) ||
+          (nSortZ > ex.northY && lSortX < ex.originX)) { pos = i+1; break; }
+    }
+    if (pos < 0) { out.unshift(rec); return; }
+    out.splice(pos, 0, rec);
+    if (depth <= 0 || cascade >= 32 || calls >= 4000000) return;
+    const colliders = [];
+    for (let j=0;j<pos;j++) {
+      const s = out[j];
+      if (lEastX > nOriginX) {
+        if (s.sortZ <= nNorthY && s.originX <= lSortX && nNorthY <= s.sortZ) colliders.push(s);
+      } else if (nSortZ <= s.sortZ && s.originX >= lEastX && s.originX > nOriginX) {
+        colliders.push(s);
+      }
+    }
+    for (const collider of colliders) {
+      const at = out.indexOf(collider);
+      if (at >= 0) out.splice(at, 1);
+    }
+    for (const collider of colliders) insertRec(collider, depth-1, cascade+1);
+  }
+  for (const rec of recs) {
+    if (calls >= 4000000) { out.push(rec); continue; }
+    insertRec(rec, 8, 0);
+  }
+  flats.sort((a,b) => (a.y-b.y) || (b.x-a.x));
+  return {flats, normals: out.map(rec => rec.obj)};
+}
+function drawGround(){
   const [vw, vh] = viewSize();
-  ctx.fillStyle = $('tv-snow').checked ? '#dfe9ee' : '#7fae56';
+  const snow = $('tv-snow').checked;
+  ctx.fillStyle = snow ? '#cfe0ea' : '#2e6da4';
   ctx.fillRect(0, 0, vw, vh);
   if (!data) return;
-  const b = data.bounds || {minX:0,minY:0,maxX:64,maxY:64};
-  // Odemčené land bloky.
   const bw = data.landBlockWidth || 0, bh = data.landBlockHeight || 0;
-  if (bw > 0 && bh > 0 && data.landBlocks && data.landBlocks.length >= bw*bh) {
-    const unitX = Math.max(1, (b.maxX-b.minX)/bw), unitY = Math.max(1, (b.maxY-b.minY)/bh);
-    const ox = (data.landBlockPositionX || 0) * unitX, oy = (data.landBlockPositionY || 0) * unitY;
-    for (let y=0;y<bh;y++) for (let x=0;x<bw;x++) {
-      const unlocked = data.landBlocks[y*bw+x] === '1';
-      diamond(ox+x*unitX, oy+y*unitY, unitX, unitY);
-      ctx.fillStyle = unlocked ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.28)';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(0,0,0,0.12)';
-      ctx.stroke();
+  if (!(bw > 0 && bh > 0 && data.landBlocks && data.landBlocks.length >= bw*bh)) {
+    ctx.fillStyle = snow ? '#dfe9ee' : '#7fae56';
+    ctx.fillRect(0, 0, vw, vh);
+    return;
+  }
+  // Blok = 16 grid jednotek; kreslí se koupené bloky a
+  // jejich bezprostřední okolí (klientský rozsah země je
+  // z DLC landinfo, které server nemá – celá alokovaná
+  // 64×64 mřížka ani obdélník kolem koupených bloků by
+  // město utopily v nekoupené ploše).
+  const posX = data.landBlockPositionX || 0, posY = data.landBlockPositionY || 0;
+  const blocks = new Map();
+  for (let by=0;by<bh;by++) for (let bx=0;bx<bw;bx++) {
+    if (data.landBlocks[by*bw+bx] !== '1') continue;
+    for (let dy=-1;dy<=1;dy++) for (let dx=-1;dx<=1;dx++) {
+      const nx = bx+dx, ny = by+dy;
+      if (nx < 0 || ny < 0 || nx >= bw || ny >= bh || posX + nx < 0) continue;
+      const key = nx + ',' + ny;
+      if (dx === 0 && dy === 0) blocks.set(key, true);
+      else if (!blocks.has(key)) blocks.set(key, false);
     }
   }
-  if (!$('tv-roads').checked || !data.terrain) return;
-  // Terénní vrstvy: mapData je řetězec buněk; rozměry
-  // odhadneme z délky a poměru stran města.
+  for (const [key, owned] of blocks) {
+    const [bx, by] = key.split(',').map(Number);
+    const anchor = project((posX+bx)*16 + 8, (posY+by)*16 + 8);
+    const margin = 16 * ISO_X * cam.zoom + 40;
+    if (anchor[0] < -margin || anchor[1] < -margin || anchor[0] > vw+margin || anchor[1] > vh+margin) continue;
+    diamond((posX+bx)*16, (posY+by+1)*16, 16, 16);
+    ctx.fillStyle = snow
+      ? (owned ? '#eef4f7' : '#c3d3dc')
+      : (owned ? '#7fae56' : '#4e7a3a');
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.10)';
+    ctx.stroke();
+  }
+}
+function drawTerrainCells(){
+  if (!$('tv-roads').checked || !data || !data.terrain) return;
+  const [vw, vh] = viewSize();
+  const colors = {1:'rgba(190,190,190,0.9)',2:'rgba(90,90,90,0.9)',3:'rgba(60,130,220,0.9)',
+    4:'rgba(120,90,160,0.9)',5:'rgba(60,130,220,0.9)',6:'rgba(150,110,70,0.9)',
+    7:'rgba(160,120,60,0.9)',8:'rgba(130,130,140,0.9)',9:'rgba(170,210,240,0.9)',
+    10:'rgba(140,110,80,0.9)',11:'rgba(210,180,50,0.9)',12:'rgba(210,190,140,0.9)'};
   for (const layer of data.terrain) {
-    const s = layer.mapData || '';
-    if (!s.length) continue;
-    let best = null;
-    for (let w=8; w<=512; w++) {
-      if (s.length % w) continue;
-      const h = s.length / w;
-      const score = Math.abs(Math.log((w/h) / Math.max(0.2,(b.maxX-b.minX)/Math.max(1,b.maxY-b.minY))));
-      if (!best || score < best.score) best = {w, h, score};
-    }
-    if (!best) continue;
-    const cellX = (b.maxX-b.minX)/best.w, cellY = (b.maxY-b.minY)/best.h;
-    const river = layer.terrainType === 3 || layer.terrainType === 5 || layer.terrainType === 9;
-    ctx.fillStyle = river ? 'rgba(60,130,220,0.75)' : 'rgba(90,90,90,0.75)';
-    for (let i=0;i<s.length;i++) {
-      if (s[i] === 'G' || s[i] === '0') continue;
-      const x = b.minX + (i % best.w) * cellX, y = b.minY + Math.floor(i/best.w) * cellY;
-      const p = project(x, y);
-      if (p[0] < -40 || p[1] < -40 || p[0] > vw+40 || p[1] > vh+40) continue;
-      diamond(x, y, cellX, cellY);
+    ctx.fillStyle = colors[layer.terrainType] || 'rgba(90,90,90,0.9)';
+    for (const cell of layer.cells || []) {
+      const center = project(cell.x + 2, cell.y + 2);
+      const margin = 4 * ISO_X * cam.zoom + 20;
+      if (center[0] < -margin || center[1] < -margin || center[0] > vw+margin || center[1] > vh+margin) continue;
+      diamond(cell.x, cell.y + 4, 4, 4);
       ctx.fill();
     }
   }
 }
 function drawObject(obj){
   const [vw, vh] = viewSize();
-  const w = obj.flipped ? obj.gridH : obj.gridW;
-  const h = obj.flipped ? obj.gridW : obj.gridH;
-  const center = project(obj.x + w/2, obj.y + h/2);
-  const margin = 420 * cam.zoom + 40;
-  if (center[0] < -margin || center[1] < -margin || center[0] > vw+margin || center[1] > vh+margin) return;
-  const path = spritePath(obj);
+  const w = obj.gridW || 2, h = obj.gridH || 2;
+  const anchor = project(obj.x, obj.y);
+  const center = project(obj.x + w/2, obj.y - h/2);
+  const margin = 520 * cam.zoom + 60;
+  if (anchor[0] < -margin || anchor[1] < -margin || anchor[0] > vw+margin || anchor[1] > vh+margin) return;
+  const constructing = obj.buildState != null && obj.buildState < 5;
+  const path = constructing ? null : spritePath(obj);
   let drawn = false;
   if (path) {
     const entry = loadImage(path);
     const sprite = data.sprites[obj.type];
-    if (entry.loaded && sprite.frameWidth && sprite.frameHeight) {
-      const scale = cam.zoom * 0.25;
-      const fw = (obj.flipped && sprite.flippedFrameWidth) || sprite.frameWidth;
-      const fh = (obj.flipped && sprite.flippedFrameHeight) || sprite.frameHeight;
-      const ox = (obj.flipped && sprite.flippedFrameOriginX) || sprite.frameOriginX || fw/2;
-      const oy = (obj.flipped && sprite.flippedFrameOriginY) || sprite.frameOriginY || fh;
-      ctx.drawImage(entry.img, center[0]-ox*scale, center[1]-oy*scale, fw*scale, fh*scale);
+    const directional = directionalSprite(obj);
+    const flipped = !directional && isFlipped(obj);
+    const hasFlippedArt = flipped && !!sprite.paths.flipped;
+    const fw = directional ? directional.frameWidth
+      : (hasFlippedArt && sprite.flippedFrameWidth) || sprite.frameWidth;
+    const fh = directional ? directional.frameHeight
+      : (hasFlippedArt && sprite.flippedFrameHeight) || sprite.frameHeight;
+    if (entry.loaded && fw && fh) {
+      // 100-res rámec: krok mřížky 63×33 px se mapuje na
+      // klientskou projekci; origin je bod anchoru v rámci.
+      const scaleX = cam.zoom * ISO_X / 63, scaleY = cam.zoom * ISO_Y / 33;
+      let ox = directional ? directional.frameOriginX
+        : (hasFlippedArt && sprite.flippedFrameOriginX) || sprite.frameOriginX;
+      let oy = directional ? directional.frameOriginY
+        : (hasFlippedArt && sprite.flippedFrameOriginY) || sprite.frameOriginY;
+      if (ox == null) ox = h * 63;
+      if (oy == null) oy = fh;
+      const drawW = fw * scaleX, drawH = fh * scaleY;
+      if (flipped && !hasFlippedArt) {
+        // Bez překlopeného spritu zrcadlit neutrální kolem
+        // anchoru s převráceným originem.
+        const mirroredOx = fw - ox;
+        ctx.save();
+        ctx.translate(anchor[0] - mirroredOx*scaleX + drawW, anchor[1] - oy*scaleY);
+        ctx.scale(-1, 1);
+        ctx.drawImage(entry.img, 0, 0, drawW, drawH);
+        ctx.restore();
+      } else {
+        ctx.drawImage(entry.img, anchor[0]-ox*scaleX, anchor[1]-oy*scaleY, drawW, drawH);
+      }
       drawn = true;
     }
   }
   if (!drawn) {
     diamond(obj.x, obj.y, w, h);
     ctx.fillStyle = colorFor(obj.type);
-    ctx.globalAlpha = obj.buildState != null && obj.buildState < 5 ? 0.55 : 0.9;
+    ctx.globalAlpha = constructing ? 0.55 : 0.9;
     ctx.fill();
     ctx.globalAlpha = 1;
     ctx.strokeStyle = 'rgba(0,0,0,0.45)';
     ctx.stroke();
-    // Jednoduchá střecha, ať schematický režim vypadá jako město.
-    const lift = Math.min(26, 6 + Math.max(w,h)) * cam.zoom;
-    const top = [project(obj.x,y0(obj)), project(obj.x+w,y0(obj)), project(obj.x+w,obj.y+h), project(obj.x,obj.y+h)];
-    function y0(o){ return o.y; }
+    const sprite = data.sprites && data.sprites[obj.type];
+    const height3d = sprite && sprite.height3d ? sprite.height3d : Math.min(6, 2 + Math.max(w,h)/2);
+    const lift = height3d * 4 * ISO_Y * cam.zoom;
+    const base = [project(obj.x,obj.y), project(obj.x+w,obj.y), project(obj.x+w,obj.y-h), project(obj.x,obj.y-h)];
     ctx.beginPath();
-    ctx.moveTo(top[0][0], top[0][1]-lift);
-    ctx.lineTo(top[1][0], top[1][1]-lift);
-    ctx.lineTo(top[2][0], top[2][1]-lift);
-    ctx.lineTo(top[3][0], top[3][1]-lift);
+    ctx.moveTo(base[0][0], base[0][1]-lift);
+    ctx.lineTo(base[1][0], base[1][1]-lift);
+    ctx.lineTo(base[2][0], base[2][1]-lift);
+    ctx.lineTo(base[3][0], base[3][1]-lift);
     ctx.closePath();
     ctx.fillStyle = 'rgba(255,255,255,0.28)';
     ctx.fill();
     ctx.stroke();
+    if (constructing) {
+      ctx.strokeStyle = 'rgba(120,80,20,0.9)';
+      for (const point of base) {
+        ctx.beginPath();
+        ctx.moveTo(point[0], point[1]);
+        ctx.lineTo(point[0], point[1]-lift);
+        ctx.stroke();
+      }
+    }
   }
   if (selected === obj) {
     diamond(obj.x, obj.y, w, h);
@@ -293,13 +414,15 @@ function drawObject(obj){
 }
 function draw(){
   if (!ctx) return;
-  drawTerrain();
+  drawGround();
   if (!data) return;
   const showDecor = $('tv-decor').checked;
-  for (const obj of objects) {
-    if (obj.decoration && !showDecor) continue;
-    drawObject(obj);
-  }
+  const visible = objects.filter(obj => !(obj.decoration && !showDecor));
+  const ordered = sortObjects(visible);
+  for (const obj of ordered.flats) drawObject(obj);
+  drawTerrainCells();
+  drawOrder = ordered.flats.concat(ordered.normals);
+  for (const obj of ordered.normals) drawObject(obj);
 }
 function updateInfo(){
   if (!data) return;
@@ -335,7 +458,7 @@ async function load(url, keepCamera, indexingPoll){
   if (seq !== loadSeq) return;
   if (!res.ok || !json) { $('tv-info').textContent = (json && json.error) || res.status; return; }
   data = json;
-  objects = (data.objects || []).slice().sort((a,b) => (a.x+a.y) - (b.x+b.y));
+  objects = data.objects || [];
   selected = null;
   resetFailedImages();
   $('tv-detail').textContent = data.status === 'empty' ? L.empty :
@@ -365,7 +488,7 @@ window.tvLoad = load;
 function centerOn(obj){
   const [vw, vh] = viewSize();
   if (cam.zoom < 0.6) cam.zoom = 0.6;
-  const p = project(obj.x + obj.gridW/2, obj.y + obj.gridH/2);
+  const p = project(obj.x + obj.gridW/2, obj.y - obj.gridH/2);
   cam.x += vw/2 - p[0];
   cam.y += vh/2 - p[1];
   selected = obj;
@@ -452,11 +575,11 @@ canvas.addEventListener('pointerup', e => {
     const r = canvas.getBoundingClientRect();
     const world = unproject(e.clientX-r.left, e.clientY-r.top);
     const showDecor = $('tv-decor').checked;
-    for (let i=objects.length-1;i>=0;i--) {
-      const o = objects[i];
+    for (let i=drawOrder.length-1;i>=0;i--) {
+      const o = drawOrder[i];
       if (o.decoration && !showDecor) continue;
-      const w = o.flipped ? o.gridH : o.gridW, h = o.flipped ? o.gridW : o.gridH;
-      if (world[0] >= o.x && world[0] <= o.x+w && world[1] >= o.y && world[1] <= o.y+h) {
+      const w = o.gridW, h = o.gridH;
+      if (world[0] >= o.x && world[0] <= o.x+w && world[1] <= o.y && world[1] >= o.y-h) {
         selected = o;
         showDetail(o);
         draw();

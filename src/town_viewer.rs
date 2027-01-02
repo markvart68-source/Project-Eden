@@ -49,6 +49,28 @@ pub struct SpriteEntry {
     pub flipped_frame_height: Option<f64>,
     pub flipped_frame_origin_x: Option<f64>,
     pub flipped_frame_origin_y: Option<f64>,
+    pub trans_image_x: Option<f64>,
+    pub trans_image_y: Option<f64>,
+    pub height3d: Option<f64>,
+    pub flat_building: Option<bool>,
+    pub flat: Option<bool>,
+    pub grid_type: Option<String>,
+    pub directional_sprites: BTreeMap<String, DirectionalSprite>,
+}
+
+/// Směrová varianta sprite (ploty apod.): klient podle
+/// `flipState` 0=SE, 1=SW, 2=NW, 3=NE kreslí jiný sprite
+/// s vlastním půdorysem a originem, ne zrcadlený neutrální.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DirectionalSprite {
+    pub sprite: String,
+    pub grid_w: Option<f64>,
+    pub grid_h: Option<f64>,
+    pub frame_width: Option<f64>,
+    pub frame_height: Option<f64>,
+    pub frame_origin_x: Option<f64>,
+    pub frame_origin_y: Option<f64>,
 }
 
 impl SpriteEntry {
@@ -75,6 +97,39 @@ impl SpriteEntry {
         let file = if flipped { "Flipped" } else { season };
         Some(format!("buildings/{}/{season}/{file}.webp", self.sprite))
     }
+
+    pub fn is_flat(&self) -> bool {
+        if self.flat_building == Some(true) || self.flat == Some(true) {
+            return true;
+        }
+        // Ploché základy (boardwalk/pier/ocean apod.) klient
+        // kreslí v samostatném průchodu pod terénem; čistě
+        // oceánské objekty (lodě) zůstávají v normálním
+        // pořadí, aby se řadily proti molům.
+        let Some(grid_type) = self.grid_type.as_deref() else {
+            return false;
+        };
+        let types: Vec<&str> = grid_type.split('|').map(str::trim).collect();
+        types.iter().any(|kind| {
+            matches!(
+                kind.to_ascii_lowercase().as_str(),
+                "boardwalk" | "boardwalkedge" | "pier" | "pieredge" | "shoreline" | "beach"
+            )
+        })
+    }
+}
+
+pub fn sprite_path_for(sprite: &str, snow: bool) -> Option<String> {
+    if sprite.is_empty()
+        || sprite
+            .chars()
+            .any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+        || sprite.contains("..")
+    {
+        return None;
+    }
+    let season = if snow { "Snow" } else { "Neutral" };
+    Some(format!("buildings/{sprite}/{season}/{season}.webp"))
 }
 
 /// Načtený sprite katalog.
@@ -256,6 +311,11 @@ pub struct ViewerSprite {
     pub flipped_frame_height: Option<f64>,
     pub flipped_frame_origin_x: Option<f64>,
     pub flipped_frame_origin_y: Option<f64>,
+    pub loc_x: Option<f64>,
+    pub loc_y: Option<f64>,
+    pub height3d: Option<f64>,
+    pub flat: bool,
+    pub directional: BTreeMap<String, ViewerDirectionalSprite>,
     /// Relativní cesty obrázků: neutral, snow, flipped,
     /// flippedSnow (jen varianty, které katalog uvádí;
     /// neutral vždy).
@@ -265,6 +325,20 @@ pub struct ViewerSprite {
     /// "dlc-indexing" (indexace běží) nebo "schematic"
     /// (sprite není k dispozici).
     pub source: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewerDirectionalSprite {
+    pub sprite: String,
+    pub grid_w: f64,
+    pub grid_h: f64,
+    pub frame_width: Option<f64>,
+    pub frame_height: Option<f64>,
+    pub frame_origin_x: Option<f64>,
+    pub frame_origin_y: Option<f64>,
+    pub path: Option<String>,
+    pub snow_path: Option<String>,
 }
 
 /// Jeden objekt města (budova/dekorace).
@@ -280,6 +354,11 @@ pub struct ViewerObject {
     pub x: f32,
     pub y: f32,
     pub flipped: bool,
+    /// Klientský `flipState`: 0=SE, 1=SW, 2=NW, 3=NE.
+    /// Nesmí se slévat do `flipped`: 1/3 otáčí půdorys,
+    /// směrové sprity vybírají variantu a 2 není zrcadlení.
+    pub flip_state: u32,
+    pub flat: bool,
     pub build_state: Option<i32>,
     pub skin: Option<i32>,
     pub sub_land_id: Option<u32>,
@@ -295,6 +374,20 @@ pub struct ViewerTerrain {
     pub terrain_type: Option<i32>,
     pub map_data_size: Option<u32>,
     pub map_data: String,
+    /// Dekódované buňky terénu v souřadnicích města
+    /// (x/y = levý horní roh buňky 4×4 v grid jednotkách,
+    /// code = znak sousedství z mapData). Prázdné, když
+    /// délka mapData neodpovídá koupeným blokům – viewer
+    /// pak terén nekreslí místo hádání rozměrů.
+    pub cells: Vec<ViewerTerrainCell>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewerTerrainCell {
+    pub x: i32,
+    pub y: i32,
+    pub code: char,
 }
 
 /// Rozložení města pro town viewer.
@@ -351,11 +444,80 @@ pub struct ViewerBounds {
     pub max_y: f32,
 }
 
-fn terrain_layer(data: &TerrainData) -> ViewerTerrain {
+/// Dekóduje `mapData` terénu na buňky města.
+///
+/// Formát ověřený na reálných městech: `mapData` není
+/// obdélníková mřížka přes celé město, ale 4×4 buňky
+/// (buňka = 4 grid jednotky, blok = 16) pro každý koupený
+/// land blok v pořadí `landBlocks`, přičemž bloky se
+/// zápornou světovou souřadnicí X (oceán) se vynechávají.
+/// U velkého města 318 bloků × 16 = 5088 znaků a znaky
+/// sousedství sedí na sousední buňky (řeky 100 %, silnice
+/// 94 %; zbytek jsou pavement přechody). Když délka
+/// nesedí, vrátí prázdno – hádat rozměry z poměru stran
+/// města kreslilo silnice na špatné místo.
+fn terrain_cells(
+    map_data: &str,
+    land_blocks: &str,
+    block_width: u32,
+    block_position_x: i32,
+    block_position_y: i32,
+) -> Vec<ViewerTerrainCell> {
+    if block_width == 0 {
+        return Vec::new();
+    }
+    let purchased: Vec<(i32, i32)> = land_blocks
+        .chars()
+        .enumerate()
+        .filter(|(_, block)| *block == '1')
+        .map(|(index, _)| {
+            let bx = (index as u32 % block_width) as i32;
+            let by = (index as u32 / block_width) as i32;
+            (bx, by)
+        })
+        .filter(|(bx, _)| block_position_x + bx >= 0)
+        .collect();
+    let chars: Vec<char> = map_data.chars().collect();
+    if purchased.is_empty() || chars.len() != purchased.len() * 16 {
+        return Vec::new();
+    }
+    let mut cells = Vec::new();
+    for (block_index, (bx, by)) in purchased.iter().enumerate() {
+        for cell in 0..16 {
+            let code = chars[block_index * 16 + cell];
+            if code == 'G' || code == '0' {
+                continue;
+            }
+            cells.push(ViewerTerrainCell {
+                x: (block_position_x + bx) * 16 + (cell % 4) as i32 * 4,
+                y: (block_position_y + by) * 16 + (cell / 4) as i32 * 4,
+                code,
+            });
+        }
+    }
+    cells
+}
+
+fn terrain_layer(
+    data: &TerrainData,
+    land_blocks: &str,
+    block_width: u32,
+    block_position_x: i32,
+    block_position_y: i32,
+) -> ViewerTerrain {
+    let map_data = data.map_data.clone().unwrap_or_default();
+    let cells = terrain_cells(
+        &map_data,
+        land_blocks,
+        block_width,
+        block_position_x,
+        block_position_y,
+    );
     ViewerTerrain {
         terrain_type: data.terrain_type,
         map_data_size: data.map_data_size,
-        map_data: data.map_data.clone().unwrap_or_default(),
+        map_data,
+        cells,
     }
 }
 
@@ -393,6 +555,30 @@ fn viewer_sprite(entry: &SpriteEntry) -> ViewerSprite {
         flipped_frame_height: entry.flipped_frame_height,
         flipped_frame_origin_x: entry.flipped_frame_origin_x,
         flipped_frame_origin_y: entry.flipped_frame_origin_y,
+        loc_x: entry.loc_x,
+        loc_y: entry.loc_y,
+        height3d: entry.height3d,
+        flat: entry.is_flat(),
+        directional: entry
+            .directional_sprites
+            .iter()
+            .map(|(direction, sprite)| {
+                (
+                    direction.clone(),
+                    ViewerDirectionalSprite {
+                        sprite: sprite.sprite.clone(),
+                        grid_w: sprite.grid_w.unwrap_or(entry.grid_w.unwrap_or(2.0)),
+                        grid_h: sprite.grid_h.unwrap_or(entry.grid_h.unwrap_or(2.0)),
+                        frame_width: sprite.frame_width,
+                        frame_height: sprite.frame_height,
+                        frame_origin_x: sprite.frame_origin_x,
+                        frame_origin_y: sprite.frame_origin_y,
+                        path: sprite_path_for(&sprite.sprite, false),
+                        snow_path: sprite_path_for(&sprite.sprite, true),
+                    },
+                )
+            })
+            .collect(),
         paths,
         source: "schematic",
     }
@@ -447,6 +633,9 @@ pub fn town_layout(bytes: &[u8], catalog_state: &CatalogState) -> TownLayout {
         layout.land_block_position_y = inner.land_block_position_y;
         layout.land_blocks = inner.land_blocks.clone().unwrap_or_default();
     }
+    let block_width = layout.land_block_width.unwrap_or(0);
+    let block_position_x = layout.land_block_position_x.unwrap_or(0);
+    let block_position_y = layout.land_block_position_y.unwrap_or(0);
     for layer in [
         land.roads_data.as_ref(),
         land.rivers_data.as_ref(),
@@ -455,11 +644,23 @@ pub fn town_layout(bytes: &[u8], catalog_state: &CatalogState) -> TownLayout {
     .into_iter()
     .flatten()
     {
-        layout.terrain.push(terrain_layer(layer));
+        layout.terrain.push(terrain_layer(
+            layer,
+            &layout.land_blocks,
+            block_width,
+            block_position_x,
+            block_position_y,
+        ));
     }
     if let Some(road_map) = &land.road_map_data_message {
         for layer in &road_map.road_map_list {
-            layout.terrain.push(terrain_layer(layer));
+            layout.terrain.push(terrain_layer(
+                layer,
+                &layout.land_blocks,
+                block_width,
+                block_position_x,
+                block_position_y,
+            ));
         }
     }
 
@@ -470,21 +671,45 @@ pub fn town_layout(bytes: &[u8], catalog_state: &CatalogState) -> TownLayout {
         };
         let entry = catalog.and_then(|c| c.entry(type_id));
         let known = crate::game_names::building_name(type_id);
-        let grid_w = entry.and_then(|e| e.grid_w).unwrap_or(2.0);
-        let grid_h = entry.and_then(|e| e.grid_h).unwrap_or(2.0);
+        let flip_state = building.flip_state.unwrap_or(0) % 4;
+        // Směrový sprite má vlastní půdorys; jinak klient
+        // na flipState 1/3 půdorys otáčí (prohodí w/h).
+        let directional = entry.and_then(|e| {
+            e.directional_sprites
+                .get(["se", "sw", "nw", "ne"][flip_state as usize])
+        });
+        let (mut grid_w, mut grid_h) = match directional {
+            Some(sprite) => (
+                sprite
+                    .grid_w
+                    .unwrap_or_else(|| entry.and_then(|e| e.grid_w).unwrap_or(2.0)),
+                sprite
+                    .grid_h
+                    .unwrap_or_else(|| entry.and_then(|e| e.grid_h).unwrap_or(2.0)),
+            ),
+            None => (
+                entry.and_then(|e| e.grid_w).unwrap_or(2.0),
+                entry.and_then(|e| e.grid_h).unwrap_or(2.0),
+            ),
+        };
+        if directional.is_none() && matches!(flip_state, 1 | 3) {
+            std::mem::swap(&mut grid_w, &mut grid_h);
+        }
         let x = building.position_x.unwrap_or_default();
         let y = building.position_y.unwrap_or_default();
         if x.is_finite() && y.is_finite() {
+            // Anchor je jihozápadní roh půdorysu; půdorys
+            // se táhne +x a -y (klientské GetCorners).
             let current = bounds.get_or_insert(ViewerBounds {
                 min_x: x,
-                min_y: y,
+                min_y: y - grid_h as f32,
                 max_x: x + grid_w as f32,
-                max_y: y + grid_h as f32,
+                max_y: y,
             });
             current.min_x = current.min_x.min(x);
-            current.min_y = current.min_y.min(y);
+            current.min_y = current.min_y.min(y - grid_h as f32);
             current.max_x = current.max_x.max(x + grid_w as f32);
-            current.max_y = current.max_y.max(y + grid_h as f32);
+            current.max_y = current.max_y.max(y);
         }
         if let Some(entry) = entry
             && !entry.sprite.is_empty()
@@ -503,8 +728,9 @@ pub fn town_layout(bytes: &[u8], catalog_state: &CatalogState) -> TownLayout {
             decoration: entry.is_some_and(SpriteEntry::is_decoration),
             x,
             y,
-            flipped: building.flipped.unwrap_or(false)
-                || building.flip_state.is_some_and(|state| state != 0),
+            flipped: building.flipped.unwrap_or(false),
+            flip_state,
+            flat: entry.is_some_and(SpriteEntry::is_flat),
             build_state: building.build_state,
             skin: building.skin,
             sub_land_id: building.sub_land_id,
@@ -531,10 +757,12 @@ mod tests {
     fn catalog_json() -> &'static str {
         r#"{"buildings":{"1":{"name":"SimpsonHome","type":"Building",
         "sprite":"simpsonshouse","variants":["snow","flipped_normal","flipped_snow"],
-        "gridW":8,"gridH":6,"frameWidth":884,"frameHeight":626,
+        "gridW":8,"gridH":6,"locX":4,"locY":1,"frameWidth":884,"frameHeight":626,
         "frameOriginX":379.3,"frameOriginY":624.2}},
         "decorations":{"1002":{"name":"ChainFence","type":"Decoration",
-        "sprite":"chainfence","variants":[],"gridW":1,"gridH":1}}}"#
+        "sprite":"boardwalkfencene","variants":[],"gridW":1,"gridH":2,
+        "directionalSprites":{"se":{"sprite":"boardwalkfencese","gridW":2,"gridH":1,
+        "frameWidth":132,"frameHeight":117,"frameOriginX":5,"frameOriginY":132}}}}}"#
     }
 
     fn town_bytes() -> Vec<u8> {
@@ -556,6 +784,7 @@ mod tests {
                     position_x: Some(4.0),
                     position_y: Some(5.0),
                     flipped: Some(true),
+                    flip_state: Some(1),
                     build_state: Some(5),
                     ..Default::default()
                 },
@@ -564,6 +793,7 @@ mod tests {
                     building: Some(1002),
                     position_x: Some(14.0),
                     position_y: Some(5.0),
+                    flip_state: Some(0),
                     build_state: Some(5),
                     ..Default::default()
                 },
@@ -619,7 +849,26 @@ mod tests {
         assert!(layout.catalog_installed);
         assert_eq!(layout.objects[0].name, Some("Simpson House"));
         assert!(layout.objects[0].flipped);
+        assert_eq!(layout.objects[0].flip_state, 1);
+        // flipState 1 otáčí půdorys 8×6 na 6×8.
+        assert_eq!(
+            (layout.objects[0].grid_w, layout.objects[0].grid_h),
+            (6.0, 8.0)
+        );
         assert!(layout.objects[1].decoration);
+        // Směrový sprite SE má vlastní půdorys 2×1.
+        assert_eq!(
+            (layout.objects[1].grid_w, layout.objects[1].grid_h),
+            (2.0, 1.0)
+        );
+        assert_eq!(
+            layout.sprites[&1002].directional["se"].path.as_deref(),
+            Some("buildings/boardwalkfencese/Neutral/Neutral.webp")
+        );
+        // Bounds: půdorys se táhne +x/-y od anchoru.
+        let bounds = layout.bounds.unwrap();
+        assert_eq!(bounds.min_y, -3.0);
+        assert_eq!(bounds.max_y, 5.0);
         assert_eq!(layout.sprites[&1].paths.len(), 4);
         assert_eq!(layout.terrain.len(), 1);
         assert!(layout.bounds.is_some());
@@ -637,6 +886,20 @@ mod tests {
 
         assert_eq!(town_layout(&[], &empty).status, "empty");
         assert_eq!(town_layout(&[0x3a, 0xff], &empty).status, "corrupt");
+    }
+
+    #[test]
+    fn terrain_cells_decode_per_purchased_block() {
+        // 2 koupené bloky, z toho jeden se záporným
+        // světovým X (oceán) – mapData má jen 16 znaků
+        // pro blok (1,0) při pozici (-1,0).
+        let cells = terrain_cells("bdddGGGGGGGGGGGG", "11", 2, -1, 0);
+        assert_eq!(cells.len(), 4);
+        assert_eq!((cells[0].x, cells[0].y, cells[0].code), (0, 0, 'b'));
+        assert_eq!((cells[3].x, cells[3].y), (12, 0));
+        // Délka neodpovídající blokům se nehádá.
+        assert!(terrain_cells("GGGG", "11", 2, 0, 0).is_empty());
+        assert!(terrain_cells("", "11", 2, 0, 0).is_empty());
     }
 
     #[test]

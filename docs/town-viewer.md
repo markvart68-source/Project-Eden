@@ -51,7 +51,23 @@ se cachuje do `town_viewer_cache_dir` (výchozí
 `cache/town-viewer`, index s otiskem balíčků; do `dlc/` se
 nikdy nezapisuje). Bez dodaného katalogu se použije
 syntetický katalog z BSv2 názvů a rozměrů obrázků
-(geometrie je přibližná). Vypnout lze volbou
+(geometrie je přibližná: rámec se normalizuje podle tieru
+balíčku -25/-50/-100 na 100-res měřítko a origin se
+odhaduje z poměru půdorysu).
+Pozice a vzhled kreslí viewer podle klienta: izometrická
+projekce 68:37, anchor v jihozápadním rohu půdorysu
+(půdorys se táhne +x/-y), sprite rámec v authored mřížce
+63×33 px, `flipState` 0=SE/1=SW/2=NW/3=NE (1/3 otáčí
+půdorys, směrové sprity plotů se vybírají podle směru,
+chybějící překlopený sprite se zrcadlí kolem anchoru),
+klientské pořadí kreslení s plochými základy pod terénem,
+land bloky po 16 grid jednotkách od `landBlockPosition`
+a terén dekódovaný jako 4×4 buňky na koupený land blok
+(bloky se záporným světovým X – oceán – se vynechávají;
+když délka `mapData` blokům neodpovídá, terén se
+nekreslí místo hádání rozměrů). Stavějící se budova
+(`buildState < 5`) ukazuje schematické lešení, ne hotový
+sprite. Vypnout lze volbou
 `town_viewer_dlc_enabled = false`.
 
 Dodaná složka spritů je volitelná rychlejší a přesnější

@@ -852,6 +852,15 @@ pub fn relevant_stems(extra: &HashSet<String>) -> HashSet<String> {
     }
     for row in crate::sprite_names::SPRITE_NAMES {
         add_with_variants(&mut stems, row.1);
+        // Směrové varianty plotů (…ne -> …se/…sw/…nw/…ne).
+        if let Some(base) = ["se", "sw", "nw", "ne"]
+            .iter()
+            .find_map(|suffix| row.1.strip_suffix(suffix))
+        {
+            for direction in ["se", "sw", "nw", "ne"] {
+                add_with_variants(&mut stems, &format!("{base}{direction}"));
+            }
+        }
         if !row.2.is_empty() {
             stems.insert(row.2.to_owned());
         }
@@ -1553,12 +1562,41 @@ pub fn convert_entry(
 // Syntetický katalog z DLC (když provozovatel nedodal katalog)
 // ---------------------------------------------------------------------
 
+/// Měřítko DLC tieru na 100-res rámec katalogu:
+/// balíčky `-25-`/`iphone` jsou čtvrtinové, `-50-`/`retina`
+/// poloviční a `-100-`/`ipad3` plné. Bez rozpoznání tieru
+/// se rámec násobil čtyřmi vždy, takže sprite z retina/ipad3
+/// balíčku byl ve vieweru 2×/4× větší než půdorys.
+fn tier_scale(package: &str) -> f64 {
+    let lower = package.to_ascii_lowercase();
+    if lower.contains("-100") || lower.contains("ipad3") || lower.contains("_100") {
+        1.0
+    } else if lower.contains("-50") || lower.contains("retina") || lower.contains("_50") {
+        2.0
+    } else {
+        // -25-/iphone i neznámý balíček: dosavadní předpoklad.
+        4.0
+    }
+}
+
+fn normalized_frame(entry: &DlcEntry) -> (f64, f64) {
+    let scale = tier_scale(&entry.package);
+    (
+        f64::from(entry.width.unwrap_or(128).max(1)) * scale,
+        f64::from(entry.height.unwrap_or(128).max(1)) * scale,
+    )
+}
+
 /// Sestaví sprite katalog z indexu DLC a slovníku BSv2 názvů,
 /// aby viewer fungoval i bez dodaného `sprite_catalog.json` –
-/// stačí úplné DLC v `dlc/`. Geometrie je přibližná: rámec je
-/// 4× rozměr `.rgb` (stejné měřítko jako katalog normal
-/// serveru), origin dole uprostřed, půdorys odhadnutý ze šířky
-/// obrázku. Dodaný katalog má přednost a je přesnější.
+/// stačí úplné DLC v `dlc/`. Geometrie je přibližná: rámec se
+/// normalizuje podle tieru balíčku na 100-res měřítko
+/// katalogu, půdorys se odhaduje ze šířky rámce (šířka
+/// půdorysu v rámcích je (gridW+gridH)×63 px) a origin není
+/// dole uprostřed, ale v poměru půdorysu
+/// (originX ≈ gridH×63, originY ≈ 1,03×výška rámce podle
+/// mediánu dodaného katalogu). Dodaný katalog má přednost
+/// a je přesnější.
 pub fn synthetic_catalog(index: &DlcIndex) -> SpriteCatalog {
     let mut catalog = SpriteCatalog::default();
     for row in crate::sprite_names::SPRITE_NAMES {
@@ -1566,9 +1604,8 @@ pub fn synthetic_catalog(index: &DlcIndex) -> SpriteCatalog {
         let Some(entry) = index.candidate(sprite, false, false) else {
             continue;
         };
-        let width = entry.width.unwrap_or(128).max(1) as f64;
-        let height = entry.height.unwrap_or(128).max(1) as f64;
-        let total_grid = (width / 16.0).round().clamp(2.0, 32.0);
+        let (frame_width, frame_height) = normalized_frame(entry);
+        let total_grid = (frame_width / 63.0).round().clamp(2.0, 64.0);
         let grid = (total_grid / 2.0).max(1.0);
         let mut variants = Vec::new();
         let snow_entry = index.candidate(sprite, true, false);
@@ -1582,6 +1619,50 @@ pub fn synthetic_catalog(index: &DlcIndex) -> SpriteCatalog {
                 variants.push("flipped_snow".to_owned());
             }
         }
+        let flipped_frame = flipped_entry.map(normalized_frame);
+        // Směrové sprity (ploty): základ končí směrem
+        // (…ne/…nw/…se/…sw) a ostatní směry existují v DLC.
+        // Půdorys a origin podle vzoru dodaného katalogu:
+        // ne/sw 1×2, nw/se 2×1; originX u se u levého
+        // okraje, u sw u pravého, u ne/nw uprostřed.
+        let mut directional_sprites = std::collections::BTreeMap::new();
+        for direction in ["se", "sw", "nw", "ne"] {
+            let Some(base) = ["se", "sw", "nw", "ne"]
+                .iter()
+                .find_map(|suffix| sprite.strip_suffix(suffix))
+            else {
+                continue;
+            };
+            let stem = format!("{base}{direction}");
+            let Some(dir_entry) = index.candidate(&stem, false, false) else {
+                continue;
+            };
+            if !dir_entry.stem().starts_with(base) {
+                continue;
+            }
+            let (dir_width, dir_height) = normalized_frame(dir_entry);
+            let (grid_w, grid_h, origin_x_ratio, origin_y_ratio) = match direction {
+                "se" => (2.0, 1.0, 0.04, 1.12),
+                "sw" => (1.0, 2.0, 0.96, 1.13),
+                "nw" => (2.0, 1.0, 0.51, 1.37),
+                _ => (1.0, 2.0, 0.49, 1.37),
+            };
+            directional_sprites.insert(
+                direction.to_owned(),
+                crate::town_viewer::DirectionalSprite {
+                    sprite: stem,
+                    grid_w: Some(grid_w),
+                    grid_h: Some(grid_h),
+                    frame_width: Some(dir_width),
+                    frame_height: Some(dir_height),
+                    frame_origin_x: Some(dir_width * origin_x_ratio),
+                    frame_origin_y: Some(dir_height * origin_y_ratio),
+                },
+            );
+        }
+        if directional_sprites.len() < 2 {
+            directional_sprites.clear();
+        }
         let internal =
             crate::game_names::building_name(id).map_or(sprite, |known| known.internal_name);
         let sprite_entry = SpriteEntry {
@@ -1593,22 +1674,21 @@ pub fn synthetic_catalog(index: &DlcIndex) -> SpriteCatalog {
             grid_h: Some(grid),
             loc_x: None,
             loc_y: None,
-            frame_width: Some(width * 4.0),
-            frame_height: Some(height * 4.0),
-            frame_origin_x: Some(width * 2.0),
-            frame_origin_y: Some(height * 4.0),
-            flipped_frame_width: flipped_entry
-                .and_then(|flipped| flipped.width)
-                .map(|w| f64::from(w) * 4.0),
-            flipped_frame_height: flipped_entry
-                .and_then(|flipped| flipped.height)
-                .map(|h| f64::from(h) * 4.0),
-            flipped_frame_origin_x: flipped_entry
-                .and_then(|flipped| flipped.width)
-                .map(|w| f64::from(w) * 2.0),
-            flipped_frame_origin_y: flipped_entry
-                .and_then(|flipped| flipped.height)
-                .map(|h| f64::from(h) * 4.0),
+            frame_width: Some(frame_width),
+            frame_height: Some(frame_height),
+            frame_origin_x: Some(grid * 63.0),
+            frame_origin_y: Some(frame_height * 1.03),
+            flipped_frame_width: flipped_frame.map(|(width, _)| width),
+            flipped_frame_height: flipped_frame.map(|(_, height)| height),
+            flipped_frame_origin_x: flipped_frame.map(|(width, _)| width - grid * 63.0),
+            flipped_frame_origin_y: flipped_frame.map(|(_, height)| height * 1.03),
+            trans_image_x: None,
+            trans_image_y: None,
+            height3d: None,
+            flat_building: None,
+            flat: None,
+            grid_type: None,
+            directional_sprites,
         };
         if decoration {
             catalog.decorations.insert(id.to_string(), sprite_entry);
@@ -2180,6 +2260,61 @@ mod tests {
             catalog.entry(1).expect("ID 1 v katalogu").sprite,
             "simpsonshouse"
         );
+    }
+
+    #[test]
+    fn synthetic_catalog_normalizes_tier_and_directional_fences() {
+        assert_eq!(tier_scale("BuildDecoGame-25-r1.zip"), 4.0);
+        assert_eq!(tier_scale("BuildDecoGame-50-r1.zip"), 2.0);
+        assert_eq!(tier_scale("BuildDecoGame-100-r1.zip"), 1.0);
+        assert_eq!(tier_scale("iphone-r1.zip"), 4.0);
+        assert_eq!(tier_scale("retina-r1.zip"), 2.0);
+        assert_eq!(tier_scale("ipad3-r1.zip"), 1.0);
+
+        let entry = |stem: &str, package: &str, width: u32| DlcEntry {
+            package: package.to_owned(),
+            outer: "1".to_owned(),
+            inner: format!("{stem}.rgb"),
+            size: 100,
+            width: Some(width),
+            height: Some(width / 2),
+            revision: 497_432,
+            snow_package: false,
+        };
+        for (package, width, frame) in [
+            ("BuildDecoGame-25-r1.zip", 10, 40.0),
+            ("BuildDecoGame-50-r1.zip", 20, 40.0),
+            ("BuildDecoGame-100-r1.zip", 40, 40.0),
+        ] {
+            let mut index = DlcIndex::default();
+            index.entries.insert(
+                "simpsonshouse".to_owned(),
+                vec![entry("simpsonshouse", package, width)],
+            );
+            let catalog = synthetic_catalog(&index);
+            assert_eq!(
+                catalog.entry(1).expect("SimpsonHome").frame_width,
+                Some(frame),
+                "{package}"
+            );
+        }
+
+        let mut index = DlcIndex::default();
+        for direction in ["se", "sw", "nw", "ne"] {
+            let stem = format!("boardwalkfence{direction}");
+            index.entries.insert(
+                stem.clone(),
+                vec![entry(&stem, "BuildDecoGame-50-r1.zip", 70)],
+            );
+        }
+        let catalog = synthetic_catalog(&index);
+        let fence = catalog.entry(2256).expect("BoardwalkFence");
+        assert_eq!(fence.directional_sprites.len(), 4);
+        assert_eq!(fence.directional_sprites["se"].grid_w, Some(2.0));
+        assert_eq!(fence.directional_sprites["se"].grid_h, Some(1.0));
+        assert_eq!(fence.directional_sprites["sw"].grid_w, Some(1.0));
+        assert_eq!(fence.directional_sprites["sw"].grid_h, Some(2.0));
+        assert_eq!(fence.directional_sprites["se"].frame_width, Some(140.0));
     }
 
     #[test]

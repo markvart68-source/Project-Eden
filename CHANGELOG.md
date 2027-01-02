@@ -10,6 +10,26 @@ předehřívání při startu serveru a DLC indexů.
 
 ### Fixed
 
+- Town viewer positions and appearance now follow the
+  client: isometric projection 68:37 instead of a mirrored
+  2:1 view, sprites anchored at the footprint's south-west
+  corner with the authored 63×33 frame grid instead of the
+  footprint centre at a fixed 0.25 scale, `flipState`
+  (0=SE, 1=SW, 2=NW, 3=NE) no longer collapsed into
+  `flipped` (1/3 rotate the footprint, directional fence
+  sprites are selected per direction, missing flipped art
+  is mirrored around the anchor), client draw order with
+  flat bases under the terrain, land blocks at 16 grid
+  units from `landBlockPosition`, and terrain decoded as
+  4×4 cells per purchased land block (ocean blocks
+  skipped) instead of guessing grid dimensions from the
+  town aspect ratio. The synthetic DLC catalog now
+  normalizes sprite frames by package tier (-25-/iphone,
+  -50-/retina, -100-/ipad3) instead of always multiplying
+  by four, and estimates the frame origin from the
+  footprint ratio instead of bottom-centre. Buildings
+  still under construction no longer show the finished
+  sprite.
 - Pre-cache now actually pre-caches: the DLC sprite index
   starts in the background at server startup (together
   with town/friend-summary and DLC index
