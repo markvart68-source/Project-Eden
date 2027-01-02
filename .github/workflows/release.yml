@@ -100,7 +100,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force package/configs, package/directions, package/dlc, package/data, package/assets/town-viewer, | Out-Null
+          New-Item -ItemType Directory -Force package/configs, package/directions, package/dlc, package/data, package/assets/town-viewer | Out-Null
           Copy-Item launcher/target/release/Project-Eden.exe package/
           Copy-Item target/release/project-eden-server.exe package/
           Copy-Item start-windows.bat package/
