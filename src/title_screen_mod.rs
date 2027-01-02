@@ -9,14 +9,20 @@
 //! `mods install-title-screen` zůstává jako volitelná
 //! předinstalace. Generuje se manifest, `.rgb` grafika ve
 //! variantách pro zařízení, `titlescreen.mnt`/`.mns`
-//! a override balíček SystemMenus. Tlačítka, jméno, level
-//! a progress v návrhu nejsou zapečené do pozadí, vykresluje
-//! je klient dynamicky podle layoutu v `.mnt`.
+//! a override balíček SystemMenus. Při sloučení se původní
+//! `titlescreen.mnt`/`.mns` zachovají (klient podle nich
+//! hledá skutečné komponenty tlačítek, jména, levelu,
+//! progressu a větví) a Eden pozadí/logo se do nich jen
+//! vloží jako první vrstvy; samostatný vymyšlený layout
+//! zůstává jen pro fallback bez původního balíčku.
 //!
 //! Override balíček se **sloučí s původním balíčkem**
 //! SystemMenus z DLC složky: ostatní menu (login, vytvoření
-//! účtu…) zůstanou, nahradí se jen title screen komponenty
-//! a položka `0` (BGrm index) se převezme. Ke sloučení
+//! účtu…) zůstanou a položka `0` (BGrm index) se
+//! regeneruje pro skutečný obsah vnořeného zipu, aby
+//! klient našel i nové Eden grafiky (starý index je
+//! neuváděl, takže se dál kreslil původní title screen).
+//! Ke sloučení
 //! se použije balíček, který v DLC fyzicky existuje:
 //! když nejnovější index odkazuje na chybějící balíček,
 //! sloučí se nejnovější existující revize a tentýž
@@ -465,14 +471,10 @@ fn read_zip_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
 }
 
 /// Validace položky `0` (BGrm index) původního balíčku:
-/// musí existovat právě jednou a být neprázdná. Formát
-/// BGrm server neparsuje ani neregeneruje (neznámá
-/// sémantika), takže se položka zachová bajt po bajtu a
-/// merge minimalizuje změny vnořeného balíčku (pořadí,
-/// komprese i ostatní položky beze změny, nahrazené
-/// komponenty na původní pozici). Neplatná položka `0`
-/// znamená fallback, ne sloučený balíček se zastaralým
-/// indexem.
+/// právě jedna a parsovatelná včetně CRC patičky.
+/// Merge pak index regeneruje pro nový obsah vnořeného
+/// zipu; neplatná položka `0` znamená fallback, ne
+/// sloučený balíček se zastaralým indexem.
 fn validate_bgrm_entry(outer: &[ZipEntry]) -> Result<(), String> {
     let zeros: Vec<&ZipEntry> = outer.iter().filter(|entry| entry.name == "0").collect();
     match zeros.as_slice() {
@@ -480,9 +482,144 @@ fn validate_bgrm_entry(outer: &[ZipEntry]) -> Result<(), String> {
         [zero] if zero.bytes.is_empty() => {
             Err("položka 0 (BGrm index) původního balíčku je prázdná".to_owned())
         }
-        [_] => Ok(()),
+        [zero] => parse_bgrm(&zero.bytes).map(|_| ()),
         _ => Err("původní balíček má víc položek 0 (BGrm index)".to_owned()),
     }
+}
+
+/// Jeden záznam BGrm indexu (položka `0`): název souboru
+/// ve vnořeném zipu, jeho velikost a měřítko balíčku.
+/// Formát ověřený na reálných balíčcích (SystemMenus,
+/// menu, gamescripts): hlavička `BGrm`, celková velikost,
+/// název balíčku, CRC32 vnořeného zipu, počet záznamů;
+/// záznam = délka, jméno s NUL, přípona s NUL, jméno
+/// znovu, velikost (u32 BE), měřítko a nula (u16 BE);
+/// patička = CRC32 BE všeho před ní.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BgrmRecord {
+    name: String,
+    size: u32,
+    scale: u16,
+}
+
+#[derive(Clone, Debug)]
+struct BgrmIndex {
+    /// Hlavička před záznamy (včetně názvu balíčku);
+    /// neznámá pole se zachovají, přepíše se jen celková
+    /// velikost, CRC vnořeného zipu a počet záznamů.
+    header: Vec<u8>,
+    inner_crc_offset: usize,
+    count_offset: usize,
+    records: Vec<BgrmRecord>,
+}
+
+fn parse_bgrm(bytes: &[u8]) -> Result<BgrmIndex, String> {
+    if bytes.len() < 14 + 14 + 4 || &bytes[..4] != b"BGrm" {
+        return Err("položka 0 není BGrm index".to_owned());
+    }
+    let total = u32::from_be_bytes(bytes[6..10].try_into().unwrap()) as usize;
+    if total != bytes.len() {
+        return Err("BGrm index má nesouhlasnou celkovou velikost".to_owned());
+    }
+    let footer = u32::from_be_bytes(bytes[bytes.len() - 4..].try_into().unwrap());
+    if footer != crate::dlc_check::crc32_bytes(&bytes[..bytes.len() - 4]) {
+        return Err("BGrm index má neplatnou CRC patičku".to_owned());
+    }
+    let name_len = u16::from_be_bytes(bytes[12..14].try_into().unwrap()) as usize;
+    let inner_crc_offset = 14 + name_len + 8;
+    let count_offset = inner_crc_offset + 4;
+    if count_offset + 2 > bytes.len() - 4 {
+        return Err("BGrm index je useknutý v hlavičce".to_owned());
+    }
+    let count = u16::from_be_bytes(bytes[count_offset..count_offset + 2].try_into().unwrap());
+    let mut pos = count_offset + 2;
+    let header = bytes[..pos].to_vec();
+    let mut records = Vec::new();
+    for _ in 0..count {
+        if pos + 2 > bytes.len() - 4 {
+            return Err("BGrm index je useknutý v záznamu".to_owned());
+        }
+        let record_len = u16::from_be_bytes(bytes[pos..pos + 2].try_into().unwrap()) as usize;
+        let record = bytes
+            .get(pos + 2..pos + 2 + record_len)
+            .ok_or("BGrm záznam přesahuje index")?;
+        let mut q = 0usize;
+        let read_name = |record: &[u8], q: &mut usize| -> Result<String, String> {
+            let len = *record.get(*q).ok_or("BGrm záznam je useknutý")? as usize;
+            *q += 1;
+            if len == 0 || *q + len > record.len() || record[*q + len - 1] != 0 {
+                return Err("BGrm záznam má neplatný název".to_owned());
+            }
+            let name = std::str::from_utf8(&record[*q..*q + len - 1])
+                .map_err(|_| "BGrm záznam má neplatný název".to_owned())?
+                .to_owned();
+            *q += len;
+            Ok(name)
+        };
+        let name = read_name(record, &mut q)?;
+        let _extension = read_name(record, &mut q)?;
+        let name_again = read_name(record, &mut q)?;
+        if name != name_again || q + 8 != record.len() {
+            return Err("BGrm záznam má nesouhlasný obsah".to_owned());
+        }
+        let size = u32::from_be_bytes(record[q..q + 4].try_into().unwrap());
+        let scale = u16::from_be_bytes(record[q + 4..q + 6].try_into().unwrap());
+        records.push(BgrmRecord { name, size, scale });
+        pos += 2 + record_len;
+    }
+    if pos != bytes.len() - 4 {
+        return Err("BGrm index má data navíc za záznamy".to_owned());
+    }
+    Ok(BgrmIndex {
+        header,
+        inner_crc_offset,
+        count_offset,
+        records,
+    })
+}
+
+/// Regeneruje BGrm index pro skutečný obsah vnořeného
+/// zipu: záznam pro každou položku (v jejím pořadí),
+/// velikosti podle obsahu, CRC vnořeného zipu a patička
+/// přepočítané. Bez toho klient nové soubory v balíčku
+/// nenajde, i když ve vnořeném zipu fyzicky jsou.
+fn rebuild_bgrm(original: &[u8], inner: &[u8], entries: &[ZipEntry]) -> Result<Vec<u8>, String> {
+    let index = parse_bgrm(original)?;
+    let default_scale = index.records.first().map_or(1000, |record| record.scale);
+    let mut out = index.header.clone();
+    for entry in entries {
+        let base = entry.name.rsplit('/').next().unwrap_or(&entry.name);
+        if base.len() > 254 {
+            return Err(format!("název {base} je pro BGrm index příliš dlouhý"));
+        }
+        let extension = base.rsplit_once('.').map_or("", |(_, ext)| ext);
+        let scale = index
+            .records
+            .iter()
+            .find(|record| record.name == entry.name)
+            .map_or(default_scale, |record| record.scale);
+        let mut record = Vec::new();
+        for text in [entry.name.as_str(), extension, entry.name.as_str()] {
+            record.push((text.len() + 1) as u8);
+            record.extend_from_slice(text.as_bytes());
+            record.push(0);
+        }
+        record.extend_from_slice(&(entry.bytes.len() as u32).to_be_bytes());
+        record.extend_from_slice(&scale.to_be_bytes());
+        record.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&(record.len() as u16).to_be_bytes());
+        out.extend_from_slice(&record);
+    }
+    let total = (out.len() + 4) as u32;
+    out[6..10].copy_from_slice(&total.to_be_bytes());
+    let inner_crc = crate::dlc_check::crc32_bytes(inner);
+    out[index.inner_crc_offset..index.inner_crc_offset + 4]
+        .copy_from_slice(&inner_crc.to_be_bytes());
+    out[index.count_offset..index.count_offset + 2]
+        .copy_from_slice(&(entries.len() as u16).to_be_bytes());
+    let footer = crate::dlc_check::crc32_bytes(&out);
+    out.extend_from_slice(&footer.to_be_bytes());
+    Ok(out)
 }
 
 /// Je balíček sloučený s původním SystemMenus (obsahuje
@@ -588,23 +725,99 @@ pub fn verify_title_screen_package(package: &[u8], expect_merged: bool) -> Vec<S
             }
         }
     }
+    if expect_merged {
+        // BGrm záznamy musí sedět se skutečným obsahem
+        // vnořeného zipu, jinak klient nové grafiky nenajde.
+        match outer.iter().find(|entry| entry.name == "0") {
+            Some(zero) => match parse_bgrm(&zero.bytes) {
+                Ok(index) => {
+                    let expected: Vec<BgrmRecord> = entries
+                        .iter()
+                        .map(|entry| BgrmRecord {
+                            name: entry.name.clone(),
+                            size: entry.bytes.len() as u32,
+                            scale: index
+                                .records
+                                .iter()
+                                .find(|record| record.name == entry.name)
+                                .map_or(1000, |record| record.scale),
+                        })
+                        .collect();
+                    if index.records != expected {
+                        errors.push("BGrm index nesedí s obsahem vnořeného zipu".to_owned());
+                    }
+                    let inner_crc = u32::from_be_bytes(
+                        zero.bytes[index.inner_crc_offset..index.inner_crc_offset + 4]
+                            .try_into()
+                            .unwrap(),
+                    );
+                    if inner_crc != crate::dlc_check::crc32_bytes(&inner.bytes) {
+                        errors.push("BGrm index má zastaralé CRC vnořeného zipu".to_owned());
+                    }
+                }
+                Err(err) => errors.push(err),
+            },
+            None => errors.push("sloučený balíček nemá položku 0 (BGrm index)".to_owned()),
+        }
+    }
     if expect_merged && package_is_merged(package) != Some(true) {
         errors.push("sloučený balíček neobsahuje login menu původního SystemMenus".to_owned());
     }
     errors
 }
 
+/// Vloží Eden pozadí a logo do původního layoutu title
+/// screenu jako první vrstvy. Původní definice se jinak
+/// nemění: klient v ní hledá skutečné komponenty
+/// (OriginLogin, TapToContinue, UserNameText, větve
+/// IsAnonymously/DLC_Downloader…), které vymyšlený
+/// samostatný layout neměl, takže dál kreslil původní
+/// pozadí z APK. Pozadí/logo v původní definici vůbec
+/// nejsou, proto stačí přidat vrstvy na začátek.
+fn inject_eden_layers(original_mnt: &[u8]) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(original_mnt).ok()?;
+    if text.contains("BSE_EDEN_TitleBackground") {
+        return Some(original_mnt.to_vec());
+    }
+    let (first_line, rest) = text.split_once('\n')?;
+    if !first_line.contains("TitleScreen") {
+        return None;
+    }
+    Some(
+        format!(
+            "{first_line}\n\tStdLayer \"EdenTitleBackground g BSE_EDEN_TitleBackground center\", {{0,0,960,640}}\n\tStdLayer \"EdenTitleLogo g BSE_EDEN_TitleLogo center\", {{230,8,730,116}}\n{rest}"
+        )
+        .into_bytes(),
+    )
+}
+
+/// Doplní mapování Eden grafiky do původních stylů title
+/// screenu; původní fonty a grafika tlačítek zůstanou.
+fn inject_eden_styles(original_mns: &[u8]) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(original_mns).ok()?;
+    if text.contains("BSE_EDEN_TitleBackground") {
+        return Some(original_mns.to_vec());
+    }
+    Some(
+        format!(
+            "{text}\n\tGraphic EdenTitleBackground, BSE_EDEN_TitleBackground.rgb\n\tGraphic EdenTitleLogo, BSE_EDEN_TitleLogo.rgb\n"
+        )
+        .into_bytes(),
+    )
+}
+
 /// Sestaví override balíček SystemMenus: sloučí původní
-/// balíček z DLC (ostatní menu, položka `0` bajt po
-/// bajtu) s title screen komponentami modu. Změny jsou
-/// minimální: pořadí i komprese položek se zachovají,
+/// balíček z DLC (ostatní menu i původní layout title
+/// screenu s vloženým Eden pozadím/logem, BGrm index
+/// regenerovaný pro nový obsah) s grafikou modu. Změny
+/// jsou minimální: pořadí i komprese položek se zachovají,
 /// nahrazené komponenty zůstanou na původní pozici a
 /// nové se přidají na konec. Bez původního balíčku
 /// (nebo při neplatné položce `0`) vrátí fallback jen
 /// s komponentami modu a `merged = false`.
 /// Vrací (balíček, délka vnořeného zipu, sloučeno).
 pub fn build_override_package(original: Option<&[u8]>) -> Result<(Vec<u8>, u64, bool), String> {
-    let title_entries = title_package_entries()?;
+    let mut title_entries = title_package_entries()?;
     let mut outer_entries: Vec<ZipEntry> = Vec::new();
     let mut inner_entries: Vec<ZipEntry> = Vec::new();
     let mut merged = false;
@@ -644,6 +857,28 @@ pub fn build_override_package(original: Option<&[u8]>) -> Result<(Vec<u8>, u64, 
             }
         }
     }
+    // Původní layout/styly title screenu zachovat a Eden
+    // pozadí/logo do nich jen vložit; vymyšlený layout
+    // z modu je jen fallback bez původního balíčku.
+    if merged {
+        for entry in &inner_entries {
+            let base = entry.name.rsplit('/').next().unwrap_or(&entry.name);
+            let injected = if base.eq_ignore_ascii_case("titlescreen.mnt") {
+                inject_eden_layers(&entry.bytes)
+            } else if base.eq_ignore_ascii_case("titlescreen.mns") {
+                inject_eden_styles(&entry.bytes)
+            } else {
+                None
+            };
+            if let Some(bytes) = injected
+                && let Some(slot) = title_entries
+                    .iter_mut()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(base))
+            {
+                slot.1 = bytes;
+            }
+        }
+    }
     // Nahrazené komponenty na původní pozici, nové na konec;
     // ostatní položky beze změny obsahu, pořadí i komprese.
     let mut remaining: Vec<(String, Vec<u8>)> = title_entries;
@@ -670,6 +905,12 @@ pub fn build_override_package(original: Option<&[u8]>) -> Result<(Vec<u8>, u64, 
     }
     let inner = zip_entries_bytes(&inner_entries)?;
     let inner_len = inner.len() as u64;
+    // BGrm index regenerovat pro skutečný obsah: starý
+    // index nové Eden grafiky neuváděl, klient je proto
+    // nenašel a dál kreslil původní title screen.
+    if let Some(zero) = outer_entries.iter_mut().find(|entry| entry.name == "0") {
+        zero.bytes = rebuild_bgrm(&zero.bytes.clone(), &inner, &inner_entries)?;
+    }
     if outer_entries.is_empty() {
         outer_entries.push(ZipEntry {
             name: "1".to_owned(),
@@ -1055,19 +1296,58 @@ mod tests {
         );
     }
 
+    fn fake_bgrm(inner: &[u8], entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+        // Tvar reálného BGrm indexu z DLC balíčků.
+        let mut out = Vec::new();
+        out.extend_from_slice(b"BGrm");
+        out.extend_from_slice(&[3, 2]);
+        out.extend_from_slice(&0u32.to_be_bytes()); // celková velikost
+        out.extend_from_slice(&73u16.to_be_bytes());
+        let package_name = b"systemmenus/1\0";
+        out.extend_from_slice(&(package_name.len() as u16).to_be_bytes());
+        out.extend_from_slice(package_name);
+        out.extend_from_slice(&[0, 1, 0, 8, 2, b'1', 0, 1]);
+        out.extend_from_slice(&crate::dlc_check::crc32_bytes(inner).to_be_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_be_bytes());
+        for (name, bytes) in entries {
+            let extension = name.rsplit_once('.').map_or("", |(_, ext)| ext);
+            let mut record = Vec::new();
+            for text in [name.as_str(), extension, name.as_str()] {
+                record.push((text.len() + 1) as u8);
+                record.extend_from_slice(text.as_bytes());
+                record.push(0);
+            }
+            record.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+            record.extend_from_slice(&1000u16.to_be_bytes());
+            record.extend_from_slice(&0u16.to_be_bytes());
+            out.extend_from_slice(&(record.len() as u16).to_be_bytes());
+            out.extend_from_slice(&record);
+        }
+        let total = (out.len() + 4) as u32;
+        out[6..10].copy_from_slice(&total.to_be_bytes());
+        let footer = crate::dlc_check::crc32_bytes(&out);
+        out.extend_from_slice(&footer.to_be_bytes());
+        out
+    }
+
     fn fake_original_package() -> Vec<u8> {
-        let inner = zip_bytes(&[
-            ("titlescreen.mnt".to_owned(), b"old-layout".to_vec()),
+        let entries = vec![
+            (
+                "titlescreen.mnt".to_owned(),
+                b"StartGroup \"TitleScreen 960 640 resize\"\n\tStartGroup \"OriginLogin b\"\n\tEndGroup\nEndGroup\n"
+                    .to_vec(),
+            ),
+            (
+                "titlescreen.mns".to_owned(),
+                b"WithRootComponent\n\tFont LoginText, eFont_LegalXSBold\n".to_vec(),
+            ),
             ("welcometoorigin.mnt".to_owned(), b"login".to_vec()),
             ("tntcreateaccount.mnt".to_owned(), b"create".to_vec()),
             ("BSE_TITL_Old.rgb".to_owned(), b"old-rgb".to_vec()),
-        ])
-        .unwrap();
-        zip_bytes(&[
-            ("0".to_owned(), b"bgrm-index".to_vec()),
-            ("1".to_owned(), inner),
-        ])
-        .unwrap()
+        ];
+        let inner = zip_bytes(&entries).unwrap();
+        let bgrm = fake_bgrm(&inner, &entries);
+        zip_bytes(&[("0".to_owned(), bgrm), ("1".to_owned(), inner)]).unwrap()
     }
 
     #[test]
@@ -1076,12 +1356,17 @@ mod tests {
         let (package, _inner_len, merged) = build_override_package(Some(&original)).unwrap();
         assert!(merged);
         let outer = read_zip_entries(&package).unwrap();
-        // Položka 0 (BGrm index) se převzala.
+        // Položka 0 (BGrm index) se regenerovala pro nový
+        // obsah včetně Eden grafik, jinak by je klient
+        // v balíčku nenašel.
+        let zero = outer.iter().find(|(name, _)| name == "0").unwrap();
+        let bgrm = parse_bgrm(&zero.1).unwrap();
         assert!(
-            outer
+            bgrm.records
                 .iter()
-                .any(|(name, bytes)| name == "0" && bytes == b"bgrm-index")
+                .any(|record| record.name == "BSE_EDEN_TitleBackground.rgb")
         );
+        assert!(verify_title_screen_package(&package, true).is_empty());
         let inner_bytes = outer
             .iter()
             .find(|(name, _)| name == "1")
@@ -1093,13 +1378,24 @@ mod tests {
         assert!(names.contains(&"welcometoorigin.mnt"), "{names:?}");
         assert!(names.contains(&"tntcreateaccount.mnt"), "{names:?}");
         assert!(names.contains(&"BSE_TITL_Old.rgb"), "{names:?}");
-        // Title screen je nový z modu, starý layout zmizel.
+        // Původní layout zůstal (klient v něm hledá
+        // skutečné komponenty) a Eden pozadí/logo jsou
+        // v něm vložené jako první vrstvy.
         let layout = inner
             .iter()
             .find(|(name, _)| name == "titlescreen.mnt")
-            .map(|(_, bytes)| bytes.clone())
+            .map(|(_, bytes)| String::from_utf8(bytes.clone()).unwrap())
             .unwrap();
-        assert_eq!(layout, TITLESCREEN_MNT.as_bytes());
+        assert!(layout.contains("OriginLogin"), "{layout}");
+        assert!(layout.contains("BSE_EDEN_TitleBackground"), "{layout}");
+        assert!(layout.contains("BSE_EDEN_TitleLogo"), "{layout}");
+        let styles = inner
+            .iter()
+            .find(|(name, _)| name == "titlescreen.mns")
+            .map(|(_, bytes)| String::from_utf8(bytes.clone()).unwrap())
+            .unwrap();
+        assert!(styles.contains("LoginText"), "{styles}");
+        assert!(styles.contains("EdenTitleBackground"), "{styles}");
         assert!(names.contains(&"BSE_EDEN_TitleBackground.rgb"));
         // Bez původního balíčku fallback jen s komponentami.
         let (package, _, merged) = build_override_package(None).unwrap();
@@ -1181,7 +1477,14 @@ mod tests {
         assert!(
             xml.contains(&format!(
                 "IndexFileCRC val=\"{}\"",
-                crate::dlc_check::crc32_bytes(b"bgrm-index")
+                crate::dlc_check::crc32_bytes(
+                    &read_zip_entries(&package.bytes)
+                        .unwrap()
+                        .iter()
+                        .find(|(name, _)| name == "0")
+                        .unwrap()
+                        .1,
+                )
             )),
             "{xml}"
         );
@@ -1599,14 +1902,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
-    fn merge_preserves_entry0_order_and_rejects_empty_bgrm() {
+    fn merge_regenerates_bgrm_and_rejects_empty_bgrm() {
         let original = fake_original_package();
         let (package, _, merged) = build_override_package(Some(&original)).unwrap();
         assert!(merged);
         assert_eq!(package_is_merged(&package), Some(true));
         let outer = read_zip_entry_list(&package).unwrap();
         assert_eq!(outer[0].name, "0");
-        assert_eq!(outer[0].bytes, b"bgrm-index");
+        // BGrm se regeneruje pro nový obsah, pořadí 0/1 zůstává.
+        assert!(parse_bgrm(&outer[0].bytes).is_ok());
+        assert_ne!(outer[0].bytes, b"bgrm-index");
         assert_eq!(outer[1].name, "1");
         // Prázdná položka 0 = fallback, ne sloučený balíček.
         let inner = zip_bytes(&[("welcometoorigin.mnt".to_owned(), b"login".to_vec())]).unwrap();

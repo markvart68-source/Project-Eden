@@ -23,6 +23,18 @@ pod tlačítkem v admin i user dashboardu.
 
 ### Fixed
 
+- Mods: the Eden title screen now actually replaces the
+  original artwork. The merge keeps the original
+  `titlescreen.mnt`/`.mns` (the client looks up the real
+  OriginLogin/TapToContinue/UserNameText components and
+  IsAnonymously/DLC_Downloader branches in them, which
+  the invented standalone layout did not have) and only
+  injects the Eden background/logo as the first layers.
+  Entry `0` (the BGrm index) is parsed and regenerated
+  for the actual nested-zip contents, because the old
+  index did not list the new Eden artwork and the client
+  therefore could not find it in the package and kept
+  drawing the original title screen.
 - Mods: override DLC indexes now write `IndexFileCRC`
   as the CRC32 of outer-zip entry `0` (the original
   index convention) instead of the whole merged
@@ -30,9 +42,8 @@ pod tlačítkem v admin i user dashboardu.
   reject the merged SystemMenus package as
   `DLC mismatch` against index r497432 on a clean
   install and crash repeatedly (bugreport 2027-01-02);
-  the merged package preserves entry `0` byte for
-  byte, so the CRC and original signature stay
-  consistent.
+  the regenerated BGrm index has its own CRC and the
+  index override carries exactly that.
 - Mods: SystemMenus discovery now serves the merged
   title screen package only on the highest-priority
   missing index path, handled missing-package state is

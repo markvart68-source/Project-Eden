@@ -118,14 +118,21 @@ zapečené do pozadí, vykresluje je klient dynamicky.
 
 Override balíček se při instalaci/obnově **sloučí
 s původním balíčkem SystemMenus z DLC složky**: ostatní
-menu (login, vytvoření účtu) zůstanou, nahradí se jen
-title screen komponenty a položka `0` (BGrm index) se
-převezme bajt po bajtu. Položka `0` se validuje (právě
-jedna, neprázdná; formát BGrm se neparsuje ani
-neregeneruje) a merge minimalizuje změny: pořadí
-i komprese položek se zachovají, nahrazené komponenty
-zůstanou na původní pozici. Neplatná položka `0`
-znamená fallback bez ostatních menu. Ke sloučení se použije balíček, který v DLC
+menu (login, vytvoření účtu) i původní
+`titlescreen.mnt`/`.mns` zůstanou: klient v nich hledá
+skutečné komponenty (OriginLogin, TapToContinue,
+UserNameText, větve IsAnonymously/DLC_Downloader), které
+vymyšlený samostatný layout neměl, takže dál kreslil
+původní pozadí. Eden pozadí a logo se do původní
+definice jen vloží jako první vrstvy a mapování grafiky
+do stylů. Položka `0` (BGrm index) se parsuje
+(včetně CRC patičky) a regeneruje pro skutečný obsah
+vnořeného zipu: starý index nové Eden grafiky neuváděl,
+klient je proto v balíčku nenašel. Merge jinak
+minimalizuje změny: pořadí i komprese položek se
+zachovají, nahrazené komponenty zůstanou na původní
+pozici. Neplatná položka `0` znamená fallback bez
+ostatních menu. Ke sloučení se použije balíček, který v DLC
 fyzicky existuje: když nejnovější index odkazuje na
 chybějící balíček, sloučí se nejnovější existující
 revize a tentýž sloučený balíček se servíruje i na
@@ -142,8 +149,8 @@ aby si klient s cache balíček stáhl znovu a přijal ho.
 CRC32 celého sloučeného souboru klient při čisté
 instalaci odmítl jako `DLC mismatch` vůči indexu
 r497432 (bugreport 2027-01-02, opakované nativní pády);
-sloučený balíček položku `0` zachovává bajt po bajtu,
-takže CRC i původní `IndexFileSig` zůstanou konzistentní. Když žádný DLC index SystemMenus
+regenerovaný BGrm index má vlastní CRC a override index
+uvádí právě je, podpis zůstává původní. Když žádný DLC index SystemMenus
 neuvádí, ke sloučení se použije nejvyšší revize na
 disku, override indexy nevzniknou (není co přepsat,
 původní indexy chodí beze změny) a sloučený balíček se
@@ -275,7 +282,18 @@ separately in the dashboard and that choice is remembered
 (opt-out marker), so re-enabling mods does not turn it
 back on. Its SystemMenus override package is merged with
 the original package from the DLC folder (login and
-account creation menus are kept, entry `0` preserved).
+account creation menus and the original
+`titlescreen.mnt`/`.mns` are kept: the client looks up
+the real components (OriginLogin, TapToContinue,
+UserNameText, IsAnonymously/DLC_Downloader branches) in
+them, which an invented standalone layout did not have,
+so it kept drawing the original background. The Eden
+background and logo are only injected as the first
+layers, with their graphic mappings added to the styles.
+Entry `0` (the BGrm index) is parsed, including its CRC
+footer, and regenerated for the actual nested-zip
+contents: the old index did not list the new Eden
+artwork, so the client could not find it in the package).
 The merge uses a package that physically exists in the
 DLC: when the newest index points at a missing package,
 the newest existing revision is merged and the same
@@ -290,9 +308,9 @@ KB, the CRC32 of outer-zip entry `0` in `IndexFileCRC`
 accepts the override. The CRC32 of the whole merged
 file made the client reject the package as
 `DLC mismatch` on a clean install (bugreport
-2027-01-02); the merged package preserves entry `0`
-byte for byte, so the CRC and original signature stay
-consistent. When no
+2027-01-02); the regenerated BGrm index has its own CRC
+and the index override carries exactly that, with the
+original signature kept. When no
 DLC index lists SystemMenus at all, the highest revision
 on disk is merged, no index overrides are generated
 (original indexes are served unchanged) and the merged
