@@ -484,3 +484,31 @@ fn precache_warms_own_town_friends_and_dlc_index() {
     }
     assert!(fixture.state.town_viewer_dlc.ready().is_some());
 }
+
+#[test]
+fn startup_precache_warms_towns_and_friend_summaries() {
+    let fixture = fixture(|_| {});
+    assert!(fixture.state.town_cache.is_empty());
+    let (warmed, total) = fixture.state.precache_towns_at_startup();
+    assert_eq!((warmed, total), (2, 2));
+    assert_eq!(fixture.state.town_cache.len(), 2);
+}
+
+#[test]
+fn startup_precache_reads_dlc_indexes() {
+    let fixture = fixture(|_| {});
+    let dlc_dir = fixture.state.config.dlc_directory.clone();
+    std::fs::create_dir_all(dlc_dir.join("dlc")).unwrap();
+    std::fs::write(
+        dlc_dir.join("DLCIndex-Main.xml"),
+        "<DlcIndex><Package><FileName val=\"Main:Package-1.zip\" /></Package></DlcIndex>",
+    )
+    .unwrap();
+    std::fs::write(
+        dlc_dir.join("dlc/DLCIndex-v4_69-r497432.xml"),
+        "<DlcIndex><Package><FileName val=\"Main:Package-2.zip\" /></Package>         <Package><FileName val=\"Main:Package-3.zip\" /></Package></DlcIndex>",
+    )
+    .unwrap();
+    let (indexes, packages) = fixture.state.precache_dlc_indexes();
+    assert_eq!((indexes, packages), (2, 3));
+}

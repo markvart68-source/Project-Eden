@@ -5,7 +5,9 @@
 ### Fixed
 
 - Pre-cache now actually pre-caches: the DLC sprite index
-  starts in the background at server startup and after
+  starts in the background at server startup (together
+  with town/friend-summary and DLC index
+  (manifest + versioned indexes) warm-up) and after
   game login instead of only when the town viewer is first
   opened, login also pre-computes friendData summaries for
   accepted friends (not just the player's own town), town

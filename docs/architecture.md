@@ -99,8 +99,8 @@ Technický přehled struktury serveru, modulů a provozních částí. Uživatel
   (`friend_data_cache_hits_total`/`_misses_total`).
   Pre-cache: po úspěšném přihlášení do hry se na pozadí
   zahřeje město hráče i souhrny přijatých přátel a spustí
-  se indexace DLC spritů (ta běží i hned po startu
-  serveru), aby první GET protoland/friendData ani první
+  se indexace DLC spritů (ta i předehřátí měst a
+  souhrnů běží i hned po startu serveru), aby první GET protoland/friendData ani první
   otevření town vieweru nemusely čekat na disk/dekódování/
   indexaci; přihlášení to nezdržuje, cesty měst se
   resolvují přes adresář hráče (zastaralá `LandSavePath`

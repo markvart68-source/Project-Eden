@@ -192,6 +192,23 @@ async fn run_server() -> anyhow::Result<()> {
     // ne až při prvním otevření town vieweru.
     let dlc_precache = state.precache_dlc_index();
     tracing::info!(state = dlc_precache.state, "pre-cache DLC indexu spuštěna");
+    // Předehřátí měst a souhrnů přátel při startu na
+    // pozadí; listening ani start na něj nečekají.
+    {
+        let precache_state = state.clone();
+        tokio::task::spawn_blocking(move || {
+            let (warmed, total) = precache_state.precache_towns_at_startup();
+            tracing::info!(
+                warmed,
+                total,
+                cache_entries = precache_state.town_cache.len(),
+                cache_bytes = precache_state.town_cache.bytes(),
+                "pre-cache měst při startu hotová"
+            );
+            let (indexes, packages) = precache_state.precache_dlc_indexes();
+            tracing::info!(indexes, packages, "pre-cache DLC indexů při startu hotová");
+        });
+    }
     project_eden::integrity::spawn(
         Arc::clone(&state.db),
         state.config.data_directory.clone(),
