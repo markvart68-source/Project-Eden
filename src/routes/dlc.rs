@@ -758,6 +758,22 @@ fn manifest_package(root: &Path, relative: &Path) -> Option<crate::dlc_check::Ma
         .cloned()
 }
 
+/// Pre-cache DLC indexů při startu: naparsuje manifest
+/// `DLCIndex-Main.xml` do cache (jinak se parsoval až při
+/// prvním DLC balíčku) a přečte/naparsuje všechny indexy
+/// v kořeni DLC i podsložce `dlc/` (hlavní i verzované
+/// `DLCIndex-v…zip`), takže jsou v OS cache a první
+/// požadavky klienta na indexy nejdou na studený disk.
+/// Jen čtení, nic se nemění; vrací (indexů, balíčků).
+pub(crate) fn precache_dlc_indexes(root: &Path) -> (usize, usize) {
+    // Naplnění MANIFEST_CACHE; výsledek pro neexistující
+    // balíček je None, ale manifest je naparsovaný.
+    let _ = manifest_package(root, Path::new("__precache__.zip"));
+    let indexes = crate::dlc_tools::read_dlc_indexes(root);
+    let packages = indexes.iter().map(|index| index.packages.len()).sum();
+    (indexes.len(), packages)
+}
+
 /// Sedí bajty s velikostí a CRC32 z manifestu (co manifest uvádí)?
 fn package_matches(package: &crate::dlc_check::ManifestPackage, bytes: &[u8]) -> bool {
     package.size.is_none_or(|size| size == bytes.len() as u64)

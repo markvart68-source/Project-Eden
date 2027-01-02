@@ -1,6 +1,27 @@
 # Changelog
 
-## Unreleased
+## v0.1.0-beta.1 — 2027-01-02
+
+První beta: z dev buildu f6eb258 oprava pre-cache DLC,
+přátel a města včetně předehřívání při startu serveru
+a DLC indexů. Navazuje na alpha.36 (kompletní
+odstranění módů a bezpečné zrychlení výchozí zapnuté).
+
+### Fixed
+
+- Pre-cache now actually pre-caches: the DLC sprite index
+  starts in the background at server startup (together
+  with town/friend-summary and DLC index
+  (manifest + versioned indexes) warm-up) and after
+  game login instead of only when the town viewer is first
+  opened, login also pre-computes friendData summaries for
+  accepted friends (not just the player's own town), town
+  and friend paths resolve through the player-folder
+  resolver so a stale `LandSavePath` after the
+  `<email>--<mayhemId>` folder rename no longer silently
+  misses, and friend summaries live 30 minutes (still
+  invalidated with the town bytes) so they survive a long
+  client DLC download after login.
 
 ## v0.1.0-alpha.36 — 2027-01-02
 

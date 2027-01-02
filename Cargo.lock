@@ -1857,7 +1857,7 @@ dependencies = [
 
 [[package]]
 name = "project-eden"
-version = "0.1.0-alpha.36"
+version = "0.1.0-beta.1"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1906,7 +1906,7 @@ dependencies = [
 
 [[package]]
 name = "project-eden-apk-patcher"
-version = "0.1.0-alpha.36"
+version = "0.1.0-beta.1"
 dependencies = [
  "aes",
  "cbc",

@@ -39,10 +39,14 @@ use std::time::{Duration, Instant, SystemTime};
 /// posledního hraní z účtu dělá dál volající, protože
 /// závisí na aktuálním záznamu uživatele, ne na městě.
 /// Expirace dekódovaného souhrnu pro friendData.
-/// Krátká, aby souhrn nemohl zastarat ani při změně
-/// souboru, kterou stat nepozná; přepočet je jedno
-/// dekódování města, ne celé seznamy přátel naráz.
-pub const FRIEND_SUMMARY_TTL: Duration = Duration::from_secs(60);
+/// Souhrn je svázaný s konkrétními bajty města a každé
+/// čtení ověřuje mtime/velikost souboru, takže delší
+/// TTL nezastará při běžném uložení ani ruční editaci.
+/// 30 minut je potřeba pro pre-cache při přihlášení:
+/// klient mezitím může dlouho stahovat DLC a původních
+/// 60 s souhrnům vypršelo dřív, než si o friendData
+/// vůbec řekl.
+pub const FRIEND_SUMMARY_TTL: Duration = Duration::from_secs(30 * 60);
 
 pub struct FriendSummary {
     pub friend_data: Option<crate::proto::data::land_message::FriendData>,

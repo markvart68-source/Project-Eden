@@ -11,24 +11,24 @@ Technical and developer documentation lives in [`docs/`](docs/README.md).
 The GitHub Wiki is a landing page for operators, players and developers
 and links into `docs/`, the versioned source of truth.
 
-## Alpha release v0.1.0-alpha.36
+## Beta release v0.1.0-beta.1
 
-The current alpha (2 Jan 2027) is compiled and packaged for Windows and
+The current beta (2 Jan 2027) is compiled and packaged for Windows and
 Ubuntu, with no need to install Rust:
 
-- `Project-Eden-v0.1.0-alpha.36-windows-x64.zip` – unzip and double-click
+- `Project-Eden-v0.1.0-beta.1-windows-x64.zip` – unzip and double-click
   `Project-Eden.exe`; the dashboard opens in your browser.
-- `Project-Eden-v0.1.0-alpha.36-ubuntu-x64.tar.gz` – unzip and run
+- `Project-Eden-v0.1.0-beta.1-ubuntu-x64.tar.gz` – unzip and run
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – package checksums.
 - `sbom-server.cdx.json` and `sbom-launcher.cdx.json` – SBOM files;
   packages and SBOMs carry GitHub build-provenance attestation.
 
 Packages are in Releases:
-[v0.1.0-alpha.36](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.36).
+[v0.1.0-beta.1](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-beta.1).
 Changes and known limitations are in [CHANGELOG.md](CHANGELOG.md).
 
-New in alpha.36: mods are removed completely, including DLC overwrite and endpoint moding, and DLC is always served as the original; the safe speedups are on by default (raw protoland, SQLite read pool, shared HTTP client, prepare_cached) and the town viewer is a subpage behind a button in both dashboards. Alpha.35 before it fixed title screen mod warnings and package verification. Alpha.34 before it brought the town viewer sprite fix in the admin and user dashboards (the town reloads itself while DLC indexing runs and sprites appear without a manual refresh). Alpha.33 before it brought mobile dashboards and a simple mode for the user dashboard, player folders `data/<email>--<mayhemId>/`, EU legal templates for public mode, an event restore checklist and tutorial softlock checks, safe town load/save speedups, the TSTO generateCode partner mode with the team name from config, and mods hardening (atomic package + index groups, loop breaker and a truthful Mods dashboard). Alpha.32 before it fixed duplicate friends: friends no longer show twice in game as neighbors and Origin Friends not in game at the same time, and the avatar binds to the neighbor. Alpha.31 before it brought seven batches of findings from
+New in beta.1: pre-cache for DLC, friends and towns now actually warms up at server startup and after game login (DLC indexes including versioned ones, the player town and friend summaries, paths through the player-folder resolver, friend summaries valid for 30 minutes). Alpha.36 before it: mods are removed completely, including DLC overwrite and endpoint moding, and DLC is always served as the original; the safe speedups are on by default (raw protoland, SQLite read pool, shared HTTP client, prepare_cached) and the town viewer is a subpage behind a button in both dashboards. Alpha.35 before it fixed title screen mod warnings and package verification. Alpha.34 before it brought the town viewer sprite fix in the admin and user dashboards (the town reloads itself while DLC indexing runs and sprites appear without a manual refresh). Alpha.33 before it brought mobile dashboards and a simple mode for the user dashboard, player folders `data/<email>--<mayhemId>/`, EU legal templates for public mode, an event restore checklist and tutorial softlock checks, safe town load/save speedups, the TSTO generateCode partner mode with the team name from config, and mods hardening (atomic package + index groups, loop breaker and a truthful Mods dashboard). Alpha.32 before it fixed duplicate friends: friends no longer show twice in game as neighbors and Origin Friends not in game at the same time, and the avatar binds to the neighbor. Alpha.31 before it brought seven batches of findings from
 client analysis and operations. Quick wins (custom
 config aliases, empty offers, telemetrylog and an
 unknown-path overview with last-seen times),

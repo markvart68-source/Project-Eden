@@ -142,13 +142,17 @@ fn friend_data_for(
     // Dekódovaný souhrn z town cache (dávka 5): seznam
     // přátel nedekóduje celá města při každém požadavku.
     // Souhrn se invaliduje spolu s městem v cache.
-    let summary = land_save_path
-        .filter(|path| !path.is_empty())
-        .and_then(|path| {
-            state
-                .town_cache
-                .friend_summary(mayhem_id, std::path::Path::new(path))
-        });
+    // Uložená cesta může být zastaralá po přejmenování
+    // složky hráče na <email>--<mayhemId>; bez resolveru
+    // pre-cache i friendData četly neexistující soubor a
+    // souhrn se nikdy nepředpočítal.
+    let summary = crate::mayhem_id::resolve_player_file(
+        &state.config.data_directory,
+        mayhem_id,
+        "land",
+        land_save_path,
+    )
+    .and_then(|path| state.town_cache.friend_summary(mayhem_id, &path));
     let land_level = summary.as_ref().and_then(|summary| summary.land_level);
     let mut friend_data = summary
         .and_then(|summary| summary.friend_data.clone())

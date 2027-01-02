@@ -235,6 +235,85 @@ impl AppState {
         self.config_path = Arc::new(path);
         self
     }
+
+    /// Předem spustí indexaci DLC spritů na pozadí.
+    /// Dřív se indexace rozbíhala až při prvním otevření
+    /// town vieweru / herních dat, takže „pre-cache“ po
+    /// startu ani po přihlášení fakticky neexistovala a
+    /// první zobrazení vždy čekalo na indexaci. Volání je
+    /// idempotentní: běžící/hotová indexace se znovu
+    /// nespouští a start ani přihlášení na ni nečekají.
+    /// Předehřeje města a souhrny přátel při startu
+    /// serveru (volá se na pozadí, start neblokuje).
+    /// Dřív se města zahřívala až po přihlášení hráče a
+    /// souhrny přátel až při prvním friendData, takže po
+    /// restartu byla cache studená. Zahřívá se jen do
+    /// limitu town cache, aby start u velkého serveru
+    /// nevyhazoval právě načtená města LRU evikcí; disk
+    /// zůstává zdrojem pravdy a zastaralé cesty se
+    /// resolvují přes adresář hráče. Vrací
+    /// (zahřátá města, hráči celkem).
+    pub fn precache_towns_at_startup(&self) -> (usize, usize) {
+        if !self.town_cache.enabled() {
+            return (0, 0);
+        }
+        let Ok(records) = self.db.player_folder_records() else {
+            return (0, 0);
+        };
+        let limit = self.config.town_cache_mb.saturating_mul(1024 * 1024);
+        let mut warmed = 0;
+        for record in &records {
+            let Some(path) = crate::mayhem_id::resolve_player_file(
+                &self.config.data_directory,
+                &record.mayhem_id,
+                "land",
+                record.land_save_path.as_deref(),
+            ) else {
+                continue;
+            };
+            let Ok(metadata) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if metadata.len() == 0
+                || (warmed > 0 && self.town_cache.bytes().saturating_add(metadata.len()) > limit)
+            {
+                continue;
+            }
+            if self.town_cache.warm(&record.mayhem_id, &path) {
+                warmed += 1;
+                let _ = self.town_cache.friend_summary(&record.mayhem_id, &path);
+            }
+        }
+        (warmed, records.len())
+    }
+
+    /// Pre-cache DLC indexů (manifest + hlavní/verzované
+    /// indexy) při startu; viz
+    /// `routes::dlc::precache_dlc_indexes`. Vrací
+    /// (indexů, balíčků), při vypnutém lokálním DLC (0, 0).
+    pub fn precache_dlc_indexes(&self) -> (usize, usize) {
+        if !self.config.serve_dlcs_locally {
+            return (0, 0);
+        }
+        crate::routes::dlc::precache_dlc_indexes(&self.config.dlc_directory)
+    }
+
+    pub fn precache_dlc_index(&self) -> crate::town_viewer_dlc::DlcIndexStatus {
+        if !self.config.town_viewer_dlc_enabled {
+            return crate::town_viewer_dlc::DlcIndexStatus::disabled();
+        }
+        let supplied = self
+            .town_viewer_assets
+            .catalog(&self.config.town_viewer_assets_dir);
+        let extra = self
+            .town_viewer_guard
+            .catalog_stems(&supplied.version, supplied.catalog.as_deref());
+        self.town_viewer_dlc.ensure_background(
+            &self.config.dlc_directory,
+            &self.config.town_viewer_cache_dir,
+            &extra,
+        )
+    }
 }
 
 /// Migrace adresáře jednoho hráče na
