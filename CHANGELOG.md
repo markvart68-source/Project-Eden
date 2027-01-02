@@ -2,10 +2,12 @@
 
 ## Unreleased
 
-Dev build 2027-01-02 (fad3481) z větve dev: oprava
-DLC mismatch SystemMenus v módech; předchozí dev
-build (018d3b6) přinesl town viewer jako podstránku
-pod tlačítkem v admin i user dashboardu.
+Dev build 2027-01-02 (a237b3f) z větve dev: oprava
+title screenu (původní layout, regenerace BGrm);
+předchozí dev build (fad3481) opravil DLC mismatch
+SystemMenus v módech a (018d3b6) přinesl town viewer
+jako podstránku pod tlačítkem v admin i user
+dashboardu.
 
 ### Changed
 
