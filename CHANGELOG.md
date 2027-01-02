@@ -35,6 +35,22 @@ startu serveru a DLC indexů.
   `ExtraLandMessage.pushNotification` are now counted in
   diagnostics (`pushNotification`/`requested`) without
   storing recipient, template or message.
+- Town files with the `.pb` extension are now accepted
+  everywhere a `.land` town can be imported (admin
+  dashboard, user dashboard and the public upload form):
+  both extensions carry the same raw protobuf
+  `LandMessage`, so a `.pb` export from another server
+  imports unchanged and is stored internally as `.land`
+  as before. Town export can also produce `.pb`
+  (`exportTown?format=pb` in the user dashboard, the
+  `.pb` link next to each player in the admin dashboard),
+  the town analyzer/softlock CLI accepts a `.pb` path,
+  and the importer also finds `<mayhemId>.pb` in a source
+  data folder when no `.land` file exists. Town upload in
+  both dashboards and the public form now shows an upload
+  status line (file name, size and progress percent while
+  uploading, then done/failed with the server reply) and
+  disables the file picker until the upload finishes.
 
 ## v0.1.0-alpha.36 — 2027-01-02
 

@@ -396,10 +396,18 @@ fn town_file(
     land_save_path: Option<&str>,
 ) -> Option<PathBuf> {
     if avatar::safe_mayhem_id(mayhem_id) {
-        let standard = crate::mayhem_id::player_file(data_root, mayhem_id, "land")
-            .unwrap_or_else(|| data_root.join(mayhem_id).join(format!("{mayhem_id}.land")));
-        if let Some(path) = inside_source(source, &standard) {
-            return Some(path);
+        // Interní jméno je `<mayhemId>.land`; zdroj z jiného
+        // serveru může mít stejný raw LandMessage jako `.pb`.
+        for extension in ["land", "pb"] {
+            let standard = crate::mayhem_id::player_file(data_root, mayhem_id, extension)
+                .unwrap_or_else(|| {
+                    data_root
+                        .join(mayhem_id)
+                        .join(format!("{mayhem_id}.{extension}"))
+                });
+            if let Some(path) = inside_source(source, &standard) {
+                return Some(path);
+            }
         }
     }
     // LandSavePath z cizí DB je nedůvěryhodná: přijme se jen

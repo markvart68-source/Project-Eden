@@ -54,9 +54,9 @@ use super::common::{blocking, now_secs};
 use super::dashboard::{AdminIdentity, audit, cookie_secure_suffix, cookie_value};
 use super::dashboard_api::{
     TownViewerBusy, apply_currency_update, apply_town_editor_update, apply_town_history_restore,
-    currency_balances, export_town_file, read_town_upload, town_editor_state, town_history_state,
-    town_layout_json, town_viewer_busy_response, town_viewer_rate_limited_response,
-    town_viewer_summary, write_town_file,
+    currency_balances, export_town_file_as, read_town_upload, town_editor_state,
+    town_history_state, town_layout_json, town_viewer_busy_response,
+    town_viewer_rate_limited_response, town_viewer_summary, write_town_file,
 };
 use super::dashboard_ui::Ui;
 use crate::app::AppState;
@@ -1025,7 +1025,17 @@ async fn upload_town(
     .await
 }
 
-async fn export_town(State(state): State<AppState>, headers: HeaderMap) -> Response {
+#[derive(serde::Deserialize)]
+struct ExportTownQuery {
+    format: Option<String>,
+}
+
+async fn export_town(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ExportTownQuery>,
+) -> Response {
+    let format = query.format;
     blocking(move || {
         let Some(user) = user_from_cookie(&state, &headers) else {
             return (StatusCode::BAD_REQUEST, "No user found with that token").into_response();
@@ -1037,7 +1047,7 @@ async fn export_town(State(state): State<AppState>, headers: HeaderMap) -> Respo
             "land",
             user.land_save_path.as_deref(),
         ) {
-            Some(path) => export_town_file(&state, &mayhem_id, &path),
+            Some(path) => export_town_file_as(&state, &mayhem_id, &path, format.as_deref()),
             None => (StatusCode::INTERNAL_SERVER_ERROR, "Land not found").into_response(),
         }
     })

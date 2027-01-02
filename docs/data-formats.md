@@ -23,6 +23,16 @@ v původní složce. Server složku hráče vždy najde podle
 přípony `--<mayhemId>`, takže i nepřejmenovaná nebo ručně
 přejmenovaná složka dál funguje.
 
+Soubor města z jiného serveru může mít příponu `.pb`
+místo `.land` – obojí je stejný raw protobuf
+`LandMessage`. Import v admin dashboardu, user
+dashboardu i veřejném uploadu přijímá `.land` i `.pb`
+a interně město vždy ukládá jako `<mayhemId>.land`;
+export umí obě přípony (`?format=pb` u exportu města),
+analyzátor (`town analyze`/`town softlock`) přijme
+cestu k `.pb` souboru a importér z cizí datové složky
+najde i `<mayhemId>.pb`, když `.land` chybí.
+
 ## Donuty (donuts.txt)
 
 Zůstatek donutů každého hráče je v čitelném souboru

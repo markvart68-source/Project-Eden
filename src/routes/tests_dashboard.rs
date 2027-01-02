@@ -267,6 +267,14 @@ fn valid_town(id: &str) -> Vec<u8> {
 }
 
 fn multipart_body(fields: &[(&str, &str)], town: Option<&[u8]>) -> (String, Vec<u8>) {
+    multipart_body_named(fields, town, "town.land")
+}
+
+fn multipart_body_named(
+    fields: &[(&str, &str)],
+    town: Option<&[u8]>,
+    filename: &str,
+) -> (String, Vec<u8>) {
     let boundary = "----gsr-dashboard-test-boundary";
     let mut body = Vec::new();
     for (name, value) in fields {
@@ -280,7 +288,7 @@ fn multipart_body(fields: &[(&str, &str)], town: Option<&[u8]>) -> (String, Vec<
     if let Some(town) = town {
         body.extend_from_slice(
             format!(
-                "--{boundary}\r\nContent-Disposition: form-data; name=\"town\"; filename=\"town.land\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"town\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
             )
             .as_bytes(),
         );
@@ -965,6 +973,25 @@ async fn user_dashboard_account_and_town_flow() {
     .await;
     assert_eq!(response.status, StatusCode::OK);
     assert_eq!(response.body, lisa_town);
+
+    // Export jako .pb: stejné bajty, jen jiná přípona.
+    let response = call(
+        &fx.app,
+        "GET",
+        "/userdash/api/exportTown?format=pb",
+        &auth,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.body, lisa_town);
+    assert_eq!(
+        response
+            .headers
+            .get(header::CONTENT_DISPOSITION)
+            .and_then(|value| value.to_str().ok()),
+        Some("attachment; filename=\"town.pb\"")
+    );
 
     let response = call_json(&fx.app, "POST", "/userdash/api/logout", &auth, json!({})).await;
     assert_eq!(response.text(), "Logged you out");
@@ -2141,6 +2168,25 @@ async fn town_import_validates_and_backs_up_original() {
     assert_eq!(backups.len(), 1, "{backups:?}");
     assert_eq!(std::fs::read(&backups[0]).unwrap(), b"homer-town");
 
+    // Stejný raw LandMessage s příponou .pb (export z jiného
+    // serveru) se importuje stejně a uloží se jako .land.
+    let pb_town = valid_town("111-imported-pb");
+    let (content_type, multipart) =
+        multipart_body_named(&[("mayhemId", "111")], Some(&pb_town), "town.pb");
+    let response = call(
+        &fx.app,
+        "POST",
+        "/dashboard/api/savefiles/upload",
+        &[
+            ("cookie", cookie.as_str()),
+            ("content-type", content_type.as_str()),
+        ],
+        multipart,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(std::fs::read(&land_path).unwrap(), pb_town);
+
     // User dashboard import sdílí validaci: neplatný soubor
     // odmítne a město hráče nezmění.
     let user = user_cookie(&fx.app, "homer@example.test").await;
@@ -2162,7 +2208,7 @@ async fn town_import_validates_and_backs_up_original() {
         "{}",
         response.text()
     );
-    assert_eq!(std::fs::read(&land_path).unwrap(), new_town);
+    assert_eq!(std::fs::read(&land_path).unwrap(), pb_town);
 }
 
 #[tokio::test]

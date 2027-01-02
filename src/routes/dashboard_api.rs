@@ -2888,7 +2888,8 @@ pub async fn read_town_upload(
 }
 
 /// Ověří importované město: neprázdné a dekódovatelné jako
-/// protobuf `LandMessage` (formát exportu z originálu).
+/// protobuf `LandMessage` (formát exportu z originálu;
+/// přípona `.land` i `.pb` je stejný raw obsah).
 /// Neplatný soubor se odmítne dřív, než se cokoli přepíše.
 pub fn validate_town_bytes(bytes: &[u8]) -> Result<(), Response> {
     if bytes.is_empty() {
@@ -2964,15 +2965,34 @@ pub fn write_town_file(
 }
 
 pub fn export_town_file(state: &AppState, mayhem_id: &str, path: &Path) -> Response {
+    export_town_file_as(state, mayhem_id, path, None)
+}
+
+/// Export města jako `.land` (výchozí) nebo `.pb`
+/// (`format=pb`): obojí je stejný raw protobuf
+/// `LandMessage`, liší se jen přípona souboru, aby šlo
+/// město přenést i na servery/nástroje používající `.pb`.
+/// Neznámý formát se bere jako `.land`.
+pub fn export_town_file_as(
+    state: &AppState,
+    mayhem_id: &str,
+    path: &Path,
+    format: Option<&str>,
+) -> Response {
+    let extension = if format.is_some_and(|f| f.eq_ignore_ascii_case("pb")) {
+        "pb"
+    } else {
+        "land"
+    };
     // Cache při miss čte z disku, takže chyba = město chybí.
     match state.town_cache.read(mayhem_id, path) {
         Ok(bytes) => (
             StatusCode::OK,
             [
-                (header::CONTENT_TYPE, "application/octet-stream"),
+                (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
                 (
                     header::CONTENT_DISPOSITION,
-                    "attachment; filename=\"town.land\"",
+                    format!("attachment; filename=\"town.{extension}\""),
                 ),
             ],
             bytes.to_vec(),
@@ -3045,6 +3065,7 @@ async fn savefiles_upload(
 struct MayhemQuery {
     #[serde(rename = "mayhemId")]
     mayhem_id: Option<String>,
+    format: Option<String>,
 }
 
 async fn savefiles_export(
@@ -3059,6 +3080,7 @@ async fn savefiles_export(
     let Some(mayhem_id) = query.mayhem_id else {
         return (StatusCode::BAD_REQUEST, "No user found with that token").into_response();
     };
+    let format = query.format;
     blocking(move || {
         let user = match state.db.user_by_mayhem_id(&mayhem_id) {
             Ok(Some(user)) => user,
@@ -3074,7 +3096,7 @@ async fn savefiles_export(
                     "savefile_export",
                     &format!("mayhemId={mayhem_id}"),
                 );
-                export_town_file(&state, &mayhem_id, Path::new(path))
+                export_town_file_as(&state, &mayhem_id, Path::new(path), format.as_deref())
             }
             None => (StatusCode::INTERNAL_SERVER_ERROR, "Land not found").into_response(),
         }

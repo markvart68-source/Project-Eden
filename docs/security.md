@@ -149,9 +149,10 @@ Admin a hráčské účty, oprávnění, rate limiting, audit a HTTPS.
 - Import města z originálu jedním kliknutím: v admin dashboardu
   v sekci **Uložená města** u vybraného hráče tlačítko
   *Importovat město* (v user dashboardu totéž pro vlastní
-  město) – vybere se soubor `.land` exportovaný z původního
-  serveru (tam tlačítko Export town, případně soubor
-  `data/<mayhemId>/<mayhemId>.land`). Soubor se před uložením
+  město) – vybere se soubor `.land` nebo `.pb` exportovaný
+  z původního serveru (tam tlačítko Export town, případně
+  soubor `data/<mayhemId>/<mayhemId>.land`; `.pb` je
+  stejný raw `LandMessage`, jen jiná přípona). Soubor se před uložením
   ověří jako platný protobuf `LandMessage` (max. 50 MiB);
   neplatný soubor se odmítne (`400 Invalid town file`) a původní
   město zůstane beze změny. Před přepsáním se původní město

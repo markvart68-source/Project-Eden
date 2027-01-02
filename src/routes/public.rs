@@ -315,9 +315,9 @@ async fn index(
         let upload = if state.config.public_town_upload_enabled {
             "<h2>Nahrát město</h2>\
              <p>Nejdřív se přihlas v <a href=\"/userdash/login\">user dashboardu</a>, \
-             pak vyber soubor města (.land).</p>\
+             pak vyber soubor města (.land nebo .pb).</p>\
              <form id=\"upload-form\" enctype=\"multipart/form-data\">\
-             <input name=\"town\" type=\"file\" required>\
+             <input name=\"town\" type=\"file\" accept=\".land,.pb\" required>\
              <button type=\"submit\">Nahrát město</button></form>\
              <p id=\"upload-result\"></p>"
                 .to_owned()
@@ -349,11 +349,25 @@ async fn index(
              document.getElementById('register-result').textContent=r.ok?\
              (d.status==='pending'?'Účet vytvořen, čeká na schválení moderátorem.':'Účet vytvořen. Přihlas se v user dashboardu.'):\
              (d.error||'Registrace selhala.');}});\n\
-             const up=document.getElementById('upload-form');\n\
-             if(up)up.addEventListener('submit',async e=>{{e.preventDefault();\
-             const r=await fetch('/public/api/town/upload',{{method:'POST',body:new FormData(up)}});\
-             const d=await r.json().catch(()=>({{}}));\
-             document.getElementById('upload-result').textContent=r.ok?'Město nahráno.':(d.error||'Upload selhal.');}});\n\
+             const up=document.getElementById('upload-form');\
+             if(up)up.addEventListener('submit',e=>{{e.preventDefault();\
+             const out=document.getElementById('upload-result');\
+             const btn=up.querySelector('button');\
+             const file=up.querySelector('input[name=town]').files[0];\
+             const label='Nahrávám '+(file?file.name:'město');\
+             btn.disabled=true;out.textContent=label+'…';\
+             const xhr=new XMLHttpRequest();\
+             xhr.open('POST','/public/api/town/upload');\
+             xhr.upload.onprogress=ev=>{{if(ev.lengthComputable)\
+             out.textContent=label+'… '+Math.round(ev.loaded/ev.total*100)+' %';}};\
+             xhr.onload=()=>{{btn.disabled=false;\
+             let d={{}};try{{d=JSON.parse(xhr.responseText);}}catch(_z){{}}\
+             out.textContent=(xhr.status>=200&&xhr.status<300)\
+             ?(d.pending?'Město nahráno, čeká na schválení.':'Hotovo: město nahráno.')\
+             :('Nepovedlo se: '+(d.error||'Upload selhal.'));}};\
+             xhr.onerror=()=>{{btn.disabled=false;\
+             out.textContent='Nepovedlo se: upload selhal (síť).';}};\
+             xhr.send(new FormData(up));}});\
              const ta=document.getElementById('terms-accept');\n\
              if(ta)ta.addEventListener('click',async ()=>{{\
              const r=await fetch('/public/api/terms/accept',{{method:'POST',headers:{{'content-type':'application/json'}},\

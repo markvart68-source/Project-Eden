@@ -63,10 +63,12 @@
     <h2>{{ ui.t.ud_town }}</h2>
     <p class="ud-muted">{{ ui.t.ud_town_intro }}</p>
     <div class="ud-row">
-      <a class="btn btn-secondary" href="/userdash/api/exportTown">{{ ui.t.export_town }}</a>
+      <a class="btn btn-secondary" href="/userdash/api/exportTown">{{ ui.t.export_town }} (.land)</a>
+      <a class="btn btn-secondary" href="/userdash/api/exportTown?format=pb">{{ ui.t.export_town }} (.pb)</a>
       <label class="btn btn-secondary" for="town-file">{{ ui.t.import_town }}</label>
-      <input id="town-file" type="file" accept=".land" onchange="uploadTown(this)" hidden>
+      <input id="town-file" type="file" accept=".land,.pb" onchange="uploadTown(this)" hidden>
     </div>
+    <p class="dash-msg" id="town-upload-status" role="status" aria-live="polite"></p>
   </section>
 
   <section class="ud-card ud-card-wide ud-advanced">
@@ -313,11 +315,35 @@ async function changeEmail(){
 }
 async function uploadTown(input){
   if (!input.files.length) return;
-  if (!confirm(T.importConfirm + ' ' + input.files[0].name + '?')) { input.value = ''; return; }
-  const form = new FormData(); form.append('town', input.files[0]);
-  const res = await fetch('/userdash/api/uploadTown', {method:'POST', body: form});
-  msg(await res.text());
+  const file = input.files[0];
+  if (!confirm(T.importConfirm + ' ' + file.name + '?')) { input.value = ''; return; }
+  const en = document.documentElement.lang === 'en';
+  const status = document.getElementById('town-upload-status');
+  const size = file.size >= 1048576
+    ? (file.size / 1048576).toFixed(1) + ' MB'
+    : Math.max(1, Math.round(file.size / 1024)) + ' kB';
+  const label = (en ? 'Uploading ' : 'Nahrávám ') + file.name + ' (' + size + ')';
+  input.disabled = true;
+  status.textContent = label + '…';
+  const form = new FormData(); form.append('town', file);
+  const res = await new Promise(resolve => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/userdash/api/uploadTown');
+    xhr.upload.onprogress = e => {
+      if (e.lengthComputable) {
+        status.textContent = label + '… ' + Math.round(e.loaded / e.total * 100) + ' %';
+      }
+    };
+    xhr.onload = () => resolve({ok: xhr.status >= 200 && xhr.status < 300, text: xhr.responseText});
+    xhr.onerror = () => resolve({ok: false, text: en ? 'Upload failed (network).' : 'Upload selhal (síť).'});
+    xhr.send(form);
+  });
+  input.disabled = false;
   input.value = '';
+  status.textContent = (res.ok
+    ? (en ? 'Done: ' : 'Hotovo: ')
+    : (en ? 'Failed: ' : 'Nepovedlo se: ')) + file.name + ' – ' + res.text;
+  msg(res.text);
   if (res.ok && !UD_SIMPLE) thLoad();
 }
 async function logout(){

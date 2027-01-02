@@ -14,9 +14,9 @@ const HELP: &str = "\
 Analyzátor města Project Eden
 
 Použití:
-  project-eden-server town analyze <cesta-k-městu.land>
+  project-eden-server town analyze <cesta-k-městu.land|.pb>
   project-eden-server town analyze --player <mayhemId> [--config <config.toml>]
-  project-eden-server town softlock <cesta-k-městu.land>
+  project-eden-server town softlock <cesta-k-městu.land|.pb>
   project-eden-server town softlock --player <mayhemId> [--config <config.toml>]
   project-eden-server <config.toml> town analyze --player <mayhemId>
 
