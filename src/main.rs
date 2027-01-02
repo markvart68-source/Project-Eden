@@ -188,6 +188,10 @@ async fn run_server() -> anyhow::Result<()> {
             }
         });
     }
+    // Pre-cache DLC indexu hned po startu (na pozadí),
+    // ne až při prvním otevření town vieweru.
+    let dlc_precache = state.precache_dlc_index();
+    tracing::info!(state = dlc_precache.state, "pre-cache DLC indexu spuštěna");
     project_eden::integrity::spawn(
         Arc::clone(&state.db),
         state.config.data_directory.clone(),

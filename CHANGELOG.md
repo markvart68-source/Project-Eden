@@ -2,11 +2,27 @@
 
 ## Unreleased
 
-Dev build 2027-01-02 (b71c84b) z větve dev: bezpečné
-zrychlení (raw protoland a SQLite read pool výchozí
-zapnuté, sdílený HTTP klient, prepare_cached) po
-kompletním odstranění módů včetně DLC overwrite
-a endpoint modingu (ca14aad).
+### Fixed
+
+- Pre-cache now actually pre-caches: the DLC sprite index
+  starts in the background at server startup and after
+  game login instead of only when the town viewer is first
+  opened, login also pre-computes friendData summaries for
+  accepted friends (not just the player's own town), town
+  and friend paths resolve through the player-folder
+  resolver so a stale `LandSavePath` after the
+  `<email>--<mayhemId>` folder rename no longer silently
+  misses, and friend summaries live 30 minutes (still
+  invalidated with the town bytes) so they survive a long
+  client DLC download after login.
+
+## v0.1.0-alpha.36 — 2027-01-02
+
+Z dev buildu b71c84b: bezpečné zrychlení (raw
+protoland a SQLite read pool výchozí zapnuté, sdílený
+HTTP klient, prepare_cached) po kompletním odstranění
+módů včetně DLC overwrite a endpoint modingu
+(ca14aad) a přesunu town vieweru na podstránku.
 
 
 ### Removed
@@ -46,6 +62,18 @@ a endpoint modingu (ca14aad).
   (zoom/reset/refresh); building search and layer
   toggles stay in full mode. The main user dashboard no
   longer loads the town layout or sprites.
+
+## v0.1.0-alpha.35 — 2027-01-01
+
+### Fixed
+
+- Mods: SystemMenus discovery now serves the merged
+  title screen package only on the highest-priority
+  missing index path, handled missing-package state is
+  logged as info, the menu linter aggregates missing
+  graphics/keywords/fonts into summaries (one log line
+  per mod), and the built title screen package is
+  verified before serving.
 
 ## v0.1.0-alpha.34 — 2027-01-01
 

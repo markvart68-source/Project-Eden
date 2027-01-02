@@ -5243,17 +5243,8 @@ fn dlc_index_status(
     state: &AppState,
     supplied: &crate::town_viewer::CatalogState,
 ) -> crate::town_viewer_dlc::DlcIndexStatus {
-    if !state.config.town_viewer_dlc_enabled {
-        return crate::town_viewer_dlc::DlcIndexStatus::disabled();
-    }
-    let extra = state
-        .town_viewer_guard
-        .catalog_stems(&supplied.version, supplied.catalog.as_deref());
-    state.town_viewer_dlc.ensure_background(
-        &state.config.dlc_directory,
-        &state.config.town_viewer_cache_dir,
-        &extra,
-    )
+    let _ = supplied;
+    state.precache_dlc_index()
 }
 
 /// Generování rozložení je přetížené (semafor vieweru);

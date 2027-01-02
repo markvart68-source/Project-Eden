@@ -93,13 +93,19 @@ Technický přehled struktury serveru, modulů a provozních částí. Uživatel
   souhrn pro friendData (friendData + úroveň z userData),
   takže seznam přátel nedekóduje celá města při každém
   požadavku; souhrn se invaliduje spolu s položkou cache,
-  má krátkou expiraci 60 s (přepočet i při změně souboru,
-  kterou stat nepozná) a po uložení města se vždy zahodí
+  má expiraci 30 minut (souhrn je svázaný s bajty města
+  a stat kontrolou, takže běžné uložení ani ruční editace
+  nezastará) a po uložení města se vždy zahodí
   (`friend_data_cache_hits_total`/`_misses_total`).
-  Po úspěšném přihlášení do hry se město hráče zahřeje
-  do cache na pozadí (`town_cache_warm_total` podle
-  výsledku), aby první GET protoland nemusel na disk;
-  přihlášení to nezdržuje a disk zůstává zdrojem pravdy.
+  Pre-cache: po úspěšném přihlášení do hry se na pozadí
+  zahřeje město hráče i souhrny přijatých přátel a spustí
+  se indexace DLC spritů (ta běží i hned po startu
+  serveru), aby první GET protoland/friendData ani první
+  otevření town vieweru nemusely čekat na disk/dekódování/
+  indexaci; přihlášení to nezdržuje, cesty měst se
+  resolvují přes adresář hráče (zastaralá `LandSavePath`
+  po přejmenování složky nevadí) a disk zůstává zdrojem
+  pravdy. Výsledek pre-cache se loguje počty.
   Načtení i uložení města měří fáze do histogramu
   `town_phase_duration_ms` (labely jen operation/phase:
   upload, auth, read, summary, decompress, decode,

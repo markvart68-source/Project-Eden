@@ -77,9 +77,34 @@ fn fixture(configure: impl FnOnce(&mut Config)) -> Fixture {
         user_name: Some("Homer".to_owned()),
         user_email: Some("homer@example.com".to_owned()),
         user_access_token: Some("token-a".to_owned()),
-        land_save_path: Some(land_path.to_string_lossy().into_owned()),
+        // Zastaralá cesta po přejmenování složky hráče:
+        // pre-cache i friendData musí najít skutečný soubor
+        // přes resolver, ne tiše selhat na neexistující cestě.
+        land_save_path: Some(
+            data_dir
+                .join("stara-slozka--111")
+                .join("111.land")
+                .to_string_lossy()
+                .into_owned(),
+        ),
         ..Default::default()
     })
+    .unwrap();
+    let marge_land_path = data_dir.join("222").join("222.land");
+    std::fs::create_dir_all(marge_land_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &marge_land_path,
+        data::LandMessage {
+            id: Some("222".to_owned()),
+            friend_data: Some(data::land_message::FriendData {
+                name: Some("Marge".to_owned()),
+                level: Some(7),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+        .encode_to_vec(),
+    )
     .unwrap();
     db.insert_user(&UserRecord {
         mayhem_id: Some("222".to_owned()),
@@ -87,6 +112,13 @@ fn fixture(configure: impl FnOnce(&mut Config)) -> Fixture {
         user_name: Some("Marge".to_owned()),
         user_email: Some("marge@example.com".to_owned()),
         user_access_token: Some("token-b".to_owned()),
+        land_save_path: Some(
+            data_dir
+                .join("stara-slozka--222")
+                .join("222.land")
+                .to_string_lossy()
+                .into_owned(),
+        ),
         ..Default::default()
     })
     .unwrap();
@@ -419,4 +451,36 @@ async fn login_warms_town_cache_in_background() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert!(!fixture.state.town_cache.is_empty());
+}
+
+#[test]
+fn precache_warms_own_town_friends_and_dlc_index() {
+    let fixture = fixture(|config| {
+        config.town_viewer_cache_dir = config.data_directory.join("../town-viewer-cache");
+        config.town_viewer_assets_dir = config.data_directory.join("../town-viewer-assets");
+    });
+    std::fs::create_dir_all(&fixture.state.config.dlc_directory).unwrap();
+    assert!(fixture.state.town_cache.is_empty());
+    assert!(fixture.state.town_viewer_dlc.ready().is_none());
+
+    let homer = fixture.state.db.user_by_mayhem_id("111").unwrap().unwrap();
+    let report = super::connect::precache_player_caches(&fixture.state, &homer);
+    assert!(report.own_town, "{report:?}");
+    assert_eq!(report.friends_total, 1);
+    assert_eq!(report.friend_summaries, 1);
+    // Vlastní město i město přítele jsou v cache před
+    // prvním protoland/friendData požadavkem.
+    assert_eq!(fixture.state.town_cache.len(), 2);
+
+    // DLC indexace se rozběhne pre-cache voláním, ne až
+    // otevřením town vieweru.
+    let status = fixture.state.precache_dlc_index();
+    assert!(matches!(status.state, "indexing" | "ready" | "empty"));
+    for _ in 0..100 {
+        if fixture.state.town_viewer_dlc.ready().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(fixture.state.town_viewer_dlc.ready().is_some());
 }

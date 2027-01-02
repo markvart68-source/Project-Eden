@@ -235,6 +235,30 @@ impl AppState {
         self.config_path = Arc::new(path);
         self
     }
+
+    /// Předem spustí indexaci DLC spritů na pozadí.
+    /// Dřív se indexace rozbíhala až při prvním otevření
+    /// town vieweru / herních dat, takže „pre-cache“ po
+    /// startu ani po přihlášení fakticky neexistovala a
+    /// první zobrazení vždy čekalo na indexaci. Volání je
+    /// idempotentní: běžící/hotová indexace se znovu
+    /// nespouští a start ani přihlášení na ni nečekají.
+    pub fn precache_dlc_index(&self) -> crate::town_viewer_dlc::DlcIndexStatus {
+        if !self.config.town_viewer_dlc_enabled {
+            return crate::town_viewer_dlc::DlcIndexStatus::disabled();
+        }
+        let supplied = self
+            .town_viewer_assets
+            .catalog(&self.config.town_viewer_assets_dir);
+        let extra = self
+            .town_viewer_guard
+            .catalog_stems(&supplied.version, supplied.catalog.as_deref());
+        self.town_viewer_dlc.ensure_background(
+            &self.config.dlc_directory,
+            &self.config.town_viewer_cache_dir,
+            &extra,
+        )
+    }
 }
 
 /// Migrace adresáře jednoho hráče na

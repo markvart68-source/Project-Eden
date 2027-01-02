@@ -268,28 +268,87 @@ fn track_session(state: &AppState, headers: &HeaderMap, user: &UserRecord) {
     }
 }
 
-/// Zahřeje město hráče do town cache na pozadí po
-/// úspěšném přihlášení, aby první GET protoland nemusel
-/// na disk. Běží v samostatném vlákně, přihlášení
-/// nezdržuje a jeho selhání (chybějící/prázdné město,
-/// vypnutá cache) nic nemění; disk zůstává zdrojem
-/// pravdy, čte se stejná cesta jako při běžném čtení.
-fn warm_town_cache(state: &AppState, user: &UserRecord) {
+/// Výsledek pre-cache po přihlášení (jen počty do logu).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct PrecacheReport {
+    pub own_town: bool,
+    pub friend_summaries: usize,
+    pub friends_total: usize,
+}
+
+/// Synchronní jádro pre-cache: vlastní město + souhrny
+/// přijatých přátel. Cesty se resolvují přes
+/// `resolve_player_file`, protože uložená `LandSavePath`
+/// může po přejmenování složky hráče na
+/// `<email>--<mayhemId>` mířit na neexistující soubor –
+/// dřív zahřátí tiše selhalo a první protoland/friendData
+/// šly znovu na disk. Disk zůstává zdrojem pravdy,
+/// stat kontrola mtime/velikosti platí jako při čtení.
+pub(crate) fn precache_player_caches(state: &AppState, user: &UserRecord) -> PrecacheReport {
+    let mut report = PrecacheReport::default();
     let Some(mayhem_id) = user.mayhem_id.clone() else {
-        return;
+        return report;
     };
-    let path = match user.land_save_path.as_deref().filter(|p| !p.is_empty()) {
-        Some(path) => PathBuf::from(path),
-        None => {
-            match crate::mayhem_id::player_file(&state.config.data_directory, &mayhem_id, "land") {
-                Some(path) => path,
-                None => return,
+    if let Some(path) = crate::mayhem_id::resolve_player_file(
+        &state.config.data_directory,
+        &mayhem_id,
+        "land",
+        user.land_save_path.as_deref(),
+    ) {
+        report.own_town = state.town_cache.warm(&mayhem_id, &path);
+        // I vlastní souhrn pro POST friendData.
+        let _ = state.town_cache.friend_summary(&mayhem_id, &path);
+    }
+    if let Ok(friends) = state.db.accepted_friends_with_land(&mayhem_id) {
+        let mut seen = std::collections::HashSet::new();
+        for friend in friends {
+            if !seen.insert(friend.mayhem_id.clone()) {
+                continue;
+            }
+            report.friends_total += 1;
+            let Some(path) = crate::mayhem_id::resolve_player_file(
+                &state.config.data_directory,
+                &friend.mayhem_id,
+                "land",
+                friend.land_save_path.as_deref(),
+            ) else {
+                continue;
+            };
+            // friend_summary zároveň zahřeje bajty města
+            // do town cache a předpočítá dekódovaný souhrn,
+            // takže první GET friendData nedekóduje města
+            // všech přátel najednou.
+            if state
+                .town_cache
+                .friend_summary(&friend.mayhem_id, &path)
+                .is_some()
+            {
+                report.friend_summaries += 1;
             }
         }
-    };
-    let town_cache = std::sync::Arc::clone(&state.town_cache);
+    }
+    report
+}
+
+/// Pre-cache po úspěšném přihlášení: DLC index, vlastní
+/// město a souhrny přátel. Běží na pozadí, přihlášení
+/// nezdržuje a selhání (chybějící město, vypnutá cache)
+/// nic nemění. Dřív se zahřívalo jen vlastní město,
+/// přátelé se dekódovali až při prvním friendData a DLC
+/// indexace začínala až při otevření town vieweru.
+fn warm_player_caches(state: &AppState, user: &UserRecord) {
+    let dlc_status = state.precache_dlc_index();
+    let state = state.clone();
+    let user = user.clone();
     std::thread::spawn(move || {
-        town_cache.warm(&mayhem_id, &path);
+        let report = precache_player_caches(&state, &user);
+        tracing::info!(
+            own_town = report.own_town,
+            friend_summaries = report.friend_summaries,
+            friends_total = report.friends_total,
+            dlc_index = dlc_status.state,
+            "pre-cache po přihlášení hotová"
+        );
     });
 }
 
@@ -445,7 +504,7 @@ fn login_gate(
         None => {
             track_session(state, headers, user);
             record_login(state, ip, user, method, "ok");
-            warm_town_cache(state, user);
+            warm_player_caches(state, user);
             // Evidence zařízení + session conflict
             // (best effort, přihlášení nikdy neblokuje):
             // jiné zařízení téhož účtu aktivní v okně

@@ -38,8 +38,9 @@ města se znovu nečtou ani nedekódují.
 Sprite katalog a obrázky nejsou součástí Project Eden.
 **Stačí mít úplné DLC v `dlc/`** a viewer si sprity vytáhne
 sám přímo z DLC balíčků (Game/Menu/BuildDecoGame apod.):
-balíčky se při prvním otevření vieweru zaindexují na
-pozadí (dashboard na indexaci nečeká, UI stav ukazuje
+balíčky se zaindexují na pozadí hned po startu serveru
+a po přihlášení do hry (pre-cache; dashboard na indexaci
+nečeká, UI stav ukazuje
 a stejné město samo znovu načítá, dokud indexace běží;
 dřív selhané obrázky se při novém rozložení zkusí znovu),
 sprite se najde podle
