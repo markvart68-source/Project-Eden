@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Dev build 2027-01-02 (f6eb258) z větve dev: oprava
+pre-cache DLC, přátel a města včetně předehřívání při
+startu serveru a DLC indexů.
+
 ### Fixed
 
 - Pre-cache now actually pre-caches: the DLC sprite index
