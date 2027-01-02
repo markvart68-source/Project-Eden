@@ -272,7 +272,14 @@ async fn pin_events(State(state): State<AppState>, headers: HeaderMap, body: Byt
 /// Registrace zařízení pro push notifikace klienta 4.69.5.
 /// Originál endpoint nemá; klient volá `POST /games/48302/devices`
 /// po načtení města a 404 je zbytečná chyba v logu. Registraci
-/// přijmeme a zahodíme, push notifikace server neposílá.
+/// přijmeme a zahodíme: vzdálený push doručuje EA ENS přes
+/// FCM a token patří do EA Firebase projektu, takže ho
+/// soukromý server bez EA FCM credentials použít nemůže
+/// a ukládat ho by nemělo smysl. Lokální notifikace
+/// (hotové práce a budovy) si klient plánuje sám přes
+/// AlarmManager z uloženého města; zvuk kanálu určuje
+/// klient, ale systémové nastavení zvuku aplikace má
+/// přednost.
 pub fn devices_router() -> Router<AppState> {
     Router::new()
         .route("/games/{game_id}/devices", post(register_device))

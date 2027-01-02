@@ -22,6 +22,20 @@ startu serveru a DLC indexů.
   invalidated with the town bytes) so they survive a long
   client DLC download after login.
 
+### Added
+
+- Notification handling clarified and counted: local
+  notifications (finished jobs/buildings) are scheduled
+  by the client itself via AlarmManager from the saved
+  town, so the server needs no implementation for them.
+  Remote push is EA ENS over FCM and cannot be delivered
+  by a private server without EA FCM credentials; the
+  device registration stays accepted-and-discarded
+  (tokens are never stored) and client push requests in
+  `ExtraLandMessage.pushNotification` are now counted in
+  diagnostics (`pushNotification`/`requested`) without
+  storing recipient, template or message.
+
 ## v0.1.0-alpha.36 — 2027-01-02
 
 Z dev buildu b71c84b: bezpečné zrychlení (raw

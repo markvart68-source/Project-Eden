@@ -123,7 +123,11 @@ serveru:
 - **Telemetrie** – jen počty podle endpointu a hrubého
   typu (clienttelemetry, trackinglog podle severity,
   trackingmetrics counter/histogram, logEvent, pinEvents,
-  devices), bez obsahu těla. V `/metrics` jako
+  devices, pushNotification requested), bez obsahu těla.
+  Požadavky klienta na vzdálený push z `extraLandUpdate`
+  se jen spočítají; příjemce, šablona ani zpráva se
+  neukládají a server push neposílá (doručení je EA
+  ENS/FCM, lokální notifikace plánuje klient sám). V `/metrics` jako
   `telemetry_requests_total`. Na `pinEvents` a
   `/games/{id}/devices` platí stejný rate limit jako na
   herní API.

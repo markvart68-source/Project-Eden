@@ -16,6 +16,21 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
   agreguje dashboard (metoda, normalizovaná cesta bez
   ID a query, počet, poslední výskyt).
 
+- Notifikace: lokální (hotové práce a budovy) plánuje
+  klient 4.69.5 sám přes AlarmManager
+  (`NimbleLocalNotifications`, `DelayedNotificationService`)
+  z uloženého města; server město jen ukládá a vrací
+  včetně `notificationData`/`pushNotificationsData`.
+  Zvuk kanálu určuje klient, systémové nastavení zvuku
+  aplikace má přednost. Vzdálený push je EA ENS přes
+  FCM: klient se registruje `POST /games/{id}/devices`
+  a požadavky posílá i v `ExtraLandMessage.pushNotification`,
+  ale token patří do EA Firebase projektu a soukromý
+  server bez EA FCM credentials push doručit nemůže.
+  Registrace se proto přijme a zahodí (token se
+  neukládá) a push požadavky se jen spočítají do
+  diagnostiky bez příjemce, šablony a zprávy.
+
 - Schéma SQLite (`UserData`, `Friends`, indexy) je totožné s originálem.
 - `TappedOut.proto` používá proto2 sémantiku (enumy nezačínají nulou,
   vlastní default hodnoty), kterou protobufjs toleroval; pro protoc je

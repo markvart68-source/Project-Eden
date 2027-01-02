@@ -360,6 +360,14 @@ async fn currency_init_and_delta() {
             amount: Some(10),
             ..Default::default()
         }],
+        // Push požadavek se přijme a jen spočítá do
+        // diagnostiky; příjemce ani zpráva se neukládají.
+        push_notification: vec![data::extra_land_message::PushNotification {
+            to_player_id: Some("222".to_owned()),
+            scheduled_in: Some(3600),
+            template_name: Some("test".to_owned()),
+            ..Default::default()
+        }],
         ..Default::default()
     };
     let (status, body) = call(
@@ -374,6 +382,9 @@ async fn currency_init_and_delta() {
     let response = data::ExtraLandResponse::decode(body.as_slice()).unwrap();
     assert_eq!(response.processed_currency_delta.len(), 1);
     assert_eq!(response.processed_currency_delta[0].id, Some(7));
+    assert!(fx.state.diagnostics.telemetry_snapshot().iter().any(|row| {
+        row.endpoint == "pushNotification" && row.kind == "requested" && row.count == 1
+    }));
 
     let (status, body) = call(
         &fx.app,

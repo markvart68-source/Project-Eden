@@ -150,6 +150,20 @@ async fn extra_land_update(
                     return internal_error();
                 }
             };
+        // Push požadavky z ExtraLandMessage: klient žádá
+        // server o naplánování vzdálené push notifikace.
+        // Doručení běží přes EA ENS/FCM a bez EA FCM
+        // credentials ho soukromý server poslat nemůže;
+        // požadavek se proto jen spočítá do diagnostiky.
+        // Příjemce, šablona ani text zprávy se neukládají
+        // ani nelogují. Lokální notifikace (hotové práce
+        // a budovy) plánuje klient sám přes AlarmManager
+        // z uloženého města, server k nim nic nepotřebuje.
+        for _ in &message.push_notification {
+            state
+                .diagnostics
+                .record_telemetry("pushNotification", "requested");
+        }
         let donut_delta: i64 = message
             .currency_delta
             .iter()
