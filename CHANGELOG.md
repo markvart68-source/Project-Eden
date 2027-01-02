@@ -2,10 +2,11 @@
 
 ## Unreleased
 
-Dev build 2027-01-02 (2cc4689) z větve dev: Town
-viewer pozice a vzhled objektů podle klienta a
+Dev build 2027-01-02 (0086778) z větve dev:
 friendData hned po aktivitě (pozvánka, přijetí,
-návštěva, akce přítele);
+návštěva, akce přítele); předchozí dev build
+2cc4689 opravil Town viewer pozice a vzhled objektů
+podle klienta;
 předchozí dev build d8e8144 přidal kompatibilitu `.pb`
 (import i export města, indikace stavu uploadu) a
 notifikace, f6eb258 opravil pre-cache DLC, přátel a
