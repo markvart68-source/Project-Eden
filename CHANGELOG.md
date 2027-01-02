@@ -2,9 +2,11 @@
 
 ## Unreleased
 
-Dev build 2027-01-02 (0086778) z větve dev:
-friendData hned po aktivitě (pozvánka, přijetí,
-návštěva, akce přítele); předchozí dev build
+Dev build 2027-01-02 (4c6e85c) z větve dev:
+hledání přátel podle username ve hře i dashboardu;
+předchozí dev build 0086778 přidal friendData hned
+po aktivitě (pozvánka, přijetí, návštěva, akce
+přítele); předchozí dev build
 2cc4689 opravil Town viewer pozice a vzhled objektů
 podle klienta;
 předchozí dev build d8e8144 přidal kompatibilitu `.pb`
