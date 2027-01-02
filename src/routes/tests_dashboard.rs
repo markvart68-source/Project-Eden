@@ -1180,21 +1180,37 @@ async fn user_dashboard_friends_flow() {
         "POST",
         "/userdash/api/friends/search",
         &homer_auth,
-        json!({"username": "Mar"}),
+        json!({"username": "mar"}),
     )
     .await;
     assert_eq!(response.status, StatusCode::OK);
     let body = response.json();
     assert_eq!(body["found"], true);
     assert_eq!(body["user"]["mayhemId"], "222");
+    assert_eq!(body["users"][0]["username"], "Marge");
+    assert_eq!(body["users"][0]["relationshipStatus"], "none");
     assert_eq!(body["relationshipStatus"], "none");
+
+    // Prázdný dotaz ani samotné % nikoho nevypíše.
+    for username in ["", "%", "_"] {
+        let response = call_json(
+            &fx.app,
+            "POST",
+            "/userdash/api/friends/search",
+            &homer_auth,
+            json!({"username": username}),
+        )
+        .await;
+        assert_eq!(response.json()["found"], false, "{username}");
+        assert!(response.json()["users"].as_array().unwrap().is_empty());
+    }
 
     let response = call_json(
         &fx.app,
         "POST",
         "/userdash/api/friends/send-request",
         &homer_auth,
-        json!({"targetMayhemId": "222"}),
+        json!({"username": "marge"}),
     )
     .await;
     assert_eq!(response.json()["success"], true);

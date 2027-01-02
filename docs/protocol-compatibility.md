@@ -123,15 +123,22 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
   (lobby/time, friendData, connect, identity, director/user
   platform, přátelé a pozvánky), mají trailing-slash aliasy.
   Stránkování přátel je ořezané (`start` 0–1 000 000,
-  `count` 1–100), hledání personas escapuje LIKE znaky
-  (`%`, `_`, `\`; jediný zástupný znak je `*`), vrací
-  nejvýše 50 person a nikdy e-mail jako `displayName`.
+  `count` 1–100). Hledání přátel ve hře
+  (`GET /proxy/identity/personas?displayName=…`, aliasy
+  `username`/`name`/`search`) najde přesné i částečné
+  username a přesný e-mail bez ohledu na velikost
+  písmen; escapuje LIKE znaky (`%`, `_`, `\`; jediný
+  zástupný znak je `*`), vrací nejvýše 50 person
+  (přesná shoda první) a nikdy e-mail jako
+  `displayName`. Pozvánku lze poslat i jen podle
+  přesného username. Stejné hledání podle username
+  (seznam výsledků) má i user dashboard.
   MayhemId do cest k souborům (hlavně eventy přátel) prochází
   jednou validací (`src/mayhem_id.rs`), takže vstup z URL
   ani z těla eventu nemůže uniknout z datového adresáře.
 - Dávka 3 z analýzy klienta (přátelé a eventy): pozvánky
   ve všech cestách (herní API, identity, legacy, dashboard)
-  jednotně resolvují MayhemId/UserId/personaId na MayhemId,
+  jednotně resolvují MayhemId/UserId/personaId i přesné username na MayhemId,
   odmítají neexistující cíl i pozvánku sám sobě a vznikají
   transakčně; vzájemná pozvánka se rovnou přijme. Tabulka
   `Friends` má po migraci (deduplikace, oprava asymetrických

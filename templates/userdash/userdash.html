@@ -147,7 +147,7 @@
   <section class="ud-card ud-card-wide">
     <h2>{{ ui.t.ud_friends }}</h2>
     <div class="ud-row">
-      <input id="friend-search" type="search" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="search" placeholder="{{ ui.t.ud_friend_search_ph }}">
+      <input id="friend-search" type="search" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="search" placeholder="{{ ui.t.ud_friend_search_ph }}" onkeydown="if(event.key==='Enter')searchFriend()">
       <button class="btn" onclick="searchFriend()">{{ ui.t.search }}</button>
     </div>
     <div class="ud-search-result" id="search-result" hidden></div>
@@ -384,9 +384,12 @@ async function searchFriend(){
   el.hidden = false;
   if (!r.ok) { el.textContent = (r.data && r.data.error) || r.text; return; }
   if (!r.data.found) { el.textContent = r.data.message; return; }
-  el.innerHTML = avatarImg(r.data.user.avatarUrl) + '<strong>' + esc(r.data.user.username) + '</strong> <span class="ud-muted">(' + esc(r.data.relationshipStatus) + ')</span> ' +
-    (r.data.relationshipStatus === 'none'
-      ? `<button class="btn btn-small" onclick="sendRequest('${esc(r.data.user.mayhemId)}')">${T.sendRequest}</button>` : '');
+  const users = (r.data.users && r.data.users.length) ? r.data.users : [r.data.user];
+  el.innerHTML = users.map(u => '<div class="ud-row">' + avatarImg(u.avatarUrl) +
+    '<strong>' + esc(u.username) + '</strong> <span class="ud-muted">(' + esc(u.relationshipStatus) + ')</span> ' +
+    (u.relationshipStatus === 'none'
+      ? `<button class="btn btn-small" onclick="sendRequest('${esc(u.mayhemId)}')">${T.sendRequest}</button>` : '') +
+    '</div>').join('');
 }
 async function sendRequest(targetMayhemId){
   const r = await api('/userdash/api/friends/send-request', {method:'POST', body: JSON.stringify({targetMayhemId})});

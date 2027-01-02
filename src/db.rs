@@ -716,16 +716,22 @@ impl Database {
         )
     }
 
-    /// Uživatel podle přesného uživatelského jména (avatary
-    /// v žebříčku, kde se MayhemId záměrně neposílá).
+    /// Uživatel podle uživatelského jména bez ohledu na
+    /// velikost písmen (avatary v žebříčku a pozvánka ve hře
+    /// podle username, kde se MayhemId záměrně neposílá).
+    /// Přesná shoda včetně velikosti písmen má přednost,
+    /// kdyby existovala jména lišící se jen velikostí.
     pub fn user_by_username(&self, username: &str) -> Result<Option<UserRecord>, DbError> {
         self.query_user(
             "SELECT MayhemId, UserId, UserName, UserEmail, UserCred,
                     UserAccessToken, UserAccessCode, UserRefreshToken,
                     SessionId, SessionKey, WholeLandToken,
                     LandSavePath, CurrencySavePath, AdvertisingId, LastPlayedTime
-             FROM UserData WHERE UserName = ?1 LIMIT 1",
-            params![username],
+             FROM UserData WHERE UserName = ?1 COLLATE NOCASE
+             ORDER BY CASE WHEN UserName = ?1 THEN 0 ELSE 1 END,
+                      UserName COLLATE NOCASE, MayhemId
+             LIMIT 1",
+            params![username.trim()],
         )
     }
 
@@ -1081,22 +1087,84 @@ impl Database {
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
     }
 
-    /// Hledání uživatele podle části jména (case-insensitive) pro
-    /// friend search; vylučuje hledajícího.
-    pub fn search_user_by_name(
+    /// Hledání uživatelů podle části username
+    /// (case-insensitive) pro friend search; vylučuje
+    /// hledajícího. LIKE znaky ze vstupu se escapují,
+    /// prázdný dotaz nikoho nevrátí a přesná shoda i
+    /// začátek jména řadí před ostatní částečné shody.
+    pub fn search_users_by_name(
         &self,
         username: &str,
         exclude_mayhem_id: &str,
-    ) -> Result<Option<UserRecord>, DbError> {
-        self.query_user(
+        limit: i64,
+    ) -> Result<Vec<UserRecord>, DbError> {
+        let username = username.trim();
+        if username.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pattern = format!("%{}%", escape_like_pattern(username));
+        let prefix = format!("{}%", escape_like_pattern(username));
+        let conn = self.read_lock();
+        let mut stmt = conn.prepare(
             "SELECT MayhemId, UserId, UserName, UserEmail, UserCred,
                     UserAccessToken, UserAccessCode, UserRefreshToken,
                     SessionId, SessionKey, WholeLandToken,
                     LandSavePath, CurrencySavePath, AdvertisingId, LastPlayedTime
              FROM UserData
-             WHERE LOWER(UserName) LIKE LOWER(?1) AND MayhemId != ?2 LIMIT 1",
-            params![format!("%{username}%"), exclude_mayhem_id],
-        )
+             WHERE UserName LIKE ?1 ESCAPE '\\' AND MayhemId != ?2
+             ORDER BY CASE
+                        WHEN UserName = ?3 COLLATE NOCASE THEN 0
+                        WHEN UserName LIKE ?4 ESCAPE '\\' THEN 1
+                        ELSE 2
+                      END,
+                      UserName COLLATE NOCASE, MayhemId
+             LIMIT ?5",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                pattern,
+                exclude_mayhem_id,
+                username,
+                prefix,
+                limit.clamp(1, 50)
+            ],
+            |row| {
+                Ok(UserRecord {
+                    mayhem_id: row.get(0)?,
+                    user_id: row.get(1)?,
+                    user_name: row.get(2)?,
+                    user_email: row.get(3)?,
+                    user_cred: row.get(4)?,
+                    user_access_token: row.get(5)?,
+                    user_access_code: row.get(6)?,
+                    user_refresh_token: row.get(7)?,
+                    session_id: row.get(8)?,
+                    session_key: row.get(9)?,
+                    whole_land_token: row.get(10)?,
+                    land_save_path: row.get(11)?,
+                    currency_save_path: row.get(12)?,
+                    advertising_id: row.get(13)?,
+                    last_played_time: row.get(14)?,
+                })
+            },
+        )?;
+        let mut users = Vec::new();
+        for row in rows {
+            users.push(row?);
+        }
+        Ok(users)
+    }
+
+    /// První výsledek hledání podle části username.
+    pub fn search_user_by_name(
+        &self,
+        username: &str,
+        exclude_mayhem_id: &str,
+    ) -> Result<Option<UserRecord>, DbError> {
+        Ok(self
+            .search_users_by_name(username, exclude_mayhem_id, 1)?
+            .into_iter()
+            .next())
     }
 
     // --- Přátelé a pozvánky (tabulka Friends) ---
@@ -1362,18 +1430,23 @@ impl Database {
         )?)
     }
 
-    /// Jednotné resolvování ID pozvánek: MayhemId, UserId
-    /// i personaId (klient posílá personaId = MayhemId)
-    /// se převedou na MayhemId existujícího účtu. Přesná
-    /// shoda MayhemId má přednost před UserId jiného účtu.
+    /// Jednotné resolvování ID pozvánek: MayhemId, UserId,
+    /// personaId (klient posílá personaId = MayhemId) i
+    /// přesné username bez ohledu na velikost písmen se
+    /// převedou na MayhemId existujícího účtu. Přesná
+    /// shoda MayhemId má přednost před UserId jiného účtu
+    /// a ID mají přednost před username.
     /// `None` = účet neexistuje (nebo nemá MayhemId).
     pub fn resolve_mayhem_id(&self, raw_id: &str) -> Result<Option<String>, DbError> {
         let raw_id = raw_id.trim();
         if raw_id.is_empty() {
             return Ok(None);
         }
+        if let Some(user) = self.user_by_mayhem_or_user_id(raw_id)? {
+            return Ok(user.mayhem_id.filter(|id| !id.is_empty()));
+        }
         Ok(self
-            .user_by_mayhem_or_user_id(raw_id)?
+            .user_by_username(raw_id)?
             .and_then(|user| user.mayhem_id)
             .filter(|id| !id.is_empty()))
     }
@@ -1402,7 +1475,14 @@ impl Database {
                 .query_row(
                     "SELECT MayhemId FROM UserData
                       WHERE MayhemId = ?1 OR UserId = ?1
-                      ORDER BY CASE WHEN MayhemId = ?1 THEN 0 ELSE 1 END, MayhemId
+                         OR UserName = ?1 COLLATE NOCASE
+                      ORDER BY CASE
+                                 WHEN MayhemId = ?1 THEN 0
+                                 WHEN UserId = ?1 THEN 1
+                                 WHEN UserName = ?1 THEN 2
+                                 ELSE 3
+                               END,
+                               MayhemId
                       LIMIT 1",
                     params![raw],
                     |row| row.get(0),
@@ -1479,7 +1559,14 @@ impl Database {
                 .query_row(
                     "SELECT MayhemId FROM UserData
                       WHERE MayhemId = ?1 OR UserId = ?1
-                      ORDER BY CASE WHEN MayhemId = ?1 THEN 0 ELSE 1 END, MayhemId
+                         OR UserName = ?1 COLLATE NOCASE
+                      ORDER BY CASE
+                                 WHEN MayhemId = ?1 THEN 0
+                                 WHEN UserId = ?1 THEN 1
+                                 WHEN UserName = ?1 THEN 2
+                                 ELSE 3
+                               END,
+                               MayhemId
                       LIMIT 1",
                     params![raw],
                     |row| row.get(0),
@@ -1951,17 +2038,29 @@ impl Database {
         Ok(row)
     }
 
-    /// Hledání person podle jména/e-mailu (identity /personas).
-    /// Při `wildcard` je `*` jediný zástupný znak: `%`, `_`
+    /// Hledání person podle username/e-mailu (identity
+    /// /personas, hledání přátel ve hře). Bez wildcardu
+    /// najde přesný e-mail i přesné nebo částečné
+    /// username, vše bez ohledu na velikost písmen;
+    /// částečné hledání username vyžaduje aspoň dva
+    /// znaky a e-mail se částečně nehledá. Při
+    /// `wildcard` je `*` jediný zástupný znak: `%`, `_`
     /// i `\` ze vstupu se escapují, aby hledání nešlo
     /// zneužít k výpisu všech hráčů. Výsledek je omezený
-    /// na 50 person.
+    /// na 50 person, přesná shoda řadí první.
     pub fn search_personas(&self, value: &str, wildcard: bool) -> Result<Vec<UserRecord>, DbError> {
-        let value = if wildcard {
+        let value = value.trim();
+        if value.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pattern = if wildcard {
             escape_like_pattern(value).replace('*', "%")
+        } else if value.chars().count() >= 2 {
+            format!("%{}%", escape_like_pattern(value))
         } else {
-            value.to_owned()
+            escape_like_pattern(value)
         };
+        let prefix = format!("{}%", escape_like_pattern(value.trim_matches('*')));
         let sql = if wildcard {
             "SELECT MayhemId, UserId, UserName, UserEmail, UserCred,
                     UserAccessToken, UserAccessCode, UserRefreshToken,
@@ -1969,18 +2068,36 @@ impl Database {
                     LandSavePath, CurrencySavePath, AdvertisingId, LastPlayedTime
              FROM UserData
              WHERE UserEmail LIKE ?1 ESCAPE '\\' OR UserName LIKE ?1 ESCAPE '\\'
-             ORDER BY UserName COLLATE NOCASE, MayhemId LIMIT 50"
+             ORDER BY CASE
+                        WHEN UserName = ?2 COLLATE NOCASE THEN 0
+                        WHEN UserEmail = ?2 COLLATE NOCASE THEN 1
+                        ELSE 2
+                      END,
+                      UserName COLLATE NOCASE, MayhemId LIMIT 50"
         } else {
             "SELECT MayhemId, UserId, UserName, UserEmail, UserCred,
                     UserAccessToken, UserAccessCode, UserRefreshToken,
                     SessionId, SessionKey, WholeLandToken,
                     LandSavePath, CurrencySavePath, AdvertisingId, LastPlayedTime
-             FROM UserData WHERE UserEmail = ?1 OR UserName = ?1
-             ORDER BY UserName COLLATE NOCASE, MayhemId LIMIT 50"
+             FROM UserData
+             WHERE UserEmail = ?2 COLLATE NOCASE
+                OR UserName LIKE ?1 ESCAPE '\\'
+             ORDER BY CASE
+                        WHEN UserName = ?2 COLLATE NOCASE THEN 0
+                        WHEN UserEmail = ?2 COLLATE NOCASE THEN 1
+                        WHEN UserName LIKE ?3 ESCAPE '\\' THEN 2
+                        ELSE 3
+                      END,
+                      UserName COLLATE NOCASE, MayhemId LIMIT 50"
         };
         let conn = self.read_lock();
         let mut stmt = conn.prepare(sql)?;
-        let rows = stmt.query_map(params![value], |row| {
+        let bind: Vec<String> = if wildcard {
+            vec![pattern, value.to_owned()]
+        } else {
+            vec![pattern, value.to_owned(), prefix]
+        };
+        let rows = stmt.query_map(rusqlite::params_from_iter(bind), |row| {
             Ok(UserRecord {
                 mayhem_id: row.get(0)?,
                 user_id: row.get(1)?,
@@ -4343,6 +4460,11 @@ mod tests {
             Some("222")
         );
         assert_eq!(db.resolve_mayhem_id("9999").unwrap(), None);
+        // Přesné username bez ohledu na velikost písmen také.
+        assert_eq!(
+            db.resolve_mayhem_id("hrac222").unwrap().as_deref(),
+            Some("222")
+        );
         // Pozvánka přes UserId cíle uloží MayhemId.
         assert_eq!(
             db.create_pending_invitation("111", "1002", 10).unwrap(),

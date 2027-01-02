@@ -182,7 +182,14 @@ async fn search_personas(
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     blocking(move || {
-        let Some(display_name) = query.get("displayName").filter(|v| !v.is_empty()) else {
+        // Klient hledá přes displayName; username/name/search
+        // jsou aliasy pro stejné hledání přátel podle username.
+        let Some(display_name) = ["displayName", "username", "name", "search"]
+            .iter()
+            .find_map(|key| query.get(*key))
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+        else {
             return message(StatusCode::BAD_REQUEST, "Missing displayName");
         };
         if display_name.chars().count() > 128 {
@@ -224,6 +231,7 @@ async fn search_personas(
                     "status": "ACTIVE",
                     "statusReasonCode": "",
                     "userId": user_id,
+                    "username": name,
                     "mayhemId": mayhem_id,
                     "accountId": user_id,
                 })
@@ -530,6 +538,26 @@ fn body_id(body: &Value, fields: &[&str]) -> Option<String> {
     None
 }
 
+/// Cíl pozvánky podle ID, nebo podle přesného username
+/// (bez ohledu na velikost písmen), když klient pošle
+/// jen jméno nalezeného přítele.
+fn invitation_target(state: &AppState, body: &Value, id_fields: &[&str]) -> Option<String> {
+    if let Some(id) = body_id(body, id_fields) {
+        return Some(id);
+    }
+    let username = ["username", "displayName", "name", "friendUsername"]
+        .iter()
+        .find_map(|field| body.get(field).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|v| !v.is_empty())?;
+    state
+        .db
+        .user_by_username(username)
+        .ok()
+        .flatten()
+        .and_then(|user| user.mayhem_id)
+}
+
 fn parse_body(body: &Bytes) -> Value {
     serde_json::from_slice(body).unwrap_or(Value::Null)
 }
@@ -581,7 +609,8 @@ async fn send_invitation(
             return error_json(StatusCode::UNAUTHORIZED, "Invalid token");
         };
         let body = parse_body(&body);
-        let Some(to_id) = body_id(
+        let Some(to_id) = invitation_target(
+            &state,
             &body,
             &[
                 "toId",
@@ -591,7 +620,10 @@ async fn send_invitation(
                 "recipientId",
             ],
         ) else {
-            return error_json(StatusCode::BAD_REQUEST, "Missing target friend ID");
+            return error_json(
+                StatusCode::BAD_REQUEST,
+                "Missing target friend ID or username",
+            );
         };
         match create_invitation(&state, &from_id, &to_id) {
             Ok(status) => (
@@ -615,11 +647,15 @@ async fn invite_friend(State(state): State<AppState>, headers: HeaderMap, body: 
             return error_json(StatusCode::UNAUTHORIZED, "Invalid token");
         };
         let body = parse_body(&body);
-        let Some(to_id) = body_id(
+        let Some(to_id) = invitation_target(
+            &state,
             &body,
             &["toId", "targetId", "friendId", "personaId", "userId"],
         ) else {
-            return error_json(StatusCode::BAD_REQUEST, "Missing target friend ID");
+            return error_json(
+                StatusCode::BAD_REQUEST,
+                "Missing target friend ID or username",
+            );
         };
         match create_invitation(&state, &from_id, &to_id) {
             Ok(status) => (

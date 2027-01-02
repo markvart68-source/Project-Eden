@@ -340,10 +340,17 @@ async fn identity_personas_geo_links_and_progreg() {
             .is_empty()
     );
 
-    // Hledání person (přesné i wildcard) a prázdný výsledek.
+    // Hledání přátel ve hře podle username: přesné,
+    // částečné i wildcard, bez ohledu na velikost
+    // písmen, přes alias parametru i přesný e-mail.
     for uri in [
         "/proxy/identity/personas?displayName=Homer",
+        "/proxy/identity/personas?displayName=homer",
+        "/proxy/identity/personas?displayName=hom",
+        "/proxy/identity/personas?displayName=omer",
+        "/proxy/identity/personas?username=HOM",
         "/proxy/identity/personas?displayName=Hom*",
+        "/proxy/identity/personas?displayName=homer@example.cz",
     ] {
         let (status, body) = call(&fx.app, "GET", uri, &[], Body::empty()).await;
         assert_eq!(status, StatusCode::OK, "{uri}");
@@ -424,13 +431,14 @@ async fn identity_invitations_flow() {
     seed_user(&fx, "111", 1001, "Homer", "token-a");
     seed_user(&fx, "222", 1002, "Marge", "token-b");
 
-    // Homer pozve Marge přes identity invitations.
+    // Homer pozve Marge přes identity invitations jen
+    // podle username (bez ohledu na velikost písmen).
     let (status, body) = call(
         &fx.app,
         "POST",
         "/proxy/identity/invitations",
         &[("nucleus_token", "token-a")],
-        Body::from(r#"{"toId":"222"}"#),
+        Body::from(r#"{"username":"marge"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);

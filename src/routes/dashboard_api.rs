@@ -4374,36 +4374,63 @@ async fn friends_search(
             )
                 .into_response();
         };
-        let username = str_field(&body, "username").unwrap_or_default();
+        // Hledání přátel podle username: přesné i částečné,
+        // bez ohledu na velikost písmen. `query`/`name` jsou
+        // aliasy, odpověď nese seznam `users` a pro starší
+        // klienty i první výsledek v `user`.
+        let username = ["username", "query", "name", "displayName"]
+            .iter()
+            .find_map(|field| str_field(&body, field))
+            .unwrap_or_default();
+        let username = username.trim();
+        if username.is_empty() || username.chars().count() > 128 {
+            return axum::Json(json!({
+                "found": false,
+                "users": [],
+                "message": "User not found",
+            }))
+            .into_response();
+        }
         let my_mayhem = me.mayhem_id.clone().unwrap_or_default();
-        match state.db.search_user_by_name(&username, &my_mayhem) {
-            Ok(Some(found)) => {
-                let found_mayhem = found.mayhem_id.clone().unwrap_or_default();
-                let status = state
-                    .db
-                    .friend_status(&my_mayhem, &found_mayhem)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| "none".to_owned());
+        match state.db.search_users_by_name(username, &my_mayhem, 20) {
+            Ok(found_users) if !found_users.is_empty() => {
+                let users: Vec<Value> = found_users
+                    .iter()
+                    .map(|found| {
+                        let found_mayhem = found.mayhem_id.clone().unwrap_or_default();
+                        let status = state
+                            .db
+                            .friend_status(&my_mayhem, &found_mayhem)
+                            .ok()
+                            .flatten()
+                            .unwrap_or_else(|| "none".to_owned());
+                        json!({
+                            "mayhemId": found.mayhem_id,
+                            "userId": found.user_id,
+                            "username": found.user_name,
+                            "avatarUrl": if state.config.avatars_enabled {
+                                found.mayhem_id.as_ref().map(|id| format!("/avatar/{id}"))
+                            } else {
+                                None
+                            },
+                            "relationshipStatus": status,
+                        })
+                    })
+                    .collect();
                 axum::Json(json!({
                     "found": true,
-                    "user": {
-                        "mayhemId": found.mayhem_id,
-                        "userId": found.user_id,
-                        "username": found.user_name,
-                        "avatarUrl": if state.config.avatars_enabled {
-                            found.mayhem_id.as_ref().map(|id| format!("/avatar/{id}"))
-                        } else {
-                            None
-                        },
-                    },
-                    "relationshipStatus": status,
+                    "user": users[0].clone(),
+                    "users": users,
+                    "relationshipStatus": users[0]["relationshipStatus"].clone(),
                 }))
                 .into_response()
             }
-            Ok(None) => {
-                axum::Json(json!({"found": false, "message": "User not found"})).into_response()
-            }
+            Ok(_) => axum::Json(json!({
+                "found": false,
+                "users": [],
+                "message": "User not found",
+            }))
+            .into_response(),
             Err(err) => {
                 tracing::error!(%err, "friends/search selhal");
                 (
@@ -4432,9 +4459,18 @@ async fn friends_send_request(
                 .into_response();
         };
         let my_mayhem = me.mayhem_id.clone().unwrap_or_default();
-        let Some(target) = str_field(&body, "targetMayhemId") else {
-            return axum::Json(json!({"success": false, "message": "Missing targetMayhemId"}))
-                .into_response();
+        // Cíl lze zadat MayhemId i přesným username.
+        let Some(target) = ["targetMayhemId", "username", "targetUsername"]
+            .iter()
+            .find_map(|field| str_field(&body, field))
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+        else {
+            return axum::Json(json!({
+                "success": false,
+                "message": "Missing targetMayhemId or username",
+            }))
+            .into_response();
         };
         match state
             .db

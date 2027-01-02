@@ -51,6 +51,17 @@ indexů.
 
 ### Added
 
+- Friend search by username in the game and the user
+  dashboard: the identity personas search now finds
+  exact and partial usernames (and exact e-mail)
+  case-insensitively instead of only an exact,
+  case-sensitive match, with exact matches first and
+  LIKE characters escaped. Invitations can be sent by
+  exact username as well as by MayhemId/UserId/
+  personaId. The user dashboard returns a list of
+  username matches (each with its relationship status)
+  instead of only the first one, and an empty query or
+  a bare `%`/`_` no longer lists a random player.
 - friendData right after friend activity: the server
   cannot push data to the client without a request
   (HTTP request/response, no push channel), so the
