@@ -48,6 +48,15 @@ fn fixture(mods_enabled: bool) -> Fixture {
     )
     .unwrap();
     std::fs::write(mod_dir.join("dlc/Package-1.txt"), b"mod-override-content").unwrap();
+    std::fs::create_dir_all(mod_dir.join("endpoint/title-screen")).unwrap();
+    std::fs::write(
+        mod_dir.join("endpoint/title-screen/config.json"),
+        br#"{"background":"eden"}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(mod_dir.join("endpoint/gamescripts")).unwrap();
+    std::fs::write(mod_dir.join("endpoint/gamescripts/custom.xml"), b"<mod/>").unwrap();
+    std::fs::write(mod_dir.join("endpoint/evil.exe"), b"MZ").unwrap();
 
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let config = Config {
@@ -352,4 +361,120 @@ async fn moderator_cannot_use_mods_like_config() {
         let (status, _, _) = call(&fx.app, method, path, &mod_auth, Body::from("{}")).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
     }
+}
+
+#[tokio::test]
+async fn endpoint_moding_manifest_files_and_title_screen() {
+    let fx = fixture(true);
+    let (status, _, body) = call(&fx.app, "GET", "/mods/api/v1/manifest", &[], Body::empty()).await;
+    assert_eq!(status, StatusCode::OK);
+    let manifest: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(manifest["apiVersion"], 1);
+    assert_eq!(manifest["enabled"], true);
+    let module = manifest["mods"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["folder"] == "title-mod")
+        .expect("title-mod v manifestu");
+    let files = module["files"].as_array().unwrap();
+    let paths: Vec<&str> = files.iter().filter_map(|f| f["path"].as_str()).collect();
+    assert!(
+        paths.contains(&"endpoint/title-screen/config.json"),
+        "{paths:?}"
+    );
+    assert!(
+        paths.contains(&"endpoint/gamescripts/custom.xml"),
+        "{paths:?}"
+    );
+    assert!(paths.contains(&"dlc/Package-1.txt"), "{paths:?}");
+    assert!(!paths.iter().any(|p| p.ends_with(".exe")), "{paths:?}");
+    let config = files
+        .iter()
+        .find(|f| f["path"] == "endpoint/title-screen/config.json")
+        .unwrap();
+    assert_eq!(config["category"], "title_screen");
+    assert_eq!(config["kind"], "endpoint");
+    assert_eq!(config["sha256"].as_str().unwrap().len(), 64);
+
+    let (status, headers, body) = call(
+        &fx.app,
+        "GET",
+        "/mods/api/v1/files/title-mod/endpoint/title-screen/config.json",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, br#"{"background":"eden"}"#.to_vec());
+    let etag = headers.get("etag").unwrap().to_str().unwrap().to_owned();
+    let (status, _, _) = call(
+        &fx.app,
+        "GET",
+        "/mods/api/v1/files/title-mod/endpoint/title-screen/config.json",
+        &[("if-none-match", &etag)],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+
+    let (status, _, body) = call(
+        &fx.app,
+        "GET",
+        "/mods/api/v1/files/title-mod/dlc/Package-1.txt",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"mod-override-content".to_vec());
+
+    // Traversal, manifest modu i zakázaná přípona = 404.
+    for path in [
+        "/mods/api/v1/files/title-mod/endpoint/../mod.toml",
+        "/mods/api/v1/files/title-mod/mod.toml",
+        "/mods/api/v1/files/title-mod/endpoint/evil.exe",
+        "/mods/api/v1/files/neexistuje/endpoint/title-screen/config.json",
+    ] {
+        let (status, _, _) = call(&fx.app, "GET", path, &[], Body::empty()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+
+    let (status, _, body) = call(
+        &fx.app,
+        "GET",
+        "/mods/api/v1/title-screen",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let title: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(title["enabled"], true);
+    assert!(
+        title["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["path"] == "endpoint/title-screen/config.json")
+    );
+}
+
+#[tokio::test]
+async fn endpoint_moding_disabled_mods_empty_manifest() {
+    let fx = fixture(false);
+    let (status, _, body) = call(&fx.app, "GET", "/mods/api/v1/manifest", &[], Body::empty()).await;
+    assert_eq!(status, StatusCode::OK);
+    let manifest: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(manifest["enabled"], false);
+    assert!(manifest["mods"].as_array().unwrap().is_empty());
+    let (status, _, _) = call(
+        &fx.app,
+        "GET",
+        "/mods/api/v1/files/title-mod/endpoint/title-screen/config.json",
+        &[],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

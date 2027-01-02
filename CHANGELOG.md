@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Added
+
+- Endpoint moding: `GET /mods/api/v1/manifest` lists
+  enabled mods and their files (category, size,
+  SHA-256, download URL), `GET
+  /mods/api/v1/files/<folder>/<path>` serves mod files
+  from `mods/<mod>/endpoint/**` plus active DLC
+  overrides with ETag/304, and `GET
+  /mods/api/v1/title-screen` shortcuts title-screen
+  files, so a patched client/loader can ask the server
+  for mods (title screen, menu, gamescripts, graphics,
+  config) outside the DLC mechanism. Disabled mods
+  return an empty manifest and 404 for files.
+
 Dev build 2027-01-02 (a237b3f) z větve dev: oprava
 title screenu (původní layout, regenerace BGrm);
 předchozí dev build (fad3481) opravil DLC mismatch

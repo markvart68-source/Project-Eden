@@ -346,3 +346,37 @@ artwork is validated with both sidecars, and
 RGBA4444 for menus and RGBA8888 for sprites/photos.
 The whitelist also allows `.mno`, `.btp`, `.bga` and
 `.wav` (max 64 MiB, RIFF/WAVE header).
+
+## Endpoint moding (mimo DLC)
+
+Klient nebo loader se může serveru přímo zeptat na módy
+mimo DLC mechanismus:
+
+- `GET /mods/api/v1/manifest` – JSON manifest zapnutých
+  modů: složka, název, verze, priorita a soubory s cestou,
+  kategorií (`title_screen`, `menu`, `gamescripts`,
+  `graphics`, `audio`, `config`, `data`, `other`),
+  velikostí, SHA-256 a URL ke stažení.
+- `GET /mods/api/v1/files/<složka>/<cesta>` – stažení
+  souboru modu (`ETag` = SHA-256, `If-None-Match` vrací
+  304).
+- `GET /mods/api/v1/title-screen` – zkratka jen pro
+  soubory kategorie `title_screen`.
+
+Soubory pro endpoint moding patří do
+`mods/<mod>/endpoint/**` (např.
+`endpoint/title-screen/config.json`,
+`endpoint/gamescripts/custom.xml`,
+`endpoint/menu/hud.mnt`), manifest vedle nich uvádí i
+aktivní DLC override soubory modu (`kind: "dlc"`).
+Povolené jsou jen bezpečné přípony (json, xml, txt, toml,
+mnt, mns, mno, rgb, png, jpg, webp, bcell, bsv2, bsv3,
+proto, wav, ogg, mp3, zip), nejvýš 64 MiB na soubor;
+cesty mimo složku modu a `mod.toml` se neservírují. Při
+vypnutých modech manifest vrací `enabled: false` a prázdný
+seznam a soubory 404.
+
+Poznámka: původní klient endpoint sám nevolá; endpoint
+použije upravený klient/loader, který si manifest stáhne
+před startem a soubory podle kategorií načte. Title
+screen tak jde měnit ze serveru bez DLC balíčku.
