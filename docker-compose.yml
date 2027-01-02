@@ -18,8 +18,6 @@ services:
       - ./dlc:/app/dlc
       # Automatické zálohy.
       - ./backups:/app/backups
-      # Mody (výchozí vypnuté, mods_enabled v config.toml).
-      - ./mods:/app/mods
       # Konfigurace: při prvním startu server vytvoří config.toml
       # s vygenerovaným admin klíčem. Soubor musí na hostiteli
       # existovat před prvním spuštěním (viz README), jinak Docker

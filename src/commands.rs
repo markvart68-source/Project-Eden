@@ -312,24 +312,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         "project-eden-server dlc index"
     ),
     cmd!(
-        "Mody",
-        "Mods",
-        ["mods", "install-title-screen"],
-        "mods install-title-screen [--mods-dir <cesta>] [--config <config.toml>]",
-        "Nainstaluje ukázkový mod title screenu Project Eden (pozadí a logo jako .rgb ve variantách pro zařízení, titlescreen.mnt/.mns a override balíček SystemMenus) do mods složky. Mod je zapnutý a při zapnutí mods_enabled se nainstaluje i sám; příkaz je jen předinstalace.",
-        "Install the example Project Eden title screen mod (background and logo as .rgb in device variants, titlescreen.mnt/.mns and a SystemMenus override package) into the mods folder. The mod is enabled and also installs itself when mods_enabled is turned on; this command is only a pre-install.",
-        "project-eden-server mods install-title-screen"
-    ),
-    cmd!(
-        "Mody",
-        "Mods",
-        ["mods", "preview"],
-        "mods preview <název> [--mods-dir <cesta>] [--config <config.toml>]",
-        "Náhled změn modu na výslovnou žádost: override balíčky proti DLC a override indexy, které by se vygenerovaly. Nic nezapisuje ani nezapíná.",
-        "Preview a mod's changes on explicit request: override packages vs. the DLC and the index overrides that would be generated. Writes and enables nothing.",
-        "project-eden-server mods preview muj-mod"
-    ),
-    cmd!(
         "DLC",
         "DLC",
         ["rgb", "check"],

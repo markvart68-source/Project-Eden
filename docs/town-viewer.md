@@ -74,15 +74,15 @@ dodaných spritů i bez DLC viewer funguje schematicky
 patří. V release balíčcích je jen prázdná složka
 `assets/town-viewer/` s README, žádné herní assety.
 
-### Sprite katalog, atlas a sprity z modů (dávka 7)
+### Sprite katalog a atlas
 
 Admin dashboard *Herní data* má navíc **Sprite katalog**:
 přehled a vyhledávání budov, dekorací, postav, skinů a
-dalších spritů ze slovníků, indexu úplného DLC a zapnutých
-modů (`GET …/api/town-viewer/catalog?category=&q=&offset=&limit=`,
+dalších spritů ze slovníků a indexu úplného DLC
+(`GET …/api/town-viewer/catalog?category=&q=&offset=&limit=`,
 stejná práva jako sprite endpoint: admin/moderátor nebo
 přihlášený hráč, rate limit). U každé položky je zdroj
-(dodaná složka / mod / DLC / indexace / schematický),
+(dodaná složka / DLC / indexace / schematický),
 varianty snow/flipped, rozměry a balíček. Rozměry postav
 s `.bcell` kandidátem se počítají z prvního rámce
 kompozice (hlavní obrázek + subcelly), takže katalog
@@ -92,8 +92,7 @@ z generovaných slovníků a indexu DLC provozovatele, žádný
 katalog jiného serveru se nekopíruje; bez DLC ukazuje
 slovníkové položky schematicky. Skiny se berou z dodaného
 katalogu (typ), slovníků a indexu (základy se „skin“ mimo
-Skinnera apod.), nové sprity modů mimo slovníky jsou
-v kategorii dalších spritů.
+Skinnera apod.).
 
 **Atlas** seskupí vybrané sprity do PNG stránek
 s manifestem obdélníků, aby se nemusely načítat jednotlivě:
@@ -104,34 +103,10 @@ stránka 2048×2048, nejvýš 8 stránek a 32 Mpx celkem;
 chybějící nebo příliš velké sprity manifest vyjmenuje
 v `missing`. Stránky i manifest se cachují do
 `town_viewer_cache_dir/atlas/`, nikdy do `dlc/`. Do atlasu
-patří dekódovatelné `.rgb`/`.bcell` sprity z DLC a modů;
-rastrový sprite modu (png/jpg/webp) se servíruje jednotlivě
-beze změny. Jednotlivé sprity dál fungují líně s ETag/304
+patří dekódovatelné `.rgb`/`.bcell` sprity z DLC. Jednotlivé sprity dál fungují líně s ETag/304
 a diskovou cache jako dřív. `If-None-Match` se u spritů,
 atlas manifestu i stránek atlasu porovnává slabě jako
 u statických assetů a DLC (prefix `W/`, seznam hodnot
 i `*` dají 304) a 304 odpověď nese `ETag`
 i `Cache-Control: private, max-age=86400`.
 
-**Sprity z modů:** zapnuté mody mají ve vieweru stejnou
-prioritu jako při DLC override. Vítězný override balíček
-nebo soubor modu (podle priority a složky, jen platné
-a zapnuté mody) nahradí DLC položky téhož balíčku/souboru
-v indexu, nové balíčky a volné sprite soubory
-(`.rgb`/`.bcell`/`.bsv3`/png/jpg/webp) se přidají a při
-výběru kandidáta vyhrávají nad DLC; mezi mody rozhoduje
-priorita manifestu. Snow varianta z DLC dál vyhrává nad
-neutrálním spritem modu, když mod zimní variantu nemá.
-Priorita zdrojů celkem: dodaná složka spritů > mod > DLC >
-schematický režim. Vypnuté mody (celkově, jednotlivě,
-blokované i potlačený title screen mod) overlay vůbec
-nevytvářejí a chování se nemění. Bezpečnost cest a přípon
-je stejná jako u modů (kanonická cesta uvnitř mods složky,
-whitelist přípon, limity počtu zdrojů/položek/velikostí);
-do `dlc/` ani do mods složky se nikdy nezapisuje. Zdroj
-„mod“ ukazují layout (`spriteSource`, `modEntries`,
-`modSources`), katalog, prohlížeč herních dat i hlavička
-`x-town-viewer-source` sprite odpovědi. Overlay vyžaduje
-zapnutý DLC zdroj spritů (`town_viewer_dlc_enabled`);
-bez něj viewer dál kreslí schematicky, resp. z dodané
-složky.

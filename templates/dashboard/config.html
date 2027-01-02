@@ -16,12 +16,10 @@
 let current = {};
 const CONFIG_META_TEXT = document.documentElement.lang === 'en' ? {
   env: 'Environment variables override these saved values until restart: ',
-  liveMods: 'Mods are currently live ',
   on: 'on', off: 'off',
   nested: ' (read-only here, edit in config.toml)'
 } : {
   env: 'Proměnné prostředí do restartu přebíjejí tyto uložené hodnoty: ',
-  liveMods: 'Mody jsou právě živě ',
   on: 'zapnuté', off: 'vypnuté',
   nested: ' (tady jen ke čtení, uprav v config.toml)'
 };
@@ -32,11 +30,6 @@ async function loadConfig(){
   const meta = [];
   if ((current._env_overrides || []).length) {
     meta.push(CONFIG_META_TEXT.env + current._env_overrides.join(', '));
-  }
-  if (typeof current._live_mods_enabled === 'boolean'
-      && current._live_mods_enabled !== current.mods_enabled) {
-    meta.push(CONFIG_META_TEXT.liveMods
-      + (current._live_mods_enabled ? CONFIG_META_TEXT.on : CONFIG_META_TEXT.off));
   }
   document.getElementById('config-meta').textContent = meta.join(' ');
   const form = document.getElementById('config-form');

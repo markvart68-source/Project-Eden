@@ -3,21 +3,20 @@
 //!
 //! Katalog se staví z generovaných slovníků (budovy,
 //! dekorace, postavy), z indexu úplného DLC provozovatele
-//! (včetně overlaye zapnutých modů, viz `town_viewer_dlc`)
+//! (viz `town_viewer_dlc`)
 //! a z případného dodaného `sprite_catalog.json`. Žádný
 //! katalog ani assety jiného serveru se nekopírují; bez DLC
 //! katalog ukazuje slovníkové položky jako schematické.
 //! Kategorie: `buildings`, `decorations`, `characters`,
 //! `skins` (skiny ze slovníků/indexu/dodaného katalogu) a
-//! `sprites` (další sprity z indexu, typicky nové sprity
-//! modů mimo slovníky).
+//! `sprites` (další sprity z indexu mimo slovníky).
 //!
 //! Atlas seskupí vybrané dekódované sprity (`.rgb`/`.bcell`
-//! z DLC/modů) do PNG stránek s manifestem obdélníků, aby
+//! z DLC) do PNG stránek s manifestem obdélníků, aby
 //! katalog/dashboard nemusel načítat desítky obrázků zvlášť.
 //! Limity: počet spritů, rozměr stránky, celkový počet
 //! pixelů; výsledek cachuje volající mimo `dlc/` s ETagem.
-//! Rastrové sprity modů (png/jpg/webp) do atlasu nepatří
+//! Rastrové sprity (png/jpg/webp) do atlasu nepatří
 //! (nedekódují se), servírují se jednotlivě.
 
 use std::collections::{HashMap, HashSet};
@@ -68,7 +67,7 @@ impl CatalogCategory {
 #[serde(rename_all = "camelCase")]
 pub struct CatalogEntry {
     pub category: &'static str,
-    /// ID ze slovníku; `None` pro sprity jen z indexu/modů.
+    /// ID ze slovníku; `None` pro sprity jen z indexu.
     pub id: Option<u32>,
     pub name: String,
     pub internal_name: String,
@@ -76,8 +75,8 @@ pub struct CatalogEntry {
     pub sprite: String,
     pub decoration: bool,
     pub deprecated: bool,
-    /// Zdroj obrázku: "assets" (dodaný katalog), "mod"
-    /// (zapnutý mod), "dlc" (přímé DLC), "dlc-indexing"
+    /// Zdroj obrázku: "assets" (dodaný katalog), "dlc"
+    /// (přímé DLC), "dlc-indexing"
     /// nebo "schematic" (obrázek není k dispozici).
     pub source: &'static str,
     pub has_sprite: bool,
@@ -85,10 +84,8 @@ pub struct CatalogEntry {
     pub variants: Vec<&'static str>,
     pub width: Option<u32>,
     pub height: Option<u32>,
-    /// Balíček, ze kterého sprite pochází (DLC/mod).
+    /// Balíček, ze kterého sprite pochází.
     pub package: Option<String>,
-    /// Složka modu pro `source == "mod"`.
-    pub mod_folder: Option<String>,
 }
 
 /// Souhrn katalogu podle kategorií a zdrojů.
@@ -102,7 +99,6 @@ pub struct CatalogSummary {
     pub skins: usize,
     pub sprites: usize,
     pub with_sprite: usize,
-    pub from_mods: usize,
     pub from_dlc: usize,
     pub from_assets: usize,
 }
@@ -145,7 +141,7 @@ fn entry_from_candidate(
 ) -> CatalogEntry {
     match candidate {
         Some(found) => {
-            entry.source = found.source_label();
+            entry.source = "dlc";
             entry.has_sprite = true;
             // `.bcell` kandidát (typicky postava) rozměry
             // v indexu nemá; doplní je resolver z prvního
@@ -162,7 +158,6 @@ fn entry_from_candidate(
             } else {
                 Some(found.package.clone())
             };
-            entry.mod_folder = found.mod_folder.clone();
         }
         None if supplied => {
             entry.source = "assets";
@@ -197,12 +192,11 @@ fn blank_entry(
         width: None,
         height: None,
         package: None,
-        mod_folder: None,
     }
 }
 
 /// Postaví celý sprite katalog. `index` je hotový index DLC
-/// s overlayí modů (`None`, když indexace běží nebo je DLC
+/// (`None`, když indexace běží nebo je DLC
 /// zdroj vypnutý), `supplied` dodaný katalog provozovatele,
 /// `indexing` říká, že indexace právě běží (zdroj položek
 /// bez obrázku je pak "dlc-indexing", ne "schematic").
@@ -359,8 +353,8 @@ pub fn build_catalog_with_dimensions(
         }
     }
 
-    // Sprity jen z indexu (nové sprity modů, skiny a další
-    // základy mimo slovníky). Subcell obrázky kompozic
+    // Sprity jen z indexu (skiny a další základy mimo
+    // slovníky). Subcell obrázky kompozic
     // (`<sprite>_image_1`) a stín do katalogu nepatří.
     if let Some(index) = index {
         let mut stems: Vec<&String> = index.entries.keys().collect();
@@ -381,11 +375,11 @@ pub fn build_catalog_with_dimensions(
             else {
                 continue;
             };
-            // Z DLC indexu bereme navíc jen skiny a sprity
-            // z modů; ostatní základy jsou varianty slovníkových
-            // spritů a katalog by zaplavily.
+            // Z DLC indexu bereme navíc jen skiny; ostatní
+            // základy jsou varianty slovníkových spritů
+            // a katalog by zaplavily.
             let skin = is_skin_name(stem);
-            if !skin && !candidate.is_mod() {
+            if !skin {
                 continue;
             }
             let category = if skin { "skins" } else { "sprites" };
@@ -433,7 +427,6 @@ pub fn summarize(entries: &[CatalogEntry]) -> CatalogSummary {
             summary.with_sprite += 1;
         }
         match entry.source {
-            "mod" => summary.from_mods += 1,
             "dlc" => summary.from_dlc += 1,
             "assets" => summary.from_assets += 1,
             _ => {}
@@ -505,7 +498,7 @@ pub struct AtlasRect {
     pub y: u32,
     pub width: u32,
     pub height: u32,
-    /// Zdroj sprite: "dlc" nebo "mod".
+    /// Zdroj sprite.
     pub source: &'static str,
 }
 
@@ -646,7 +639,7 @@ pub fn parse_atlas_sprites(raw: &str) -> Option<Vec<String>> {
 }
 
 /// Otisk požadavku na atlas pro ETag a diskovou cache:
-/// sprity, varianta a otisk indexu (DLC + mody).
+/// sprity, varianta a otisk DLC indexu.
 pub fn atlas_key(sprites: &[String], snow: bool, flipped: bool, index_fingerprint: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
@@ -673,10 +666,10 @@ mod tests {
     use super::*;
     use crate::town_viewer_dlc::DlcEntry;
 
-    fn index_with(entries: &[(&str, &str, bool)]) -> DlcIndex {
+    fn index_with(entries: &[(&str, &str)]) -> DlcIndex {
         let mut index = DlcIndex::default();
-        for (stem, inner, is_mod) in entries {
-            let mut entry = DlcEntry {
+        for (stem, inner) in entries {
+            let entry = DlcEntry {
                 package: "BuildDecoGame-25-r497432.zip".to_owned(),
                 outer: "1".to_owned(),
                 inner: (*inner).to_owned(),
@@ -686,12 +679,6 @@ mod tests {
                 revision: 497_432,
                 ..Default::default()
             };
-            if *is_mod {
-                entry.origin = "mod".to_owned();
-                entry.mod_folder = Some("muj-mod".to_owned());
-                entry.mod_priority = 5;
-                entry.mod_file = Some("/mods/muj-mod/dlc/BuildDecoGame-25-r497432.zip".to_owned());
-            }
             index
                 .entries
                 .entry((*stem).to_owned())
@@ -705,19 +692,19 @@ mod tests {
     #[test]
     fn catalog_from_dictionaries_and_index() {
         let index = index_with(&[
-            ("simpsonshouse", "simpsonshouse.rgb", false),
-            ("kwikemart", "kwikemart.rgb", true),
-            ("homer_idle", "homer_idle.rgb", false),
-            ("homer_donutskin", "homer_donutskin.rgb", true),
-            ("novy_sprite_modu", "novy_sprite_modu.rgb", true),
-            ("simpsonshouse_image_1", "simpsonshouse_image_1.rgb", false),
+            ("simpsonshouse", "simpsonshouse.rgb"),
+            ("kwikemart", "kwikemart.rgb"),
+            ("homer_idle", "homer_idle.rgb"),
+            ("homer_donutskin", "homer_donutskin.rgb"),
+            ("novy_sprite", "novy_sprite.rgb"),
+            ("simpsonshouse_image_1", "simpsonshouse_image_1.rgb"),
         ]);
         let catalog = build_catalog(Some(&index), None, false);
         let summary = summarize(&catalog);
         assert!(summary.buildings > 100);
         assert!(summary.decorations > 100);
         assert!(summary.characters > 100);
-        assert!(summary.from_mods >= 2);
+        assert!(summary.from_dlc >= 2);
         let home = catalog.iter().find(|entry| entry.id == Some(1)).unwrap();
         assert_eq!(home.category, "buildings");
         assert_eq!(home.source, "dlc");
@@ -726,19 +713,14 @@ mod tests {
             .iter()
             .find(|entry| entry.sprite == "kwikemart")
             .unwrap();
-        assert_eq!(kwik.source, "mod");
-        assert_eq!(kwik.mod_folder.as_deref(), Some("muj-mod"));
-        // Skin a nový sprite modu z indexu, subcell ne.
+        assert_eq!(kwik.source, "dlc");
+        // Skin z indexu ano, ostatní základy a subcell ne.
         assert!(
             catalog
                 .iter()
                 .any(|entry| entry.category == "skins" && entry.sprite == "homer_donutskin")
         );
-        assert!(
-            catalog
-                .iter()
-                .any(|entry| entry.category == "sprites" && entry.sprite == "novy_sprite_modu")
-        );
+        assert!(!catalog.iter().any(|entry| entry.sprite == "novy_sprite"));
         assert!(!catalog.iter().any(|entry| entry.sprite.contains("_image")));
         // Skinner není skin.
         assert!(!is_skin_name("SkinnerHouse"));
@@ -764,7 +746,7 @@ mod tests {
     fn catalog_bcell_candidate_dimensions_from_resolver() {
         // Postava s .bcell kandidátem bez rozměrů v indexu:
         // bez resolveru null, s resolverem rozměry rámce.
-        let mut index = index_with(&[("homer_idle", "homer_idle.bcell", false)]);
+        let mut index = index_with(&[("homer_idle", "homer_idle.bcell")]);
         index.entries.get_mut("homer_idle").unwrap()[0].width = None;
         index.entries.get_mut("homer_idle").unwrap()[0].height = None;
         let catalog = build_catalog(Some(&index), None, false);
@@ -804,7 +786,7 @@ mod tests {
         };
         let atlas = pack_atlas(vec![
             ("a".to_owned(), "dlc", image(100, 50)),
-            ("b".to_owned(), "mod", image(100, 50)),
+            ("b".to_owned(), "dlc", image(100, 50)),
             ("huge".to_owned(), "dlc", image(MAX_ATLAS_PAGE + 1, 10)),
         ]);
         assert_eq!(atlas.pages.len(), 1);
@@ -812,7 +794,7 @@ mod tests {
         assert_eq!(atlas.rects.len(), 2);
         assert_eq!(atlas.missing, vec!["huge".to_owned()]);
         let by_sprite = rects_by_sprite(&atlas);
-        assert_eq!(by_sprite["b"].source, "mod");
+        assert_eq!(by_sprite["b"].source, "dlc");
         assert!(by_sprite["a"].x != by_sprite["b"].x || by_sprite["a"].y != by_sprite["b"].y);
 
         assert_eq!(

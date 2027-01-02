@@ -2,28 +2,21 @@
 
 ## Unreleased
 
-### Added
+### Removed
 
-- Endpoint moding: `GET /mods/api/v1/manifest` lists
-  enabled mods and their files (category, size,
-  SHA-256, download URL), `GET
-  /mods/api/v1/files/<folder>/<path>` serves mod files
-  from `mods/<mod>/endpoint/**` plus active DLC
-  overrides with ETag/304, and `GET
-  /mods/api/v1/title-screen` shortcuts title-screen
-  files, so a patched client/loader can ask the server
-  for mods (title screen, menu, gamescripts, graphics,
-  config) outside the DLC mechanism. Disabled mods
-  return an empty manifest and 404 for files.
-
-Dev build 2027-01-02 (f3bc026) z větve dev: oprava
-pozadí title screenu (celistvé pozadí bez dlaždic,
-průhledné logo); předchozí dev buildy (ec1682d)
-přinesly endpoint moding, (a237b3f) opravu title
-screenu (původní layout, regenerace BGrm), (fad3481)
-opravu DLC mismatch SystemMenus v módech a (018d3b6)
-town viewer jako podstránku pod tlačítkem v admin
-i user dashboardu.
+- Mods were removed completely, everywhere: the `mods/`
+  folder and `mod.toml` manifests, DLC overwrite
+  (override packages and generated override indexes),
+  endpoint moding (`/mods/api/v1/*` manifest, files and
+  title-screen endpoints), the built-in Eden title
+  screen mod, the dashboard Mods section and its API,
+  mod sprites in the town viewer and sprite catalog,
+  the `mods` CLI commands, and the `mods_enabled` /
+  `mods_directory` / `title_screen_policy` config keys
+  (old config files with those keys still load; the
+  keys are ignored). DLC is now always served as the
+  original local DLC or the configured upstream cache,
+  with no server-side content override.
 
 ### Changed
 
@@ -38,45 +31,6 @@ i user dashboardu.
   (zoom/reset/refresh); building search and layer
   toggles stay in full mode. The main user dashboard no
   longer loads the town layout or sprites.
-
-### Fixed
-
-- Mods: the embedded Eden title screen background was a
-  tiled collage of mirrored crops (visible seams and
-  repeated donut/tree/bridge tiles on the client). It is
-  now one seamless background plate without baked-in UI
-  or logo, and the logo artwork has a transparent
-  background instead of a sky rectangle, so background
-  and logo compose cleanly in the DLC package and via
-  the endpoint mods API.
-- Mods: the Eden title screen now actually replaces the
-  original artwork. The merge keeps the original
-  `titlescreen.mnt`/`.mns` (the client looks up the real
-  OriginLogin/TapToContinue/UserNameText components and
-  IsAnonymously/DLC_Downloader branches in them, which
-  the invented standalone layout did not have) and only
-  injects the Eden background/logo as the first layers.
-  Entry `0` (the BGrm index) is parsed and regenerated
-  for the actual nested-zip contents, because the old
-  index did not list the new Eden artwork and the client
-  therefore could not find it in the package and kept
-  drawing the original title screen.
-- Mods: override DLC indexes now write `IndexFileCRC`
-  as the CRC32 of outer-zip entry `0` (the original
-  index convention) instead of the whole merged
-  package file. The whole-file CRC made the client
-  reject the merged SystemMenus package as
-  `DLC mismatch` against index r497432 on a clean
-  install and crash repeatedly (bugreport 2027-01-02);
-  the regenerated BGrm index has its own CRC and the
-  index override carries exactly that.
-- Mods: SystemMenus discovery now serves the merged
-  title screen package only on the highest-priority
-  missing index path, handled missing-package state is
-  logged as info, the menu linter aggregates missing
-  graphics/keywords/fonts into summaries (one log line
-  per mod), and the built title screen package is
-  verified before serving.
 
 ## v0.1.0-alpha.34 — 2027-01-01
 

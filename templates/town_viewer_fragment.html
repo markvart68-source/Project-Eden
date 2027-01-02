@@ -47,7 +47,7 @@ const L = en ? {
   roads:'Roads/rivers', decor:'Decorations', snow:'Snow', loading:'Loading town…',
   objects:'objects', withSprite:'with sprite', level:'level', player:'Player',
   schematic:'No sprites found, drawing schematically. Put complete DLC into ', schematic2:' or sprite_catalog.json and sprite images into ',
-  sourceAssets:'sprite source: supplied folder', sourceDlc:'sprite source: DLC', sourceMod:'sprite source: mods', sourceMixed:'sprite source: supplied folder + mods/DLC',
+  sourceAssets:'sprite source: supplied folder', sourceDlc:'sprite source: DLC', sourceMixed:'sprite source: supplied folder + DLC',
   indexing:'indexing DLC packages in the background…', dlcEmpty:'no sprites found in DLC',
   catalogError:'Sprite catalog error: ', sprites:'sprites', loaded:'loaded', failed:'failed',
   type:'Type', position:'Position', state:'Build state', skin:'Skin', instance:'Instance',
@@ -57,7 +57,7 @@ const L = en ? {
   roads:'Silnice/řeky', decor:'Dekorace', snow:'Sníh', loading:'Načítám město…',
   objects:'objektů', withSprite:'se spritem', level:'úroveň', player:'Hráč',
   schematic:'Sprity se nenašly, kreslím schematicky. Úplné DLC patří do ', schematic2:' nebo sprite_catalog.json a obrázky spritů do ',
-  sourceAssets:'zdroj spritů: dodaná složka', sourceDlc:'zdroj spritů: DLC', sourceMod:'zdroj spritů: mody', sourceMixed:'zdroj spritů: dodaná složka + mody/DLC',
+  sourceAssets:'zdroj spritů: dodaná složka', sourceDlc:'zdroj spritů: DLC', sourceMixed:'zdroj spritů: dodaná složka + DLC',
   indexing:'indexuji DLC balíčky na pozadí…', dlcEmpty:'v DLC se nenašly žádné sprity',
   catalogError:'Chyba sprite katalogu: ', sprites:'sprity', loaded:'načteno', failed:'selhalo',
   type:'Typ', position:'Pozice', state:'Stav stavby', skin:'Skin', instance:'Instance',
@@ -141,7 +141,7 @@ function spritePath(obj){
   // nemá obrázek k načtení. Požadavek by skončil 404/503
   // a selhání by se dřív zapamatovalo i po doběhnutí
   // indexace, takže viewer zůstal bez spritů.
-  if (!['assets', 'mod', 'dlc'].includes(sprite.source)) return null;
+  if (!['assets', 'dlc'].includes(sprite.source)) return null;
   const snow = $('tv-snow').checked;
   if (obj.flipped && snow && sprite.paths.flippedSnow) return sprite.paths.flippedSnow;
   if (obj.flipped && sprite.paths.flipped) return sprite.paths.flipped;
@@ -316,7 +316,6 @@ function updateInfo(){
   }
   if (data.spriteSource === 'assets') text += ' · ' + L.sourceAssets;
   else if (data.spriteSource === 'dlc') text += ' · ' + L.sourceDlc;
-  else if (data.spriteSource === 'mod') text += ' · ' + L.sourceMod;
   else if (data.spriteSource === 'mixed') text += ' · ' + L.sourceMixed;
   if (data.dlcIndexStatus === 'indexing') text += ' · ' + L.indexing;
   else if (data.dlcIndexStatus === 'empty') text += ' · ' + L.dlcEmpty;

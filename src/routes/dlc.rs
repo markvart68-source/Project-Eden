@@ -562,7 +562,6 @@ async fn serve_local_file(
     cache_control: &'static str,
     diagnostics: &std::sync::Arc<crate::diagnostics::Diagnostics>,
     name: &str,
-    override_relative: Option<&str>,
 ) -> Option<Response> {
     let mut file = tokio::fs::File::open(path).await.ok()?;
     let metadata = file.metadata().await.ok()?;
@@ -571,12 +570,7 @@ async fn serve_local_file(
     }
     let validators = Validators::from_metadata(&metadata, cache_control);
     if is_not_modified(headers, &validators) {
-        match override_relative {
-            Some(relative) => {
-                diagnostics.record_dlc_override("not_modified", dlc_kind(name), relative)
-            }
-            None => diagnostics.record_dlc("not_modified", dlc_kind(name), name),
-        }
+        diagnostics.record_dlc("not_modified", dlc_kind(name), name);
         return Some(validators.not_modified_response());
     }
     let len = metadata.len();
@@ -610,7 +604,6 @@ async fn serve_local_file(
         remaining: length,
         diagnostics: diagnostics.clone(),
         name: name.to_owned(),
-        override_relative: override_relative.map(str::to_owned),
         is_range: matches!(range, RangeRequest::Satisfiable(..)),
         finished: false,
     };
@@ -648,77 +641,9 @@ async fn serve_dlc(
         state.diagnostics.record_dlc("not_found", "package", &path);
         return not_found_response();
     };
-    // Title screen politika event restore se srovná před
-    // rozhodnutím o override (max. 1×/10 s), aby se Eden
-    // title screen mod přestal/začal servírovat přesně
-    // s oknem obnoveného eventu, ne až dalším během
-    // plánovače.
-    crate::event_schedule::reconcile_throttled(&state);
     let root = dlc_dir(&state);
     let local_path = root.join(&relative);
     let cache_control = cache_control_for_name(file_name(&relative));
-
-    // Override z modu (jen při zapnutých modech) má přednost
-    // před lokálním DLC i upstreamem; původní DLC se nemění
-    // a manifest completeness check se na override nevztahuje
-    // (mod může balíček záměrně nahradit jinou velikostí).
-    // Range/ETag řeší stejné serve_local_file jako u DLC.
-    // Override z modu má no-cache: po zapnutí/vypnutí modu
-    // klient ani proxy nesmí držet starou verzi balíčku,
-    // revalidace přes ETag vrátí levné 304.
-    // Pojistka proti smyčce: override balíček, který
-    // klient opakovaně stahuje a odmítá (živě alpha.27
-    // SystemMenus 31× dokola, klient se nedostal do
-    // města), se přestane servírovat a klient dostane
-    // původní DLC jako bez modu. Override indexů se
-    // při aktivní smyčce také neservírují, jinak by
-    // klient podle přepsaného indexu dál žádal
-    // odmítaný balíček. Po vypršení okna detekce se
-    // override zase servírují.
-    // Loop breaker se váže jen na odmítaný override
-    // balíček a indexy téhož modu; cizí mody ani původní
-    // DLC stažené mnoha hráči ho nevyvolají.
-    let loop_breaker = if dlc_kind(file_name(&relative)) == "index" {
-        let index_source = state.mods.override_source(&relative);
-        index_source.is_some()
-            && state.diagnostics.dlc_loop_packages().iter().any(|package| {
-                state
-                    .mods
-                    .override_source(Path::new(package))
-                    .is_some_and(|source| Some(source) == index_source)
-                    || state.mods.snapshot().mods.iter().any(|module| {
-                        Some(&module.folder) == index_source.as_ref()
-                            && module
-                                .package_overrides
-                                .iter()
-                                .any(|path| file_name(Path::new(path)) == package)
-                    })
-            })
-    } else {
-        state.diagnostics.dlc_loop_active(file_name(&relative))
-    };
-    if loop_breaker && state.mods.override_path(&relative).is_some() {
-        tracing::warn!(
-            path = %relative.display(),
-            "aktivní smyčka opakovaného stahování DLC: override modu se dočasně neservíruje, klient dostane původní DLC"
-        );
-    }
-    if !loop_breaker
-        && let Some(override_path) = state.mods.override_path(&relative)
-        && let Some(response) = serve_local_file(
-            &override_path,
-            &headers,
-            INDEX_CACHE_CONTROL,
-            &state.diagnostics,
-            file_name(&relative),
-            Some(&relative.to_string_lossy().replace('\\', "/")),
-        )
-        .await
-    {
-        metrics::counter!("dlc_requests_total", "result" => "mod_override").increment(1);
-        return response;
-    }
-
     // Zkrácený/změněný balíček v cache (velikost nesedí
     // s manifestem) se neservíruje: klient by dostal jen část
     // DLC. Zkusí se upstream, jinak chyba místo části.
@@ -730,7 +655,6 @@ async fn serve_dlc(
             cache_control,
             &state.diagnostics,
             file_name(&relative),
-            None,
         )
         .await
     {
@@ -964,9 +888,6 @@ struct FileStream {
     /// Agregace dokončených/přerušených stažení (bez IP).
     diagnostics: std::sync::Arc<crate::diagnostics::Diagnostics>,
     name: String,
-    /// Relativní DLC cesta, když jde o override modu;
-    /// jen takové stažení vstupuje do loop breakeru.
-    override_relative: Option<String>,
     is_range: bool,
     finished: bool,
 }
@@ -984,15 +905,8 @@ impl Drop for FileStream {
         } else {
             "interrupted"
         };
-        match &self.override_relative {
-            Some(relative) => {
-                self.diagnostics
-                    .record_dlc_override(result, dlc_kind(&self.name), relative)
-            }
-            None => self
-                .diagnostics
-                .record_dlc(result, dlc_kind(&self.name), &self.name),
-        }
+        self.diagnostics
+            .record_dlc(result, dlc_kind(&self.name), &self.name);
     }
 }
 

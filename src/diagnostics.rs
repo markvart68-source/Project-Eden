@@ -76,9 +76,6 @@ struct DlcDownloadStats {
     /// Balíčky, u kterých byla smyčka už ohlášena
     /// (balíček -> čas posledního ohlášení).
     loop_reported: HashMap<String, i64>,
-    /// Poslední skutečná stažení override souborů:
-    /// relativní DLC cesta -> (počet, poslední čas).
-    override_downloads: HashMap<String, (u64, i64)>,
 }
 
 /// Kolik plných stažení téhož balíčku v okně = smyčka.
@@ -98,8 +95,6 @@ pub struct DlcDownloadSnapshot {
     pub not_found: u64,
     pub versioned_index_not_found: Vec<UnknownRouteCount>,
     pub loops: Vec<UnknownRouteCount>,
-    /// Poslední skutečná stažení override souborů modů.
-    pub override_downloads: Vec<crate::mods::ModOverrideDownload>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -286,49 +281,14 @@ impl Diagnostics {
         self.record_dlc_at(result, kind, name, unix_now());
     }
 
-    /// Jako [`Self::record_dlc`], ale pro override soubor
-    /// modu: jen dokončená plná stažení override balíčků
-    /// vstupují do detekce smyčky a do přehledu posledních
-    /// stažení. Původní DLC stažené mnoha hráči smyčku
-    /// nevyvolá.
-    pub fn record_dlc_override(&self, result: &'static str, kind: &'static str, name: &str) {
-        self.record_dlc_override_at(result, kind, name, unix_now());
-    }
-
-    fn record_dlc_override_at(
-        &self,
-        result: &'static str,
-        kind: &'static str,
-        name: &str,
-        now: i64,
-    ) {
-        self.record_dlc_inner(result, kind, name, now, true);
-    }
-
     fn record_dlc_at(&self, result: &'static str, kind: &'static str, name: &str, now: i64) {
-        self.record_dlc_inner(result, kind, name, now, false);
+        self.record_dlc_inner(result, kind, name, now);
     }
 
-    fn record_dlc_inner(
-        &self,
-        result: &'static str,
-        kind: &'static str,
-        name: &str,
-        now: i64,
-        is_override: bool,
-    ) {
+    fn record_dlc_inner(&self, result: &'static str, kind: &'static str, name: &str, now: i64) {
         crate::metrics::record_dlc_download(result, kind);
         let mut dlc = self.dlc.lock().expect("diagnostics mutex je otrávený");
         *dlc.counts.entry((result, kind)).or_default() += 1;
-        if is_override
-            && matches!(result, "completed" | "range" | "not_modified")
-            && (dlc.override_downloads.contains_key(name)
-                || dlc.override_downloads.len() < MAX_DLC_KEYS)
-        {
-            let entry = dlc.override_downloads.entry(name.to_owned()).or_default();
-            entry.0 += 1;
-            entry.1 = now;
-        }
         let name = name.rsplit('/').next().unwrap_or(name);
         if result == "not_found" && kind == "index" && is_versioned_index_name(name) {
             if dlc.versioned_index_404.contains_key(name)
@@ -341,7 +301,7 @@ impl Diagnostics {
                     .or_default() += 1;
             }
         }
-        if is_override && result == "completed" && kind == "package" {
+        if result == "completed" && kind == "package" {
             if !dlc.completed_full.contains_key(name) && dlc.completed_full.len() >= MAX_DLC_KEYS {
                 return;
             }
@@ -368,99 +328,6 @@ impl Diagnostics {
                 }
             }
         }
-    }
-
-    /// Je právě aktivní smyčka opakovaného stahování
-    /// daného balíčku (práh stažení v okně)? Slouží
-    /// pojistce v DLC routě: override balíček modu,
-    /// který klient dokola odmítá, se přestane
-    /// servírovat a klient dostane původní DLC, aby se
-    /// dostal do města (živě alpha.27).
-    pub fn dlc_loop_active(&self, name: &str) -> bool {
-        let name = name.rsplit('/').next().unwrap_or(name);
-        let now = unix_now();
-        let dlc = self.dlc.lock().expect("diagnostics mutex je otrávený");
-        dlc.completed_full.get(name).is_some_and(|times| {
-            times
-                .iter()
-                .filter(|time| now - **time <= DLC_LOOP_WINDOW_SECS)
-                .count()
-                >= DLC_LOOP_THRESHOLD
-        })
-    }
-
-    /// Je aktivní smyčka opakovaného stahování
-    /// jakéhokoli balíčku? Override indexů se při ní
-    /// také neservírují, jinak by klient podle
-    /// přepsaného indexu dál žádal odmítaný balíček.
-    pub fn any_dlc_loop_active(&self) -> bool {
-        let now = unix_now();
-        let dlc = self.dlc.lock().expect("diagnostics mutex je otrávený");
-        dlc.completed_full.values().any(|times| {
-            times
-                .iter()
-                .filter(|time| now - **time <= DLC_LOOP_WINDOW_SECS)
-                .count()
-                >= DLC_LOOP_THRESHOLD
-        })
-    }
-
-    /// Balíčky s právě aktivní smyčkou override stažení.
-    pub fn dlc_loop_packages(&self) -> Vec<String> {
-        let now = unix_now();
-        let dlc = self.dlc.lock().expect("diagnostics mutex je otrávený");
-        let mut packages: Vec<String> = dlc
-            .completed_full
-            .iter()
-            .filter(|(_, times)| {
-                times
-                    .iter()
-                    .filter(|time| now - **time <= DLC_LOOP_WINDOW_SECS)
-                    .count()
-                    >= DLC_LOOP_THRESHOLD
-            })
-            .map(|(name, _)| name.clone())
-            .collect();
-        packages.sort();
-        packages
-    }
-
-    /// Poslední skutečná stažení override souborů pro
-    /// dashboard modů (bez IP/hráčů).
-    pub fn override_download_snapshot(&self) -> Vec<crate::mods::ModOverrideDownload> {
-        let now = unix_now();
-        let dlc = self.dlc.lock().expect("diagnostics mutex je otrávený");
-        let mut rows: Vec<crate::mods::ModOverrideDownload> = dlc
-            .override_downloads
-            .iter()
-            .map(|(path, (count, last_seen))| {
-                let base = path.rsplit('/').next().unwrap_or(path);
-                let downloads_in_window = dlc
-                    .completed_full
-                    .get(base)
-                    .map(|times| {
-                        times
-                            .iter()
-                            .filter(|time| now - **time <= DLC_LOOP_WINDOW_SECS)
-                            .count() as u64
-                    })
-                    .unwrap_or(0);
-                crate::mods::ModOverrideDownload {
-                    path: path.clone(),
-                    count: *count,
-                    last_seen: *last_seen,
-                    downloads_in_window,
-                    loop_active: downloads_in_window >= DLC_LOOP_THRESHOLD as u64,
-                }
-            })
-            .collect();
-        rows.sort_by(|a, b| {
-            b.last_seen
-                .cmp(&a.last_seen)
-                .then_with(|| a.path.cmp(&b.path))
-        });
-        rows.truncate(UNKNOWN_SNAPSHOT_LIMIT);
-        rows
     }
 
     /// Souhrn stahování DLC pro dashboard (bez IP).
@@ -501,36 +368,6 @@ impl Diagnostics {
             .filter(|row| row.count >= DLC_LOOP_THRESHOLD as u64)
             .collect();
         loops.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.path.cmp(&b.path)));
-        let mut override_downloads: Vec<crate::mods::ModOverrideDownload> = dlc
-            .override_downloads
-            .iter()
-            .map(|(path, (count, last_seen))| {
-                let base = path.rsplit('/').next().unwrap_or(path);
-                let downloads_in_window = dlc
-                    .completed_full
-                    .get(base)
-                    .map(|times| {
-                        times
-                            .iter()
-                            .filter(|time| now - **time <= DLC_LOOP_WINDOW_SECS)
-                            .count() as u64
-                    })
-                    .unwrap_or(0);
-                crate::mods::ModOverrideDownload {
-                    path: path.clone(),
-                    count: *count,
-                    last_seen: *last_seen,
-                    downloads_in_window,
-                    loop_active: downloads_in_window >= DLC_LOOP_THRESHOLD as u64,
-                }
-            })
-            .collect();
-        override_downloads.sort_by(|a, b| {
-            b.last_seen
-                .cmp(&a.last_seen)
-                .then_with(|| a.path.cmp(&b.path))
-        });
-        override_downloads.truncate(UNKNOWN_SNAPSHOT_LIMIT);
         DlcDownloadSnapshot {
             completed: sum("completed") + sum("downloaded"),
             interrupted: sum("interrupted"),
@@ -539,7 +376,6 @@ impl Diagnostics {
             not_found: sum("not_found"),
             versioned_index_not_found: versioned,
             loops,
-            override_downloads,
         }
     }
 
@@ -805,7 +641,7 @@ mod tests {
         let diagnostics = Diagnostics::default();
         // Dokončená plná stažení téhož balíčku v okně = smyčka.
         for offset in 0..5 {
-            diagnostics.record_dlc_override_at(
+            diagnostics.record_dlc_at(
                 "completed",
                 "package",
                 "a/SystemMenus-r1.zip",
@@ -833,26 +669,6 @@ mod tests {
         assert!(dlc.loop_reported.contains_key("SystemMenus-r1.zip"));
         assert!(is_versioned_index_name("DLCIndex-v4-69-5-abc.zip"));
         assert!(!is_versioned_index_name("DLCIndex-Main.xml"));
-    }
-
-    #[test]
-    fn dlc_loop_active_for_breaker() {
-        let diagnostics = Diagnostics::default();
-        assert!(!diagnostics.dlc_loop_active("SystemMenus-r1.zip"));
-        assert!(!diagnostics.any_dlc_loop_active());
-        // Původní DLC stažené mnoha hráči smyčku nevyvolá.
-        for _ in 0..DLC_LOOP_THRESHOLD {
-            diagnostics.record_dlc("completed", "package", "a/SystemMenus-r1.zip");
-        }
-        assert!(!diagnostics.dlc_loop_active("SystemMenus-r1.zip"));
-        for _ in 0..DLC_LOOP_THRESHOLD {
-            diagnostics.record_dlc_override("completed", "package", "a/SystemMenus-r1.zip");
-        }
-        // Pojistka v DLC routě podle toho přestane
-        // servírovat override balíček i override indexů.
-        assert!(diagnostics.dlc_loop_active("SystemMenus-r1.zip"));
-        assert!(diagnostics.any_dlc_loop_active());
-        assert!(!diagnostics.dlc_loop_active("Other-r1.zip"));
     }
 
     #[test]

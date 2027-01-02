@@ -7,7 +7,7 @@ Použití:
 Kontroluje:
   * archiv obsahuje všechny očekávané soubory (server, na Windows i
     launcher Project-Eden.exe, start skripty, configs/, directions/,
-    dlc/README.txt, data/README.txt, mods/README.txt,
+    dlc/README.txt, data/README.txt,
     assets/town-viewer/README.txt, config.example.toml, README.md,
     CHANGELOG.md, LICENSE; na Ubuntu i deploy/project-eden.service),
   * žádné dvě položky se neliší jen velikostí písmen (na Windows by se
@@ -18,8 +18,8 @@ Kontroluje:
 
 Se --smoke archiv rozbalí do čistého dočasného adresáře, spustí server
 binárku přímo z rozbaleného balíčku na zadaném portu, počká na
-GET /health, ověří vytvoření config.toml, data/, dlc/ a
-mods/README.txt a server
+GET /health, ověří vytvoření config.toml, data/ a dlc/
+a server
 korektně ukončí. Autoupdater i Windows firewall setup jsou pro test
 vypnuté přes env (GSR_AUTO_UPDATE=off, GSR_NO_FIREWALL=1), launcher se
 nespouští, takže se neotevře prohlížeč.
@@ -48,7 +48,6 @@ EXPECTED_COMMON = [
     "directions/com.ea.game.simpsons4_row.json",
     "dlc/README.txt",
     "data/README.txt",
-    "mods/README.txt",
     "assets/town-viewer/README.txt",
     "config.example.toml",
     "README.md",
@@ -214,7 +213,7 @@ def smoke_test(archive: Path, platform: str, port: int) -> list[str]:
             except json.JSONDecodeError:
                 errors.append("smoke: /health nevrátil platný JSON")
 
-        for name in ("config.toml", "data", "dlc", "mods/README.txt"):
+        for name in ("config.toml", "data", "dlc"):
             if not (workdir / name).exists():
                 errors.append(f"smoke: po prvním startu chybí {name}")
     finally:
@@ -290,12 +289,6 @@ def self_test() -> int:
     check(
         "chybějící data/README.txt",
         [e for e in EXPECTED["ubuntu"] if e != "data/README.txt"],
-        "ubuntu",
-        False,
-    )
-    check(
-        "chybějící mods/README.txt",
-        [e for e in EXPECTED["ubuntu"] if e != "mods/README.txt"],
         "ubuntu",
         False,
     )

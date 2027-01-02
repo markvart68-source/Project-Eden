@@ -34,13 +34,11 @@ Vlevo je hlavní menu. **Přehled** ukazuje stav serveru, průvodce prvním spu�
 
 ![Prohlížeč herních dat](images/admin-gamedata-search.png)
 
-**Herní data** vyhledávají budovy, postavy, joby, questy a měny podle ID i názvu. Budovy, dekorace a postavy mají v obou dashboardech náhled sprite (líně načítaný, s cache prohlížeče) z dodaných spritů, jinak přímo z DLC přes town viewer pipeline; detail ukazuje větší náhled. Když DLC nebo sprite chybí, místo obrázku je zástupný text a stránka funguje dál. Náhled smí jen přihlášený admin/moderátor nebo hráč a endpoint má rate limit. Sprity ze zapnutých modů mají přednost před DLC a zdroj se ukazuje jako „sprite z modu“. Stránka má navíc **Sprite katalog** (budovy, dekorace, postavy, skiny a další sprity z modů) s přehledem zdrojů a tlačítkem atlasu aktuální stránky.
+**Herní data** vyhledávají budovy, postavy, joby, questy a měny podle ID i názvu. Budovy, dekorace a postavy mají v obou dashboardech náhled sprite (líně načítaný, s cache prohlížeče) z dodaných spritů, jinak přímo z DLC přes town viewer pipeline; detail ukazuje větší náhled. Když DLC nebo sprite chybí, místo obrázku je zástupný text a stránka funguje dál. Náhled smí jen přihlášený admin/moderátor nebo hráč a endpoint má rate limit. Stránka má navíc **Sprite katalog** (budovy, dekorace, postavy, skiny a další sprity) s přehledem zdrojů a tlačítkem atlasu aktuální stránky.
 
 ![Kontrola DLC](images/admin-dlc-check.png)
 
 **DLC** porovná složku DLC s manifestem a hlásí chybějící soubory, velikosti a CRC.
-
-**Mody** (jen plný admin) ukazují mody z `mods/` složky, jejich prioritu, konflikty a co přepisují; jednotlivé mody i celé zapnutí (`mods_enabled`) jdou přepnout hned bez restartu a index obnovit. Detail: [mods.md](mods.md).
 
 ![Town viewer v admin dashboardu](images/admin-town-viewer.png)
 

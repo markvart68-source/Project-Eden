@@ -82,8 +82,6 @@ fn fixture_with(
         apk_patcher_temp_dir: dir.join("apk-patcher"),
         memory_dump_directory: dir.join("dumps"),
         https_enabled,
-        mods_enabled: event_restore.is_some(),
-        mods_directory: dir.join("mods"),
         event_restore: event_restore.unwrap_or_default(),
         ..Config::default()
     };
@@ -764,8 +762,7 @@ async fn admin_api_users_savefiles_config_and_logs() {
     let body = response.json();
     assert_eq!(body["starting_donuts"], 77);
     assert!(body["_env_overrides"].is_array());
-    assert!(body["_live_mods_enabled"].is_boolean());
-    assert!(body["event_restore"]["title_screen_policy"].is_string());
+    assert!(body["event_restore"]["title_screen_package"].is_string());
 
     // Restart se v testu nikdy nevolá úspěšně, jen bez auth.
     let response = call_json(
@@ -4431,7 +4428,7 @@ async fn town_viewer_sprites_directly_from_dlc() {
 }
 
 #[tokio::test]
-async fn sprite_catalog_atlas_and_mod_sprites() {
+async fn sprite_catalog_atlas_and_dlc_sprites() {
     use std::io::Write as _;
     let fx = fixture();
     let zip_bytes = |entries: &[(&str, &[u8])]| {
@@ -4483,33 +4480,13 @@ async fn sprite_catalog_atlas_and_mod_sprites() {
         ("simpsonshouse.rgb", &dlc_house),
         ("homer_idle.bcell", &bcell),
         ("homer_idle_image_1.rgb", &homer_main),
+        ("homer_donutskin.rgb", &dlc_house),
         ("SHADOW.rgb", &shadow),
     ]);
     let package = zip_bytes(&[("0", b"BGrm"), ("1", &nested)]);
     let dlc_dir = fx.state.config.dlc_directory.join("4.69");
     std::fs::create_dir_all(&dlc_dir).unwrap();
     std::fs::write(dlc_dir.join("BuildDecoGame-25-r497432-ABC.zip"), package).unwrap();
-    // Mod přepisuje tentýž balíček: dům 2x2 + nový sprite.
-    let mod_house = rgb(2, 2, 0x0f0f);
-    let mod_nested = zip_bytes(&[
-        ("simpsonshouse.rgb", &mod_house),
-        ("novy_sprite_modu.rgb", &mod_house),
-        ("homer_donutskin.rgb", &mod_house),
-    ]);
-    let mod_package = zip_bytes(&[("0", b"BGrm"), ("1", &mod_nested)]);
-    let mod_dir = fx.dir.join("mods/sprite-mod/dlc/4.69");
-    std::fs::create_dir_all(&mod_dir).unwrap();
-    std::fs::write(
-        fx.dir.join("mods/sprite-mod/mod.toml"),
-        "name = \"Sprite mod\"\nversion = \"1.0\"\ndescription = \"Sprity\"\npriority = 5\n",
-    )
-    .unwrap();
-    std::fs::write(
-        mod_dir.join("BuildDecoGame-25-r497432-ABC.zip"),
-        mod_package,
-    )
-    .unwrap();
-
     let cookie = admin_cookie(&fx.app).await;
     let auth = [("cookie", cookie.as_str())];
     let player = [("cookie", "userToken=token-a")];
@@ -4532,8 +4509,7 @@ async fn sprite_catalog_atlas_and_mod_sprites() {
         assert_eq!(response.status, StatusCode::BAD_REQUEST, "{uri}");
     }
 
-    // Mody vypnuté (výchozí): katalog ukazuje DLC zdroj,
-    // žádný sprite z modu, chování jako před dávkou 7.
+    // Katalog ukazuje DLC zdroj.
     let catalog_uri = "/dashboard/api/town-viewer/catalog?category=buildings&q=simpson%20house";
     let mut json = serde_json::Value::Null;
     for _ in 0..200 {
@@ -4545,7 +4521,6 @@ async fn sprite_catalog_atlas_and_mod_sprites() {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    assert_eq!(json["modEntries"], 0, "{json}");
     let home = json["results"]
         .as_array()
         .unwrap()
@@ -4592,30 +4567,7 @@ async fn sprite_catalog_atlas_and_mod_sprites() {
     assert!(json["summary"]["decorations"].as_u64().unwrap() > 100);
     assert!(json["summary"]["characters"].as_u64().unwrap() > 100);
 
-    // Zapnutí modů: overlay nahradí balíček, katalog,
-    // sprite endpoint i game-data prohlížeč ukazují mod.
-    fx.state.mods.set_enabled(true);
-    let mut json = serde_json::Value::Null;
-    for _ in 0..200 {
-        let response = call(&fx.app, "GET", catalog_uri, &auth, Body::empty()).await;
-        json = response.json();
-        if json["results"][0]["source"] == "mod" {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    let home = json["results"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["id"] == 1)
-        .unwrap()
-        .clone();
-    assert_eq!(home["source"], "mod", "{json}");
-    assert_eq!(home["modFolder"], "sprite-mod");
-    assert_eq!(home["width"], 2);
-    assert!(json["modEntries"].as_u64().unwrap() >= 3);
-    // Skin a nový sprite modu v katalogu (i pro hráče).
+    // Skin z DLC v katalogu (i pro hráče).
     let response = call(
         &fx.app,
         "GET",
@@ -4626,23 +4578,23 @@ async fn sprite_catalog_atlas_and_mod_sprites() {
     .await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.text());
     assert_eq!(response.json()["results"][0]["sprite"], "homer_donutskin");
-    assert_eq!(response.json()["results"][0]["source"], "mod");
+    assert_eq!(response.json()["results"][0]["source"], "dlc");
     let response = call(
         &fx.app,
         "GET",
-        "/dashboard/api/town-viewer/catalog?category=sprites&q=novy_sprite_modu",
+        "/dashboard/api/town-viewer/catalog?category=sprites&q=novy_sprite",
         &auth,
         Body::empty(),
     )
     .await;
-    assert_eq!(response.json()["total"], 1, "{}", response.text());
+    assert_eq!(response.json()["total"], 0, "{}", response.text());
 
     let sprite_uri =
         "/dashboard/api/town-viewer/sprite?path=buildings%2Fsimpsonshouse%2FNeutral%2FNeutral.webp";
     let response = call(&fx.app, "GET", sprite_uri, &auth, Body::empty()).await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.text());
     assert!(response.body.starts_with(b"\x89PNG"));
-    assert_eq!(response.headers.get("x-town-viewer-source").unwrap(), "mod");
+    assert_eq!(response.headers.get("x-town-viewer-source").unwrap(), "dlc");
     let etag = response
         .headers
         .get(header::ETAG)
@@ -4650,7 +4602,7 @@ async fn sprite_catalog_atlas_and_mod_sprites() {
         .to_str()
         .unwrap()
         .to_owned();
-    assert!(etag.contains("mod-"), "{etag}");
+    assert!(etag.contains("dlc-"), "{etag}");
     // 304 i pro slabý W/ ETag, seznam a `*` (jako
     // statické assety) a vždy s Cache-Control.
     for value in [
@@ -4678,7 +4630,7 @@ async fn sprite_catalog_atlas_and_mod_sprites() {
         );
         assert_eq!(response.headers.get(header::ETAG).unwrap(), etag.as_str());
     }
-    // Game-data prohlížeč: zdroj mod.
+    // Game-data prohlížeč: zdroj DLC.
     let response = call(
         &fx.app,
         "GET",
@@ -4688,11 +4640,11 @@ async fn sprite_catalog_atlas_and_mod_sprites() {
     )
     .await;
     let entry = response.json()["results"][0].clone();
-    assert_eq!(entry["sprite_source"], "mod", "{entry}");
+    assert_eq!(entry["sprite_source"], "dlc", "{entry}");
     assert_eq!(entry["has_sprite"], true);
 
     // Atlas: manifest, stránka PNG, ETag/304, chybějící sprite.
-    let atlas_uri = "/dashboard/api/town-viewer/atlas?sprites=simpsonshouse,novy_sprite_modu,chybi";
+    let atlas_uri = "/dashboard/api/town-viewer/atlas?sprites=simpsonshouse,homer_donutskin,chybi";
     let response = call(&fx.app, "GET", atlas_uri, &auth, Body::empty()).await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.text());
     let manifest = response.json();
@@ -4704,7 +4656,7 @@ async fn sprite_catalog_atlas_and_mod_sprites() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|rect| rect["source"] == "mod")
+            .all(|rect| rect["source"] == "dlc")
     );
     let atlas_etag = response
         .headers
@@ -4738,7 +4690,7 @@ async fn sprite_catalog_atlas_and_mod_sprites() {
         );
     }
     let page_uri =
-        "/dashboard/api/town-viewer/atlas/page?sprites=simpsonshouse,novy_sprite_modu,chybi&page=0";
+        "/dashboard/api/town-viewer/atlas/page?sprites=simpsonshouse,homer_donutskin,chybi&page=0";
     let response = call(&fx.app, "GET", page_uri, &player, Body::empty()).await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.text());
     assert!(response.body.starts_with(b"\x89PNG"));
@@ -4782,23 +4734,6 @@ async fn sprite_catalog_atlas_and_mod_sprites() {
     )
     .await;
     assert_eq!(response.status, StatusCode::NOT_FOUND);
-
-    // Vypnutí modů vrátí DLC zdroj beze změny DLC složky.
-    fx.state.mods.set_enabled(false);
-    let mut source = String::new();
-    for _ in 0..200 {
-        let response = call(&fx.app, "GET", catalog_uri, &auth, Body::empty()).await;
-        let json = response.json();
-        source = json["results"][0]["source"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        if source == "dlc" && json["modEntries"] == 0 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    assert_eq!(source, "dlc");
 }
 
 #[tokio::test]
@@ -5913,18 +5848,7 @@ async fn event_restore_active_window_precedence_and_title_screen() {
     let cookie = admin_cookie(&fx.app).await;
     let auth = [("cookie", cookie.as_str())];
 
-    // Aktivní restore potlačí Eden title screen mod hned
-    // při startu (reconcile v AppState::new).
     assert!(fx.state.restore_active.load(Ordering::Relaxed));
-    assert!(fx.state.mods.title_screen_suppressed());
-    assert!(
-        fx.state
-            .mods
-            .override_path(std::path::Path::new(
-                crate::title_screen_mod::SYSTEM_MENUS_PACKAGE
-            ))
-            .is_none()
-    );
 
     // Lobby čas = referenční čas katalogu + uplynulých
     // ~60 s + offset 3600 s, běží s reálným časem.
@@ -6002,7 +5926,6 @@ async fn event_restore_active_window_precedence_and_title_screen() {
     assert_eq!(body["restore"]["currentAct"]["name"], "Act 1");
     assert_eq!(body["restore"]["prizeTrack"][1]["threshold"], 500);
     assert_eq!(body["restore"]["titleScreen"]["expected"], "event");
-    assert_eq!(body["restore"]["titleScreen"]["edenModSuppressed"], true);
     assert_eq!(
         body["restore"]["titleScreen"]["package"],
         "example/EventMenus-1.zip"
@@ -6023,20 +5946,11 @@ async fn event_restore_active_window_precedence_and_title_screen() {
     assert!(saved.event_restore.enabled);
     assert_eq!(saved.event_restore.event_key, "abartfuture");
 
-    // Po konci okna se potlačení title screen modu zruší
-    // a efektivní čas se vrátí plánu/ručnímu nastavení.
+    // Po konci okna se efektivní čas vrátí plánu/ručnímu
+    // nastavení.
     let restore_end = fx.state.event_restore.restore_end;
     crate::event_schedule::reconcile(&fx.state, restore_end + 1);
     assert!(!fx.state.restore_active.load(Ordering::Relaxed));
-    assert!(!fx.state.mods.title_screen_suppressed());
-    assert!(
-        fx.state
-            .mods
-            .override_path(std::path::Path::new(
-                crate::title_screen_mod::SYSTEM_MENUS_PACKAGE
-            ))
-            .is_some()
-    );
 }
 
 #[tokio::test]

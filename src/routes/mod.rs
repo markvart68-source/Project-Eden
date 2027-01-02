@@ -20,7 +20,6 @@ pub mod dashboard;
 pub mod dashboard_api;
 pub mod dashboard_ui;
 pub mod dlc;
-pub mod endpoint_mods;
 pub mod event;
 pub mod friends;
 pub mod gameplay;
@@ -171,9 +170,6 @@ pub fn router(config: &crate::config::Config) -> Router<AppState> {
         // (handlery vrací 404), stejné bezpečnostní
         // hlavičky včetně CSP jako dashboardy.
         .nest("/public", public::router().layer(from_fn(security_headers)))
-        // Endpoint moding: klient se serveru přímo zeptá
-        // na módy mimo DLC (/mods/api/v1/*).
-        .merge(endpoint_mods::router())
         // Fáze 5: DLC soubory (local_dlc_folder, výchozí /dlc)
         .merge(dlc::router(config))
         // Avatary hráčů (GET /avatar/<mayhemId> + catch-all
@@ -235,8 +231,6 @@ mod tests_batch6;
 mod tests_dashboard;
 #[cfg(test)]
 mod tests_database;
-#[cfg(test)]
-mod tests_mods;
 #[cfg(test)]
 mod tests_ops;
 #[cfg(test)]

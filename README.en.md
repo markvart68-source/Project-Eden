@@ -11,24 +11,24 @@ Technical and developer documentation lives in [`docs/`](docs/README.md).
 The GitHub Wiki is a landing page for operators, players and developers
 and links into `docs/`, the versioned source of truth.
 
-## Alpha release v0.1.0-alpha.33
+## Alpha release v0.1.0-alpha.34
 
 The current alpha (1 Jan 2027) is compiled and packaged for Windows and
 Ubuntu, with no need to install Rust:
 
-- `Project-Eden-v0.1.0-alpha.33-windows-x64.zip` – unzip and double-click
+- `Project-Eden-v0.1.0-alpha.34-windows-x64.zip` – unzip and double-click
   `Project-Eden.exe`; the dashboard opens in your browser.
-- `Project-Eden-v0.1.0-alpha.33-ubuntu-x64.tar.gz` – unzip and run
+- `Project-Eden-v0.1.0-alpha.34-ubuntu-x64.tar.gz` – unzip and run
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – package checksums.
 - `sbom-server.cdx.json` and `sbom-launcher.cdx.json` – SBOM files;
   packages and SBOMs carry GitHub build-provenance attestation.
 
 Packages are in Releases:
-[v0.1.0-alpha.33](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.33).
+[v0.1.0-alpha.34](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.34).
 Changes and known limitations are in [CHANGELOG.md](CHANGELOG.md).
 
-New in alpha.33: mobile dashboards and a simple mode for the user dashboard, player folders `data/<email>--<mayhemId>/`, EU legal templates for public mode, an event restore checklist and tutorial softlock checks, safe town load/save speedups, the TSTO generateCode partner mode with the team name from config, and mods hardening (atomic package + index groups, loop breaker and a truthful Mods dashboard). Alpha.32 before it fixed duplicate friends: friends no longer show twice in game as neighbors and Origin Friends not in game at the same time, and the avatar binds to the neighbor. Alpha.31 before it brought seven batches of findings from
+New in alpha.34: town viewer sprite fix in the admin and user dashboards (the town reloads itself while DLC indexing runs and sprites appear without a manual refresh). Alpha.33 before it brought mobile dashboards and a simple mode for the user dashboard, player folders `data/<email>--<mayhemId>/`, EU legal templates for public mode, an event restore checklist and tutorial softlock checks, safe town load/save speedups, the TSTO generateCode partner mode with the team name from config, and mods hardening (atomic package + index groups, loop breaker and a truthful Mods dashboard). Alpha.32 before it fixed duplicate friends: friends no longer show twice in game as neighbors and Origin Friends not in game at the same time, and the avatar binds to the neighbor. Alpha.31 before it brought seven batches of findings from
 client analysis and operations. Quick wins (custom
 config aliases, empty offers, telemetrylog and an
 unknown-path overview with last-seen times),
@@ -375,27 +375,13 @@ details are in
 [docs/dlc-data.md](docs/dlc-data.md) and
 [docs/town-viewer.md](docs/town-viewer.md).
 
-## Mods
-
-Selected DLC components (menu/title screen packages, icons,
-gamescripts) can be overridden by mods from the `mods/` folder
-without changing the original DLC. Mods are off by default
-(`mods_enabled = false`); each mod is a subfolder with a
-`mod.toml` manifest and files under `dlc/` mirroring DLC
-relative paths. Higher `priority` wins, ties are broken by
-folder name. The admin dashboard **Mods** section (full admin
-only) lists mods and conflicts and toggles individual mods,
-the whole feature and index reloads live without a restart.
-A mod cannot override the config, data, database, towns, tokens
-or executable files. Details: [docs/mods.md](docs/mods.md).
-
 ## Commands and resilience
 
 The server has terminal commands that also work without a
 running server: `project-eden-server --help`, `status`,
 `doctor`, `config validate|show`, `backup create|list|verify`,
 `user list|search|ban|unban`, `town export|import|analyze`, `import`,
-`dlc check|index|build`, `mods preview`, `rgb check|encode|decode`, `update check`, `logs tail`,
+`dlc check|index|build`, `rgb check|encode|decode`, `update check`, `logs tail`,
 `crash list|show|dump`, `event list|schedule|restore` and `db …`.
 Install bash, zsh, fish or PowerShell completions with
 `project-eden-server completions install <shell>`. The same

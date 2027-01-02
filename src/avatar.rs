@@ -324,7 +324,7 @@ fn decode_avatar(bytes: &[u8], kind: AvatarKind) -> Option<crate::town_viewer_dl
             if !avatar_dimensions_ok(width, height) {
                 return None;
             }
-            let image = crate::title_screen_mod::decode_png(bytes).ok()?;
+            let image = crate::town_viewer_dlc::decode_png(bytes).ok()?;
             (image.width == width && image.height == height).then_some(image)
         }
         AvatarKind::Jpeg => {
@@ -779,7 +779,7 @@ mod tests {
         // Středový ořez 2x2 (sloupec 1 červený, 2 modrý),
         // zmenšeno na 32x32.
         let square = square_png(&png, 32).unwrap();
-        let decoded = crate::title_screen_mod::decode_png(&square).unwrap();
+        let decoded = crate::town_viewer_dlc::decode_png(&square).unwrap();
         assert_eq!((decoded.width, decoded.height), (32, 32));
         assert_eq!(&decoded.pixels[0..4], &[255, 0, 0, 255]);
         let right = (31 * 4) as usize;
@@ -821,7 +821,7 @@ mod tests {
         );
         assert_eq!(detect_kind(&jpeg), Some(AvatarKind::Jpeg));
         let square = square_avatar_png(&jpeg, AvatarKind::Jpeg, 32).unwrap();
-        let decoded = crate::title_screen_mod::decode_png(&square).unwrap();
+        let decoded = crate::town_viewer_dlc::decode_png(&square).unwrap();
         assert_eq!((decoded.width, decoded.height), (32, 32));
         // JPEG je ztrátový, barvy jen přibližně.
         assert!(
@@ -844,7 +844,7 @@ mod tests {
             let webp = decode_fixture(fixture);
             assert_eq!(detect_kind(&webp), Some(AvatarKind::WebP));
             let square = square_avatar_png(&webp, AvatarKind::WebP, 64).unwrap();
-            let decoded = crate::title_screen_mod::decode_png(&square).unwrap();
+            let decoded = crate::town_viewer_dlc::decode_png(&square).unwrap();
             assert_eq!((decoded.width, decoded.height), (64, 64));
             assert!(decoded.pixels[0] > 200 && decoded.pixels[2] < 80);
             assert_eq!(decoded.pixels[3], 255);

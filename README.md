@@ -11,24 +11,24 @@ Technická a vývojová dokumentace je v [`docs/`](docs/README.md).
 GitHub Wiki je rozcestník pro provozovatele, hráče i vývojáře a odkazuje
 do `docs/`, kde je zdroj pravdy verzovaný spolu s kódem.
 
-## Alpha release v0.1.0-alpha.33
+## Alpha release v0.1.0-alpha.34
 
 Aktuální alpha verze (1. 1. 2027) je zkompilovaná a zabalená pro Windows
 i Ubuntu, bez nutnosti instalovat Rust:
 
-- `Project-Eden-v0.1.0-alpha.33-windows-x64.zip` – rozbal a dvojklik
+- `Project-Eden-v0.1.0-alpha.34-windows-x64.zip` – rozbal a dvojklik
   na `Project-Eden.exe`, dashboard se otevře v prohlížeči.
-- `Project-Eden-v0.1.0-alpha.33-ubuntu-x64.tar.gz` – rozbal a spusť
+- `Project-Eden-v0.1.0-alpha.34-ubuntu-x64.tar.gz` – rozbal a spusť
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – kontrolní součty balíčků.
 - `sbom-server.cdx.json` a `sbom-launcher.cdx.json` – SBOM;
   balíčky i SBOM mají GitHub atestaci původu.
 
 Balíčky jsou v sekci Releases:
-[v0.1.0-alpha.33](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.33).
+[v0.1.0-alpha.34](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.34).
 Změny a známá omezení popisuje [CHANGELOG.md](CHANGELOG.md).
 
-Novinky alpha.33: mobilní dashboardy a zjednodušený režim user dashboardu, složky hráčů `data/<email>--<mayhemId>/`, právní šablony EU pro veřejný režim, checklist event restore a softlock testy tutorialu, bezpečné zrychlení načítání a ukládání měst, TSTO partner režim generateCode s team name z konfigurace a zrobustnění módů (atomické skupiny balíček + indexy, loop breaker a pravdivější dashboard Mody). Alpha.32 předtím opravila duplicitní přátele: přátelé se ve hře už nezobrazují dvakrát jako sousedé a zároveň Origin Friends not in game a avatar se váže na souseda. Alpha.31 předtím přinesla sedm dávek poznatků z analýzy
+Novinky alpha.34: oprava spritů town vieweru v admin i user dashboardu (město se během indexace DLC samo znovu načte a sprity se objeví bez ručního obnovení). Alpha.33 předtím přinesla mobilní dashboardy a zjednodušený režim user dashboardu, složky hráčů `data/<email>--<mayhemId>/`, právní šablony EU pro veřejný režim, checklist event restore a softlock testy tutorialu, bezpečné zrychlení načítání a ukládání měst, TSTO partner režim generateCode s team name z konfigurace a zrobustnění módů (atomické skupiny balíček + indexy, loop breaker a pravdivější dashboard Mody). Alpha.32 předtím opravila duplicitní přátele: přátelé se ve hře už nezobrazují dvakrát jako sousedé a zároveň Origin Friends not in game a avatar se váže na souseda. Alpha.31 předtím přinesla sedm dávek poznatků z analýzy
 klienta a provozu. Rychlé výhry (custom config aliasy,
 prázdné offers, telemetrylog a přehled neznámých cest
 s časem posledního výskytu), zrušení odeslané pozvánky
@@ -43,7 +43,7 @@ domény. Admin 2FA umí důvěryhodná zařízení, hráčská
 zařízení se sledují kvůli session konfliktům,
 poškozená města jdou do karantény, konfliktní nahrání
 do pending fronty a zálohy lze chránit před rotací.
-Town viewer má katalog spritů, atlas a sprity z modů.
+Town viewer má katalog spritů a atlas.
 Refresh token se bez důkazu z reálného klienta
 neimplementoval, jen se zachycuje tvar požadavku bez
 hodnot. Alpha.30 předtím přinesla dvoufázový
@@ -364,29 +364,13 @@ nesmí přepsat. Technické detaily jsou v
 [docs/dlc-data.md](docs/dlc-data.md) a
 [docs/town-viewer.md](docs/town-viewer.md).
 
-## Mody
-
-Vybrané DLC komponenty (menu/title screen balíčky, ikony,
-gamescripts) jdou přepsat mody ze složky `mods/`, aniž by se
-původní DLC měnilo. Mody jsou výchozí vypnuté
-(`mods_enabled = false`); každý mod je podsložka s manifestem
-`mod.toml` a soubory pod `dlc/`, které zrcadlí relativní cesty
-DLC. Vyšší `priority` vyhrává, při shodě abecední pořadí složky.
-V admin dashboardu v sekci **Mody** (jen plný admin) je seznam
-modů, konflikty, přepínání jednotlivých modů i celku a obnova
-indexu bez restartu, včetně varování linteru menu, náhledu
-změn a důvodu blokování (závislosti/revize/nejednoznačný
-SystemMenus z DLC indexu). Mod nesmí přepsat config, data, databázi,
-města, tokeny ani spustitelné soubory. Detail:
-[docs/mods.md](docs/mods.md).
-
 ## Příkazy a odolnost
 
 Server má příkazy pro terminál i bez běžícího serveru:
 `project-eden-server --help`, `status`, `doctor`,
 `config validate|show`, `backup create|list|verify`,
 `user list|search|ban|unban`, `town export|import|analyze`, `import`,
-`dlc check|index|build`, `mods preview`, `rgb check|encode|decode`, `update check`, `logs tail`,
+`dlc check|index|build`, `rgb check|encode|decode`, `update check`, `logs tail`,
 `crash list|show|dump`, `event list|schedule|restore` a `db …`.
 Autocomplete pro bash, zsh, fish a PowerShell nainstaluje
 `project-eden-server completions install <shell>`. Stejná
