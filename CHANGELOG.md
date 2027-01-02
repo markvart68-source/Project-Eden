@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+Dev build 2027-01-02 (ca14aad) z větve dev: kompletní
+odstranění módů včetně DLC overwrite a endpoint
+modingu.
+
+
 ### Removed
 
 - Mods were removed completely, everywhere: the `mods/`
