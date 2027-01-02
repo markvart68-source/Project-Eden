@@ -19,6 +19,8 @@ COPY src ./src
 COPY proto ./proto
 COPY templates ./templates
 COPY assets ./assets
+# src/legal.rs vkládá právní texty přes include_str! z docs/legal
+COPY docs/legal ./docs/legal
 # build.rs serveru vkládá donut ikonu (Windows exe) z launcher/assets
 COPY launcher/assets/donut.ico.b64 ./launcher/assets/donut.ico.b64
 COPY configs ./configs
