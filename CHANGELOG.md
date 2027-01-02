@@ -16,12 +16,14 @@
   config) outside the DLC mechanism. Disabled mods
   return an empty manifest and 404 for files.
 
-Dev build 2027-01-02 (a237b3f) z větve dev: oprava
-title screenu (původní layout, regenerace BGrm);
-předchozí dev build (fad3481) opravil DLC mismatch
-SystemMenus v módech a (018d3b6) přinesl town viewer
-jako podstránku pod tlačítkem v admin i user
-dashboardu.
+Dev build 2027-01-02 (f3bc026) z větve dev: oprava
+pozadí title screenu (celistvé pozadí bez dlaždic,
+průhledné logo); předchozí dev buildy (ec1682d)
+přinesly endpoint moding, (a237b3f) opravu title
+screenu (původní layout, regenerace BGrm), (fad3481)
+opravu DLC mismatch SystemMenus v módech a (018d3b6)
+town viewer jako podstránku pod tlačítkem v admin
+i user dashboardu.
 
 ### Changed
 
