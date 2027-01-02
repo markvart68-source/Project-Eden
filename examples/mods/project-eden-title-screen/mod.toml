@@ -1,7 +1,0 @@
-name = "Project Eden title screen"
-version = "1.0"
-description = "Vlastní title screen Project Eden TSO Server (pozadí a logo jako .rgb, layout titlescreen.mnt). Součást zapnutých mods: nainstaluje a zapne se sám při mods_enabled = true, samostatně jde vypnout v dashboardu."
-priority = 10
-enabled = true
-manifest_version = 2
-targets = ["**/SystemMenus-*.zip", "title-screen/**", "DLCIndex*.zip", "dlc/DLCIndex*.zip", "DLCIndex*.xml", "dlc/DLCIndex*.xml"]
