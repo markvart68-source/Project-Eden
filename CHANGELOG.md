@@ -2,9 +2,11 @@
 
 ## Unreleased
 
-Dev build 2027-01-02 (ca14aad) z větve dev: kompletní
-odstranění módů včetně DLC overwrite a endpoint
-modingu.
+Dev build 2027-01-02 (b71c84b) z větve dev: bezpečné
+zrychlení (raw protoland a SQLite read pool výchozí
+zapnuté, sdílený HTTP klient, prepare_cached) po
+kompletním odstranění módů včetně DLC overwrite
+a endpoint modingu (ca14aad).
 
 
 ### Removed
