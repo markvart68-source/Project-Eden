@@ -91,7 +91,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p package/configs package/directions package/dlc package/data package/deploy package/assets/town-viewer package/mods
+          mkdir -p package/configs package/directions package/dlc package/data package/deploy package/assets/town-viewer
           cp target/release/project-eden-server package/
           chmod +x package/project-eden-server
           cp start-ubuntu.sh setup-ubuntu.sh package/
@@ -101,7 +101,6 @@ jobs:
           cp -r directions/. package/directions/
           cp dlc/README.txt package/dlc/
           cp data/README.txt package/data/
-          cp mods/README.txt package/mods/
           cp assets/town-viewer/README.txt package/assets/town-viewer/
           cp config.example.toml README.md CHANGELOG.md LICENSE package/
           tar -czf "Project-Eden-ci-ubuntu-x64.tar.gz" -C package .
