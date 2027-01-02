@@ -2,9 +2,11 @@
 
 ## Unreleased
 
-Dev build 2027-01-02 (f6eb258) z větve dev: oprava
-pre-cache DLC, přátel a města včetně předehřívání při
-startu serveru a DLC indexů.
+Dev build 2027-01-02 (d8e8144) z větve dev:
+kompatibilita `.pb` (import i export města, indikace
+stavu uploadu) a notifikace; předchozí dev build
+f6eb258 opravil pre-cache DLC, přátel a města včetně
+předehřívání při startu serveru a DLC indexů.
 
 ### Fixed
 
