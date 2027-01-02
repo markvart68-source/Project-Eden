@@ -22,6 +22,16 @@ i user dashboardu.
 
 ### Fixed
 
+- Mods: override DLC indexes now write `IndexFileCRC`
+  as the CRC32 of outer-zip entry `0` (the original
+  index convention) instead of the whole merged
+  package file. The whole-file CRC made the client
+  reject the merged SystemMenus package as
+  `DLC mismatch` against index r497432 on a clean
+  install and crash repeatedly (bugreport 2027-01-02);
+  the merged package preserves entry `0` byte for
+  byte, so the CRC and original signature stay
+  consistent.
 - Mods: SystemMenus discovery now serves the merged
   title screen package only on the highest-priority
   missing index path, handled missing-package state is

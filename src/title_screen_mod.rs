@@ -29,12 +29,12 @@
 //! s komponentami zůstává pro DLC bez indexu
 //! i balíčku (čerstvá instalace).
 //! Zároveň se vygenerují override DLC indexů, které balíček
-//! uvádějí, s novou velikostí v kilobajtech, skutečným
-//! CRC32 sloučeného balíčku v `IndexFileCRC` a zvýšenou
-//! `Version` (podpis zůstává původní), aby klient
-//! override přijal a stáhl: ponechané původní CRC
-//! klient odmítl a balíček stahoval dokola (živě
-//! alpha.27, 31 stažení, klient se nedostal do města);
+//! uvádějí, s novou velikostí v kilobajtech, CRC32
+//! položky `0` v `IndexFileCRC` podle původní konvence
+//! indexu a zvýšenou `Version` (podpis zůstává původní),
+//! aby klient override přijal a stáhl. CRC32 celého
+//! sloučeného souboru klient při čisté instalaci odmítl
+//! jako `DLC mismatch` (bugreport 2027-01-02);
 //! hlavní MasterDLCIndex
 //! se nikdy nepřepisuje pod cizím názvem (viz alpha.21).
 //! Samostatné vypnutí modu v dashboardu se pamatuje
@@ -1173,28 +1173,23 @@ mod tests {
             !xml.contains(&format!("FileSize val=\"{}\"", package.bytes.len())),
             "{xml}"
         );
-        // CRC musí být skutečné CRC32 sloučeného
-        // balíčku: ponechané původní klient odmítne
-        // a balíček stahuje dokola (živě alpha.27).
-        // Podpis zůstává původní, Version +1 kvůli
-        // cache klienta.
+        // CRC musí být CRC32 položky 0 podle původní
+        // konvence indexu: CRC celého sloučeného souboru
+        // klient při čisté instalaci odmítl jako
+        // DLC mismatch (bugreport 2027-01-02). Podpis
+        // zůstává původní, Version +1 kvůli cache.
         assert!(
             xml.contains(&format!(
                 "IndexFileCRC val=\"{}\"",
-                crate::dlc_check::crc32_bytes(&package.bytes)
+                crate::dlc_check::crc32_bytes(b"bgrm-index")
             )),
             "{xml}"
         );
         assert!(!xml.contains("IndexFileCRC val=\"333\""), "{xml}");
-        // Konvence je CRC32 celého sloučeného souboru,
-        // ne CRC32 položky 0 vnějšího zipu (tak odpovídá
-        // původní IndexFileCRC); whole-file CRC živě
-        // zastavilo smyčku stahování (alpha.28), bez
-        // důkazu z klienta se nemění.
         assert!(
             !xml.contains(&format!(
                 "IndexFileCRC val=\"{}\"",
-                crate::dlc_check::crc32_bytes(b"bgrm-index")
+                crate::dlc_check::crc32_bytes(&package.bytes)
             )),
             "{xml}"
         );
@@ -1473,9 +1468,7 @@ mod tests {
         // Metadata obou override indexů sedí se
         // sloučeným balíčkem servírovaným na obou
         // cestách: velikost i uncompressed v KB,
-        // IndexFileCRC = CRC32 balíčku, Version +1.
-        // Ponechané původní CRC klient odmítl a balíček
-        // stahoval dokola (živě alpha.27).
+        // IndexFileCRC = CRC32 položky 0, Version +1.
         let merged = files
             .iter()
             .find(|f| f.path.ends_with("SystemMenus-r489034-NEW.zip"))
@@ -1501,7 +1494,7 @@ mod tests {
             assert!(
                 xml.contains(&format!(
                     "IndexFileCRC val=\"{}\"",
-                    crate::dlc_check::crc32_bytes(&merged.bytes)
+                    crate::dlc_tools::package_index_crc(&merged.bytes)
                 )),
                 "{index_name}: {xml}"
             );

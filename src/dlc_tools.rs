@@ -1461,22 +1461,22 @@ fn kilobytes(bytes: u64) -> u64 {
 
 /// Přepíše v bloku `<Package>…</Package>`, který uvádí
 /// daný balíček, velikosti na hodnoty override balíčku
-/// v kilobajtech, `IndexFileCRC` na CRC32 skutečného
-/// override balíčku a zvýší `Version` o 1, aby si
-/// klient s cache balíček stáhl znovu. Klient stažený
-/// balíček ověřuje proti `IndexFileCRC` záznamu:
-/// ponechané původní CRC po změně balíčku znamená
-/// odmítnutí a smyčku opakovaného stahování (živě
-/// alpha.27, SystemMenus stažený 31× dokola).
-/// `IndexFileSig` zůstává původní. `None`, když index
-/// balíček neuvádí.
+/// v kilobajtech, `IndexFileCRC` na CRC podle původní
+/// konvence indexu a zvýší `Version` o 1, aby si klient
+/// s cache balíček stáhl znovu. `IndexFileSig` zůstává
+/// původní. `None`, když index balíček neuvádí.
 ///
-/// Konvence CRC: zapisuje se CRC32 **celého sloučeného
-/// souboru** balíčku, i když původní `IndexFileCRC`
-/// v indexech odpovídá CRC32 položky `0` vnějšího zipu.
-/// Whole-file CRC živě zastavilo smyčku stahování
-/// (alpha.28), takže se konvence bez důkazu z reálného
-/// klienta nemění; testy ji hlídají.
+/// Konvence CRC: původní `IndexFileCRC` odpovídá CRC32
+/// položky `0` (BGrm indexu) vnějšího zipu, ne celého
+/// souboru balíčku. Zapsané CRC32 celého sloučeného
+/// SystemMenus balíčku klient při čisté instalaci
+/// odmítl jako `DLC mismatch` vůči indexu r497432
+/// (bugreport 2027-01-02, opakované nativní pády), takže
+/// se zapisuje CRC32 položky `0` override balíčku;
+/// sloučený title screen balíček položku `0` zachovává
+/// bajt po bajtu, takže CRC i původní podpis zůstanou
+/// konzistentní. Balíček bez položky `0` (prostý zip)
+/// použije CRC32 celého souboru.
 pub fn patch_index_xml(
     xml: &str,
     package_name: &str,
@@ -1524,6 +1524,22 @@ pub fn patch_index_xml(
     }
     out.push_str(rest);
     patched.then_some(out)
+}
+
+/// CRC pro `IndexFileCRC` override indexu podle
+/// původní konvence DLC indexu: CRC32 položky `0`
+/// (BGrm indexu) vnějšího zipu. Prostý zip bez položky
+/// `0` použije CRC32 celého souboru.
+pub fn package_index_crc(package: &[u8]) -> u32 {
+    if let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(package.to_vec()))
+        && let Ok(mut entry) = archive.by_name("0")
+    {
+        let mut content = Vec::new();
+        if entry.read_to_end(&mut content).is_ok() && !content.is_empty() {
+            return crate::dlc_check::crc32_bytes(&content);
+        }
+    }
+    crate::dlc_check::crc32_bytes(package)
 }
 
 /// Součet rozbalených velikostí vnějších položek
@@ -1587,7 +1603,7 @@ fn patch_index_xml_for_packages(
 
 /// Sestaví override DLC indexů, které uvádějí daný
 /// balíček, s novou velikostí override balíčku
-/// v kilobajtech, jeho skutečným CRC32
+/// v kilobajtech, CRC32 jeho položky `0`
 /// v `IndexFileCRC` a zvýšenou `Version`;
 /// `IndexFileSig` zůstává původní.
 /// Hlavní index, který balíček neuvádí, se nepřepisuje
@@ -1615,7 +1631,7 @@ pub fn build_index_overrides_for_packages(
 ) -> Vec<IndexOverride> {
     let size = package.len() as u64;
     let uncompressed = package_uncompressed_size(package);
-    let crc32 = crate::dlc_check::crc32_bytes(package);
+    let crc32 = package_index_crc(package);
     let mut overrides = Vec::new();
     for sub in ["", "dlc"] {
         let dir = if sub.is_empty() {
@@ -1700,7 +1716,7 @@ pub fn build_index_overrides_for_packages(
                 };
                 overrides.push(IndexOverride {
                     preview: format!(
-                        "{relative_path}: {} velikost {} KB, CRC32 balíčku, Version +1, podpis původní (override indexu)",
+                        "{relative_path}: {} velikost {} KB, CRC32 položky 0, Version +1, podpis původní (override indexu)",
                         package_basenames.join(", "),
                         kilobytes(size)
                     ),
@@ -2389,9 +2405,10 @@ mod tests {
             text
         };
         // Velikosti v KB (zaokrouhlené nahoru), CRC
-        // skutečného balíčku, podpis původní, Version
-        // zvýšená o 1. Ponechané původní CRC by klient
-        // odmítl a balíček stahoval dokola (alpha.27).
+        // položky 0 podle původní konvence indexu,
+        // podpis původní, Version zvýšená o 1. CRC
+        // celého souboru klient odmítl jako DLC mismatch
+        // (bugreport 2027-01-02).
         assert!(
             entries.contains(&format!(
                 "FileSize val=\"{}\"",
@@ -2402,7 +2419,7 @@ mod tests {
         assert!(
             entries.contains(&format!(
                 "IndexFileCRC val=\"{}\"",
-                crate::dlc_check::crc32_bytes(&package)
+                crate::dlc_check::crc32_bytes(b"BGrm")
             )),
             "{entries}"
         );

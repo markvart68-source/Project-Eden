@@ -136,17 +136,14 @@ v logu i dashboardu; fallback jen s title screen
 komponentami zůstává pro DLC bez indexu i balíčku. Zároveň se vygenerují override DLC indexů,
 které balíček uvádějí (kořen DLC a `dlc/dlc/`), s novou
 velikostí v kilobajtech (index velikosti v bajtech
-neuvádí), skutečným CRC32 sloučeného balíčku
-v `IndexFileCRC` a zvýšenou `Version` záznamu, aby si
-klient s cache balíček stáhl znovu a přijal ho.
-Ponechané původní CRC klient odmítl a balíček stahoval
-dokola (živě alpha.27, 31 stažení, klient se nedostal
-do města); `IndexFileSig` zůstává původní. Zapisuje se
-CRC32 **celého sloučeného souboru**, i když původní
-`IndexFileCRC` odpovídá CRC32 položky `0` vnějšího zipu:
-whole-file CRC živě zastavilo smyčku stahování
-(alpha.28), takže se konvence bez důkazu z reálného
-klienta nemění. Když žádný DLC index SystemMenus
+neuvádí), CRC32 položky `0` v `IndexFileCRC` podle
+původní konvence indexu a zvýšenou `Version` záznamu,
+aby si klient s cache balíček stáhl znovu a přijal ho.
+CRC32 celého sloučeného souboru klient při čisté
+instalaci odmítl jako `DLC mismatch` vůči indexu
+r497432 (bugreport 2027-01-02, opakované nativní pády);
+sloučený balíček položku `0` zachovává bajt po bajtu,
+takže CRC i původní `IndexFileSig` zůstanou konzistentní. Když žádný DLC index SystemMenus
 neuvádí, ke sloučení se použije nejvyšší revize na
 disku, override indexy nevzniknou (není co přepsat,
 původní indexy chodí beze změny) a sloučený balíček se
@@ -184,7 +181,7 @@ neuvádí, rozsah se jen varovně neověří.
 `generate_index_overrides = true` je výslovná volba
 provozovatele: pro každý override balíček se vygenerují
 override DLC indexů, které balíček uvádějí (nová
-velikost v KB, CRC32 balíčku a `Version` +1, podpis původní,
+velikost v KB, CRC32 položky `0` a `Version` +1, podpis původní,
 do `mods/.generated/`), a dashboard ukáže
 náhled změn proti původnímu DLC. Bez volby se nic
 negeneruje; náhled bez generování dá příkaz
@@ -244,7 +241,7 @@ obnově uklidí.
   města, měna ani účty se modem měnit nedají.
 - Klient si balíčky ověřuje proti DLC indexu (velikost/CRC).
   U vestavěného title screen modu server override indexů
-  s novou velikostí v KB, CRC32 balíčku a zvýšenou
+  s novou velikostí v KB, CRC32 položky `0` a zvýšenou
   `Version` (podpis původní) generuje sám; u vlastních modů
   override balíček s jinou velikostí než v indexu může
   klient odmítnout nebo stahovat dokola, pak je potřeba
@@ -287,16 +284,15 @@ the client downloads, with index overrides for both
 revisions; when no SystemMenus package exists in the
 DLC at all, the mod does not enable itself and reports
 why. DLC index overrides with the new package size in
-KB, the merged package's real CRC32 in `IndexFileCRC`
-and `Version` +1 (signature kept original) are
-generated so the client accepts the override; keeping
-the original CRC made the client reject the package
-and download it in a loop (live alpha.27). The value
-written is the CRC32 of the **whole merged file**, even
-though the original `IndexFileCRC` matches the CRC32 of
-outer-zip entry `0`: the whole-file CRC stopped the
-download loop live (alpha.28), so the convention is not
-changed without evidence from the real client. When no
+KB, the CRC32 of outer-zip entry `0` in `IndexFileCRC`
+(the original index convention) and `Version` +1
+(signature kept original) are generated so the client
+accepts the override. The CRC32 of the whole merged
+file made the client reject the package as
+`DLC mismatch` on a clean install (bugreport
+2027-01-02); the merged package preserves entry `0`
+byte for byte, so the CRC and original signature stay
+consistent. When no
 DLC index lists SystemMenus at all, the highest revision
 on disk is merged, no index overrides are generated
 (original indexes are served unchanged) and the merged
