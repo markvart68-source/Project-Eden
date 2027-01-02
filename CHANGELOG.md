@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-Dev build 2027-01-02 (018d3b6) z větve dev: town
-viewer jako podstránka pod tlačítkem v admin
-i user dashboardu.
+Dev build 2027-01-02 (fad3481) z větve dev: oprava
+DLC mismatch SystemMenus v módech; předchozí dev
+build (018d3b6) přinesl town viewer jako podstránku
+pod tlačítkem v admin i user dashboardu.
 
 ### Changed
 
