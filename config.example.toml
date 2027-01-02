@@ -151,16 +151,6 @@ dlc_directory = "dlc"
 # EN: Optional: missing DLC files are downloaded only from this URL into
 # EN: dlc_directory.
 dlc_upstream_url = ""
-# Mody: false (výchozí) = chování beze změny. true = zapnuté mody
-# z mods_directory přepíšou vybrané DLC komponenty (soubory pod
-# <mod>/dlc/ zrcadlí relativní cesty DLC), původní DLC se nemění.
-# Přepnutí v admin dashboardu (sekce Mody) platí hned.
-# EN: Mods: false (default) = no behavior change. true = enabled
-# mods in mods_directory override selected DLC components (files
-# under <mod>/dlc/ mirror DLC relative paths); the original DLC
-# is never changed. Toggling in the admin dashboard applies live.
-mods_enabled = false
-mods_directory = "mods"
 backup_directory = "backups"
 # Automatická záloha každých 6 h (0 = vypnuto), drží se posledních 10.
 # EN: Automatic backup every 6 h (0 = off), keeping the latest 10.
@@ -729,28 +719,28 @@ queue_slow_max_concurrent = 32
 queue_slow_deadline_secs = 0
 # Čtecí pool SQLite: počet dodatečných read-only spojení
 # pro čistě čtecí dotazy (WAL), aby nečekaly na zámek
-# hlavního spojení během zápisu. 0 = vypnutý (výchozí);
+# hlavního spojení během zápisu. Výchozí 2; 0 = vypnutý;
 # zapni typicky 2-4 (strop 16) až když metriky
 # db_lock_wait_ms v /metrics ukážou čekání na zámek.
 # Platí po restartu.
 # EN: SQLite read pool: extra read-only connections for
 # pure reads (WAL) so they do not wait on the main
-# connection lock during writes. 0 = off (default);
+# connection lock during writes. Default 2; 0 = off;
 # enable 2-4 (max 16) only when db_lock_wait_ms in
 # /metrics shows lock waiting. Applies after restart.
-db_read_pool_size = 0
+db_read_pool_size = 2
 # GET protoland vlastního města bez dekódování a
 # re-enkódování celého města: uložené bajty se pošlou
 # jak jsou, jen se nahradí id a allFriendActionsCount
 # (neznámá pole novějšího klienta se zachovají).
-# Výchozí vypnuté, zapni po ověření s reálným klientem.
+# Výchozí zapnuté; poškozený drát spadne zpět na dekódování.
 # Návštěva města přítele jde dál přes dekódování.
 # EN: Own-town GET protoland without decoding and
 # re-encoding the whole town: stored bytes are sent
 # as-is, only id and allFriendActionsCount are patched
-# (unknown newer-client fields are preserved). Off by
-# default; enable after verifying with the real client.
-protoland_raw_enabled = false
+# (unknown newer-client fields are preserved). On by
+# default; damaged wire falls back to decoding.
+protoland_raw_enabled = true
 # Šablona města nového hráče: "minimal" (výchozí) =
 # vlastní minimální město serveru (úroveň 1), nový hráč
 # nedostane kopii cizího města. "copy" = původní chování
@@ -781,8 +771,7 @@ telemetry_event_names_enabled = false
 # Aktivní restore určuje herní čas lobby/time
 # (reference_time + uplynulý reálný čas + offset_secs),
 # má přednost před plánem i ručním časem, posílá klientovi
-# výslovně zadané gameplayconfig položky a podle politiky
-# title screenu potlačí vestavěný Eden mod. Detail a příklad
+# výslovně zadané gameplayconfig položky. Detail a příklad
 # aktů/prize tracku: docs/event-restore.md. Neplatný
 # deskriptor se neaktivuje a důvod ukáže dashboard,
 # `event restore` i `config validate`.
@@ -791,8 +780,7 @@ telemetry_event_names_enabled = false
 # restore drives lobby/time game time (reference_time plus
 # elapsed real time plus offset_secs), takes precedence over
 # schedules and the manual time, sends explicitly configured
-# gameplayconfig items to the client and, per the title
-# screen policy, suppresses the built-in Eden mod. Details
+# gameplayconfig items to the client. Details
 # and an acts/prize-track example: docs/event-restore.md.
 # An invalid descriptor never activates; the dashboard,
 # `event restore` and `config validate` report why.
@@ -805,4 +793,3 @@ reference_time = 0
 offset_secs = 0
 duration_secs = 0
 title_screen_package = ""
-title_screen_policy = "event"

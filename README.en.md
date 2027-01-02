@@ -11,24 +11,24 @@ Technical and developer documentation lives in [`docs/`](docs/README.md).
 The GitHub Wiki is a landing page for operators, players and developers
 and links into `docs/`, the versioned source of truth.
 
-## Alpha release v0.1.0-alpha.35
+## Alpha release v0.1.0-alpha.36
 
-The current alpha (1 Jan 2027) is compiled and packaged for Windows and
+The current alpha (2 Jan 2027) is compiled and packaged for Windows and
 Ubuntu, with no need to install Rust:
 
-- `Project-Eden-v0.1.0-alpha.35-windows-x64.zip` – unzip and double-click
+- `Project-Eden-v0.1.0-alpha.36-windows-x64.zip` – unzip and double-click
   `Project-Eden.exe`; the dashboard opens in your browser.
-- `Project-Eden-v0.1.0-alpha.35-ubuntu-x64.tar.gz` – unzip and run
+- `Project-Eden-v0.1.0-alpha.36-ubuntu-x64.tar.gz` – unzip and run
   `./start-ubuntu.sh`.
 - `SHA256SUMS.txt` – package checksums.
 - `sbom-server.cdx.json` and `sbom-launcher.cdx.json` – SBOM files;
   packages and SBOMs carry GitHub build-provenance attestation.
 
 Packages are in Releases:
-[v0.1.0-alpha.35](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.35).
+[v0.1.0-alpha.36](https://github.com/markvart68-source/Project-Eden/releases/tag/v0.1.0-alpha.36).
 Changes and known limitations are in [CHANGELOG.md](CHANGELOG.md).
 
-New in alpha.35: mods from dev build 2a16ebf — SystemMenus discovery serves the merged title screen package only on the highest-priority missing index path, a handled missing package is logged as info, the menu linter aggregates missing graphics/keywords/fonts into summaries (one log line per mod, full list in the Mods dashboard), and the built title screen package is verified before serving. Alpha.34 before it fixed town viewer sprites in the admin and user dashboards (the town reloads itself while DLC indexing runs and sprites appear without a manual refresh). Alpha.33 before it brought mobile dashboards and a simple mode for the user dashboard, player folders `data/<email>--<mayhemId>/`, EU legal templates for public mode, an event restore checklist and tutorial softlock checks, safe town load/save speedups, the TSTO generateCode partner mode with the team name from config, and mods hardening (atomic package + index groups, loop breaker and a truthful Mods dashboard). Alpha.32 before it fixed duplicate friends: friends no longer show twice in game as neighbors and Origin Friends not in game at the same time, and the avatar binds to the neighbor. Alpha.31 before it brought seven batches of findings from
+New in alpha.36: mods are removed completely, including DLC overwrite and endpoint moding, and DLC is always served as the original; the safe speedups are on by default (raw protoland, SQLite read pool, shared HTTP client, prepare_cached) and the town viewer is a subpage behind a button in both dashboards. Alpha.35 before it fixed title screen mod warnings and package verification. Alpha.34 before it brought the town viewer sprite fix in the admin and user dashboards (the town reloads itself while DLC indexing runs and sprites appear without a manual refresh). Alpha.33 before it brought mobile dashboards and a simple mode for the user dashboard, player folders `data/<email>--<mayhemId>/`, EU legal templates for public mode, an event restore checklist and tutorial softlock checks, safe town load/save speedups, the TSTO generateCode partner mode with the team name from config, and mods hardening (atomic package + index groups, loop breaker and a truthful Mods dashboard). Alpha.32 before it fixed duplicate friends: friends no longer show twice in game as neighbors and Origin Friends not in game at the same time, and the avatar binds to the neighbor. Alpha.31 before it brought seven batches of findings from
 client analysis and operations. Quick wins (custom
 config aliases, empty offers, telemetrylog and an
 unknown-path overview with last-seen times),
@@ -247,14 +247,14 @@ Main settings live in `config.toml`; see the commented
 | `town_backup_keep`, `town_backup_max_age_days` | cap on `.bak` town copies per player |
 | `town_history_enabled`, `town_history_keep`, `town_history_max_age_days`, `town_history_min_interval_secs` | town version history and restoring an earlier version |
 | `client_disconnect_tracking_enabled`, `client_disconnect_max_requests`, `client_disconnect_max_records`, `client_disconnect_max_age_days`, `client_disconnect_idle_secs` | client disconnect/crash tracking in the dashboard (in memory only, no tokens or e-mails) |
-| `age_requirements_ip_alias_enabled` | unverified `/rest/agerequirements/ip` alias (off by default) |
+| `age_requirements_ip_alias_enabled` | unverified `/rest/agerequirements/ip` alias (on by default, fallback on damaged wire) |
 | `friend_read_auth_mode` | friend/invitation read auth: `log` (default) / `enforce` / `off` |
 | `userdash_session_ttl_secs` | user dashboard cookie lifetime (default 48 h, 0 = browser session) |
 | `enforce_whole_land_token_on_save` | enforce the WholeLandToken on town save (off by default) |
 | `trusted_proxies` | trusted proxies for `x-forwarded-for` (IP/CIDR; empty = local/private only) |
 | `game_request_timeout_secs`, `game_max_concurrent_requests` | game request timeout and concurrency limit (0 = off) |
 | `request_queues_enabled`, `queue_max_waiting`, `queue_*_max_concurrent`, `queue_*_deadline_secs` | per-domain queues land/friends/auth/identity/user/game/slow: own concurrency, queue and deadline, overload 503 + `Retry-After` (0 = off; stats in dashboard General and `/dashboard/api/queue-stats`) |
-| `db_read_pool_size` | SQLite read pool over WAL for read queries (default 0 = off, enable based on `db_lock_wait_ms` metrics) |
+| `db_read_pool_size` | SQLite read pool over WAL for read queries (default 2, 0 = off) |
 | `protoland_raw_enabled` | own town without decode/re-encode, preserves unknown fields (off by default) |
 | `new_player_town_template` | new-player town template: `minimal` (default, own minimal town) / `copy` (copy of the first town) / `empty` |
 | `telemetry_event_names_enabled` | aggregate telemetry event names in dashboard/metrics (off by default, counts and sizes only) |
@@ -375,27 +375,13 @@ details are in
 [docs/dlc-data.md](docs/dlc-data.md) and
 [docs/town-viewer.md](docs/town-viewer.md).
 
-## Mods
-
-Selected DLC components (menu/title screen packages, icons,
-gamescripts) can be overridden by mods from the `mods/` folder
-without changing the original DLC. Mods are off by default
-(`mods_enabled = false`); each mod is a subfolder with a
-`mod.toml` manifest and files under `dlc/` mirroring DLC
-relative paths. Higher `priority` wins, ties are broken by
-folder name. The admin dashboard **Mods** section (full admin
-only) lists mods and conflicts and toggles individual mods,
-the whole feature and index reloads live without a restart.
-A mod cannot override the config, data, database, towns, tokens
-or executable files. Details: [docs/mods.md](docs/mods.md).
-
 ## Commands and resilience
 
 The server has terminal commands that also work without a
 running server: `project-eden-server --help`, `status`,
 `doctor`, `config validate|show`, `backup create|list|verify`,
 `user list|search|ban|unban`, `town export|import|analyze`, `import`,
-`dlc check|index|build`, `mods preview`, `rgb check|encode|decode`, `update check`, `logs tail`,
+`dlc check|index|build`, `rgb check|encode|decode`, `update check`, `logs tail`,
 `crash list|show|dump`, `event list|schedule|restore` and `db …`.
 Install bash, zsh, fish or PowerShell completions with
 `project-eden-server completions install <shell>`. The same

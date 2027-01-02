@@ -2,6 +2,53 @@
 
 ## Unreleased
 
+## v0.1.0-alpha.36 — 2027-01-02
+
+Z dev buildu b71c84b: bezpečné zrychlení (raw
+protoland a SQLite read pool výchozí zapnuté, sdílený
+HTTP klient, prepare_cached) po kompletním odstranění
+módů včetně DLC overwrite a endpoint modingu
+(ca14aad) a přesunu town vieweru na podstránku.
+
+
+### Removed
+
+- Mods were removed completely, everywhere: the `mods/`
+  folder and `mod.toml` manifests, DLC overwrite
+  (override packages and generated override indexes),
+  endpoint moding (`/mods/api/v1/*` manifest, files and
+  title-screen endpoints), the built-in Eden title
+  screen mod, the dashboard Mods section and its API,
+  mod sprites in the town viewer and sprite catalog,
+  the `mods` CLI commands, and the `mods_enabled` /
+  `mods_directory` / `title_screen_policy` config keys
+  (old config files with those keys still load; the
+  keys are ignored). DLC is now always served as the
+  original local DLC or the configured upstream cache,
+  with no server-side content override.
+
+### Changed
+
+- Safe speedups are now on by default: SQLite read pool
+  (`db_read_pool_size = 2`, 0 disables) and raw own-town
+  protoland (`protoland_raw_enabled = true`, damaged wire
+  still falls back to decoding). Outbound TSTO API and DLC
+  upstream calls share one HTTP client (connection pool /
+  TLS reuse), and repeated static SQLite queries use
+  `prepare_cached`. Existing config files keep their
+  explicit values.
+- Town viewer is now a subpage behind a button in both
+  dashboards: the admin dashboard keeps its
+  `/dashboard/townviewer` page from the menu, and the
+  user dashboard main page only shows an
+  "Open town viewer" button leading to the new
+  `/userdash/townviewer` subpage (with a back button and
+  the simple/full mode switch). In simple mode the
+  subpage shows only the basic viewer controls
+  (zoom/reset/refresh); building search and layer
+  toggles stay in full mode. The main user dashboard no
+  longer loads the town layout or sprites.
+
 ## v0.1.0-alpha.35 — 2027-01-01
 
 ### Fixed

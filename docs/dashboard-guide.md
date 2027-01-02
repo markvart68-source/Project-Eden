@@ -34,17 +34,15 @@ Vlevo je hlavní menu. **Přehled** ukazuje stav serveru, průvodce prvním spu�
 
 ![Prohlížeč herních dat](images/admin-gamedata-search.png)
 
-**Herní data** vyhledávají budovy, postavy, joby, questy a měny podle ID i názvu. Budovy, dekorace a postavy mají v obou dashboardech náhled sprite (líně načítaný, s cache prohlížeče) z dodaných spritů, jinak přímo z DLC přes town viewer pipeline; detail ukazuje větší náhled. Když DLC nebo sprite chybí, místo obrázku je zástupný text a stránka funguje dál. Náhled smí jen přihlášený admin/moderátor nebo hráč a endpoint má rate limit. Sprity ze zapnutých modů mají přednost před DLC a zdroj se ukazuje jako „sprite z modu“. Stránka má navíc **Sprite katalog** (budovy, dekorace, postavy, skiny a další sprity z modů) s přehledem zdrojů a tlačítkem atlasu aktuální stránky.
+**Herní data** vyhledávají budovy, postavy, joby, questy a měny podle ID i názvu. Budovy, dekorace a postavy mají v obou dashboardech náhled sprite (líně načítaný, s cache prohlížeče) z dodaných spritů, jinak přímo z DLC přes town viewer pipeline; detail ukazuje větší náhled. Když DLC nebo sprite chybí, místo obrázku je zástupný text a stránka funguje dál. Náhled smí jen přihlášený admin/moderátor nebo hráč a endpoint má rate limit. Stránka má navíc **Sprite katalog** (budovy, dekorace, postavy, skiny a další sprity) s přehledem zdrojů a tlačítkem atlasu aktuální stránky.
 
 ![Kontrola DLC](images/admin-dlc-check.png)
 
 **DLC** porovná složku DLC s manifestem a hlásí chybějící soubory, velikosti a CRC.
 
-**Mody** (jen plný admin) ukazují mody z `mods/` složky, jejich prioritu, konflikty a co přepisují; jednotlivé mody i celé zapnutí (`mods_enabled`) jdou přepnout hned bez restartu a index obnovit. Detail: [mods.md](mods.md).
-
 ![Town viewer v admin dashboardu](images/admin-town-viewer.png)
 
-**Town viewer** nejdřív vyhledá hráče, pak tlačítkem **Zobrazit** otevře město. Uvnitř jde hledat budovu, zoomovat, přepínat popisky, silnice, dekorace a sníh a obnovit snímek.
+**Town viewer** je samostatná podstránka z menu (`/dashboard/townviewer`): nejdřív vyhledá hráče, pak tlačítkem **Zobrazit** otevře město. Uvnitř jde hledat budovu, zoomovat, přepínat popisky, silnice, dekorace a sníh a obnovit snímek.
 
 ![Plánování eventů](images/admin-events.png)
 
@@ -66,7 +64,7 @@ Vlevo je hlavní menu. **Přehled** ukazuje stav serveru, průvodce prvním spu�
 
 ![User dashboard](images/user-dashboard.png)
 
-Hráč vidí účet, avatar, město, historii verzí města, žebříček, přátele, měny, inventář a questy, prohlížeč měst a herní data.
+Hráč vidí účet, avatar, město, historii verzí města, žebříček, přátele, měny, inventář a questy a herní data. Prohlížeč měst je pod tlačítkem **Otevřít prohlížeč měst** jako samostatná podstránka (`/userdash/townviewer`) se zpětným tlačítkem a přepínačem režimu; hlavní stránka tak nenačítá rozložení města ani sprity.
 
 **Zjednodušený a plný režim:** v horní liště si hráč přepíná režim dashboardu. Zjednodušený režim (výchozí pro nové hráče, provozovatel ho může změnit konfigurací `userdash_default_mode = "simple"|"full"`) nechá účet, město, avatar, přátele, základní prohlížeč měst, žebříček a odkazy na podmínky používání a zásady soukromí. Editor měn, editor města (inventář a questy), historie verzí města, herní data a pokročilé ovládání prohlížeče měst (hledání, vrstvy) jsou jen v plném režimu a ve zjednodušeném se ani nenačítají přes API. Volba se ukládá do účtu hráče i do cookie `dash_ud_mode`, takže se přenese mezi telefonem a počítačem; volba v účtu má přednost před cookie a obě před výchozí hodnotou z konfigurace. Skrytí je jen vizuální – API oprávnění, rate limity, audit, zálohy města a moderace se nemění a právní a bezpečnostní akce (přijetí podmínek, stav moderace avataru, import města, odhlášení, smazání účtu) jsou vidět v obou režimech. Na telefonu je přepínač ve sticky horní liště s dotykovým cílem aspoň 48 px a stránka vodorovně nepřetéká ani na šířkách 390 a 320 px.
 

@@ -125,19 +125,11 @@
   </section>
 
   <section class="ud-card ud-card-wide">
-    <h2 id="tv-heading">{{ ui.t.ud_town_viewer }}</h2>
+    <h2>{{ ui.t.ud_town_viewer }}</h2>
     <p class="ud-muted">{{ ui.t.townviewer_intro }}</p>
     <div class="ud-row">
-      <label for="tv-town-select">{{ ui.t.ud_town_select }}</label>
-      <select id="tv-town-select" onchange="tvSelectTown(this)"></select>
+      <a class="btn" href="/userdash/townviewer">{{ ui.t.ud_town_viewer_open }}</a>
     </div>
-    <script>
-      window.TV_CONFIG = {
-        layoutUrl: '/userdash/api/town-layout',
-        spriteUrl: '/userdash/api/town-viewer/sprite?path='
-      };
-    </script>
-    {% include "town_viewer_fragment.html" %}
   </section>
 
   <section class="ud-card" id="leaderboard-section" hidden>
@@ -535,39 +527,7 @@ async function gdDetail(category, id){
     ? JSON.stringify(r.data.detail, null, 2)
     : ((r.data && r.data.error) || r.text);
 }
-const TV_TEXT = document.documentElement.lang === 'en' ? {
-  mine: 'My town', of: 'Town of', level: 'level', missing: 'town missing', corrupt: 'town corrupt'
-} : {
-  mine: 'Moje město', of: 'Město hráče', level: 'úroveň', missing: 'město chybí', corrupt: 'město poškozené'
-};
-let tvTowns = [];
-async function loadTownViewerTowns(){
-  const r = await api('/userdash/api/town-viewer/towns');
-  if (!r.ok || !r.data) return;
-  tvTowns = r.data.towns || [];
-  const select = document.getElementById('tv-town-select');
-  select.innerHTML = tvTowns.map(t => {
-    let label = t.isSelf ? TV_TEXT.mine : (t.username || t.mayhemId);
-    if (t.level != null) label += ' · ' + TV_TEXT.level + ' ' + t.level;
-    if (t.townStatus === 'missing') label += ' · ' + TV_TEXT.missing;
-    if (t.townStatus === 'corrupt') label += ' · ' + TV_TEXT.corrupt;
-    return `<option value="${esc(t.mayhemId)}">${esc(label)}</option>`;
-  }).join('');
-  const mine = tvTowns.find(t => t.isSelf);
-  if (mine) { select.value = mine.mayhemId; tvHeading(mine); }
-}
-function tvHeading(town){
-  document.getElementById('tv-heading').textContent = town.isSelf
-    ? TV_TEXT.mine
-    : TV_TEXT.of + ' ' + (town.username || town.mayhemId);
-}
-function tvSelectTown(select){
-  const town = tvTowns.find(t => String(t.mayhemId) === String(select.value));
-  if (!town) return;
-  tvHeading(town);
-  window.tvLoad('/userdash/api/town-layout?mayhemId=' + encodeURIComponent(town.mayhemId));
-}
-loadAccount(); loadFriends(); loadTownViewerTowns(); loadLeaderboard();
+loadAccount(); loadFriends(); loadLeaderboard();
 // Pokročilé sekce (editor měn, editor města, historie,
 // herní data) se ve zjednodušeném režimu ani nenačítají.
 if (!UD_SIMPLE) { loadCurrencies(); teLoad(); thLoad(); gdSearch(0); }

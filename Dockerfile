@@ -23,10 +23,6 @@ COPY assets ./assets
 COPY launcher/assets/donut.ico.b64 ./launcher/assets/donut.ico.b64
 COPY configs ./configs
 COPY directions ./directions
-# Vestavěný title screen mod: src/title_screen_mod.rs vkládá zdrojový
-# artwork přes include_str! z examples/, bez něj docker build selže.
-COPY examples/mods/project-eden-title-screen/source/background.png.b64 ./examples/mods/project-eden-title-screen/source/background.png.b64
-COPY examples/mods/project-eden-title-screen/source/logo.png.b64 ./examples/mods/project-eden-title-screen/source/logo.png.b64
 # Sdílená knihovna APK patcheru (path závislost serveru).
 COPY tools/apk-patcher/Cargo.toml ./tools/apk-patcher/Cargo.toml
 COPY tools/apk-patcher/src ./tools/apk-patcher/src
@@ -50,13 +46,12 @@ COPY --from=builder /usr/local/bin/project-eden-server ./project-eden-server
 COPY configs ./configs
 COPY directions ./directions
 COPY dlc/README.txt ./dlc/README.txt
-COPY mods/README.txt ./mods/README.txt
 COPY config.example.toml ./config.example.toml
 
-# Server zapisuje config.toml, data/, backups/, dlc/, mods/ a latest.log
+# Server zapisuje config.toml, data/, backups/, dlc/ a latest.log
 # do pracovního adresáře – musí být zapisovatelný pro uživatele gameserver.
 # V docker-compose se data/dlc/backups/config mountují z hostitele.
-RUN mkdir -p data backups dlc mods \
+RUN mkdir -p data backups dlc \
     && chown -R gameserver:gameserver /app
 
 USER gameserver

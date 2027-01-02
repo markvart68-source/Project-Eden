@@ -3,7 +3,7 @@
 Descriptor-driven obnova jednoho historického eventu: provozovatel
 popíše event jako data v sekci `[event_restore]` v `config.toml`,
 server z deskriptoru počítá herní čas, posílá klientovi výslovně
-zadané gameplayconfig položky a hlídá konflikt title screenů.
+zadané gameplayconfig položky.
 Výchozí je vypnuté; změna konfigurace platí po restartu. Přehled
 je v admin dashboardu (sekce **Event**) a přes příkaz
 `project-eden-server event restore`.
@@ -38,8 +38,6 @@ duration_secs = 0
 # Referenční relativní cesta menu balíčku eventu v DLC
 # (jen diagnostika, server ji nemění).
 title_screen_package = ""
-# "event" (výchozí) nebo "eden", viz Title screen níže.
-title_screen_policy = "event"
 
 # Akty; prázdné = akty z katalogu (jen přehled).
 [[event_restore.acts]]
@@ -131,30 +129,15 @@ tracku, ale ne dosažený postup hráče.
 ## Title screen
 
 Eventový title screen řeší eventové definice a původní menu
-balíčky z úplného DLC, ne override SystemMenus vestavěného
-Eden title screen modu. Aby se oba nepraly:
-
-- `title_screen_policy = "event"` (výchozí): po dobu aktivního
-  restore se override vestavěného Eden title screen modu
-  neservírují – balíček SystemMenus i generované override
-  indexy najednou, jinak by CRC v indexu nesedělo s původním
-  balíčkem a klient by stahoval dokola. Ostatní mody se
-  servírují dál. Očekává se eventový title screen z DLC.
-- `title_screen_policy = "eden"`: Eden mod se servíruje dál
-  i během restore; eventový title screen se nemusí zobrazit.
-
-`title_screen_package` je jen referenční cesta menu balíčku
-eventu v DLC pro diagnostiku; server ji nepřepisuje ani
-negeneruje, původní balíček servíruje DLC cesta jako dosud.
-Který title screen se očekává (`event` / `eden` / `original`),
-hlásí log při přechodu stavu restore, přehled v dashboardu
-i `event restore`. Při potlačení log výslovně říká, že se
-Eden title screen mod neservíruje kvůli aktivnímu restore
-s politikou `event` a původní SystemMenus i indexy chodí
-beze změny – neservírování override během eventu tedy
-není chyba modu, ale řízená politika; pro Eden title
-screen i během eventu nastav `title_screen_policy = "eden"`. Je to diagnostika očekávání, ne vizuální
-ověření – to musí proběhnout v reálném klientovi s úplným DLC.
+balíčky z úplného DLC. `title_screen_package` je jen
+referenční cesta menu balíčku eventu v DLC pro diagnostiku;
+server ji nepřepisuje ani negeneruje, původní balíček
+servíruje DLC cesta jako dosud. Který title screen se
+očekává (`event` během aktivního restore, jinak
+`original`), hlásí log při přechodu stavu restore, přehled
+v dashboardu i `event restore`. Je to diagnostika
+očekávání, ne vizuální ověření – to musí proběhnout
+v reálném klientovi s úplným DLC.
 
 ## Přehled a log
 
@@ -163,8 +146,7 @@ Dashboard Event ukazuje stav (`disabled` / `invalid` /
 a následující akt, prahy prize tracku, názvy gameplay položek,
 očekávaný title screen a případné chyby deskriptoru. Stejný
 přehled tiskne `event restore` (funguje i bez běžícího
-serveru; očekávaný title screen tam vychází z konfigurace
-modů, živý stav modu ukazuje dashboard). Přechody
+serveru). Přechody
 aktivace/konce se zapisují do audit logu jako
 `event_restore_started` / `event_restore_ended` (actor
 `system`) a do logu serveru včetně očekávaného title screenu.
@@ -188,17 +170,7 @@ track thresholds and `gameplay_overrides`, copied by the
 operator from their DLC data – the server never guesses
 gamescript keys). Friend-event protoland and `pinEvents`
 telemetry are not seasonal-event channels and are not used.
-With the default `title_screen_policy = "event"` the built-in
-Eden title screen mod overrides (package and generated indexes
-together) are not served while the restore is active, so the
-event title screen from the original DLC menu packages can
-show; the log states this suppression reason explicitly
-(original SystemMenus and indexes are served unchanged),
-so not serving the override during an event is controlled
-policy, not a mod failure. The expected title screen is
-also shown in the overview, but visual verification still
-needs the real client
-with complete DLC. An invalid descriptor never activates and
+The expected title screen (`event` while the restore is active, otherwise `original`) is shown in the overview, but visual verification still needs the real client with complete DLC. An invalid descriptor never activates and
 reports its issues in the dashboard, CLI and `config validate`.
 
 ## Checklist obnovy eventu
@@ -223,7 +195,7 @@ klientovi, server gamescript sémantiku nehádá:
   nedokončitelné questy eventu (ruční ověření),
 - `past_event_items` – přesun předmětů z minulých
   eventů do Past Event Items (ruční ověření),
-- `title_screen` – politika title screenu a
+- `title_screen` – očekávaný title screen a
   referenční menu balíček eventu.
 
 Stav položky je `ok`, `warn`, `missing` nebo

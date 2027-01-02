@@ -232,8 +232,6 @@ mod tests_dashboard;
 #[cfg(test)]
 mod tests_database;
 #[cfg(test)]
-mod tests_mods;
-#[cfg(test)]
 mod tests_ops;
 #[cfg(test)]
 mod tests_players;

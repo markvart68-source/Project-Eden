@@ -472,12 +472,6 @@ struct DlcPage {
 }
 
 #[derive(Template)]
-#[template(path = "dashboard/mods.html")]
-struct ModsPage {
-    ui: Ui,
-}
-
-#[derive(Template)]
 #[template(path = "dashboard/townviewer.html")]
 struct TownViewerPage {
     ui: Ui,
@@ -643,12 +637,6 @@ page_handler!(logins_page, LoginsPage);
 page_handler!(gamedata_page, GameDataPage);
 page_handler!(dlc_page, DlcPage);
 
-/// Mody: jen plný admin jako konfigurace (přepínání modů
-/// mění, co server servíruje klientovi).
-async fn mods_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let ui = Ui::from_headers(&headers);
-    full_admin_page(&state, &headers, ModsPage { ui })
-}
 account_page_handler!(townviewer_page, TownViewerPage);
 
 /// Nápověda k příkazům z registru `commands` (stejný zdroj
@@ -3396,7 +3384,6 @@ pub fn router() -> Router<AppState> {
         .route("/database", get(database_page))
         .route("/gamedata", get(gamedata_page))
         .route("/dlc", get(dlc_page))
-        .route("/mods", get(mods_page))
         .route("/townviewer", get(townviewer_page))
         .route("/commands", get(commands_page))
         .route("/crashes", get(crashes_page))

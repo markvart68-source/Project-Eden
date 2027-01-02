@@ -8,7 +8,7 @@
 //! mít při kompilaci dostupnou databázi pro kontrolu dotazů.
 //!
 //! Dávka 5 přidává volitelný čtecí pool (`db_read_pool_size`,
-//! výchozí 0 = vypnutý): čistě čtecí dotazy (viz `read_lock`)
+//! výchozí 2, 0 = vypnutý): čistě čtecí dotazy (viz `read_lock`)
 //! pak běží přes dodatečná read-only spojení a nečekají na
 //! mutex hlavního spojení během zápisu. WAL režim (už
 //! z originálu) znamená, že čtenáři zapisujícího neblokují
@@ -621,7 +621,7 @@ impl Database {
     /// databáze v paměti (testy) použije hlavní spojení.
     pub fn integrity_check(&self) -> Result<Vec<String>, DbError> {
         fn run(conn: &Connection) -> Result<Vec<String>, DbError> {
-            let mut stmt = conn.prepare("PRAGMA integrity_check")?;
+            let mut stmt = conn.prepare_cached("PRAGMA integrity_check")?;
             let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
             let mut messages = Vec::new();
             for row in rows {
@@ -846,7 +846,7 @@ impl Database {
     /// a uložené cesty k městu/měně.
     pub fn player_folder_records(&self) -> Result<Vec<PlayerFolderRecord>, DbError> {
         let conn = self.read_lock();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT MayhemId, UserEmail, LandSavePath, CurrencySavePath
              FROM UserData WHERE MayhemId IS NOT NULL",
         )?;
@@ -881,7 +881,7 @@ impl Database {
     ) -> Result<Vec<UserRecord>, DbError> {
         let offset = (page.max(1) - 1) * page_size.max(1);
         let conn = self.read_lock();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT MayhemId, UserId, UserName, UserEmail, UserCred,
                     UserAccessToken, UserAccessCode, UserRefreshToken,
                     SessionId, SessionKey, WholeLandToken,
@@ -925,7 +925,7 @@ impl Database {
     ) -> Result<Vec<(String, Option<String>)>, DbError> {
         let offset = (page.max(1) - 1) * page_size.max(1);
         let conn = self.read_lock();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT MayhemId, UserName FROM UserData
              WHERE MayhemId IS NOT NULL
                AND (?1 = '' OR UserName LIKE ?2 OR MayhemId LIKE ?2)
@@ -1186,7 +1186,7 @@ impl Database {
         owner_mayhem_id: &str,
     ) -> Result<Vec<FriendLandEntry>, DbError> {
         let conn = self.read_lock();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT other_id, u.LandSavePath, u.UserName, u.LastPlayedTime, MIN(created_at)
              FROM (
                 SELECT friendMayhemId AS other_id, createdAt AS created_at
@@ -1223,7 +1223,7 @@ impl Database {
     /// data můžou mít jen jeden), bez citlivých sloupců.
     pub fn accepted_town_friends(&self, owner_mayhem_id: &str) -> Result<Vec<TownFriend>, DbError> {
         let conn = self.read_lock();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT MayhemId, UserName, LandSavePath FROM UserData
              WHERE MayhemId != ?1 AND MayhemId IN (
                 SELECT friendMayhemId FROM Friends
@@ -2082,7 +2082,7 @@ impl Database {
         max_results: i64,
     ) -> Result<Vec<FriendVisit>, DbError> {
         let conn = self.read_lock();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT visitorMayhemId, visitTime, actions FROM FriendVisits
              WHERE landOwnerMayhemId = ?1 ORDER BY visitTime DESC LIMIT ?2",
         )?;
@@ -2600,7 +2600,7 @@ impl Database {
             "DELETE FROM AdminTrustedDevice WHERE email = ?1 AND expires_at <= ?2",
             params![email, now],
         )?;
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, email, label, created_at, expires_at, last_used_at
              FROM AdminTrustedDevice WHERE email = ?1
              ORDER BY created_at DESC, id DESC",
@@ -2642,7 +2642,7 @@ impl Database {
     /// „všem“), seřazená podle UserId.
     pub fn all_mayhem_ids(&self) -> Result<Vec<String>, DbError> {
         let conn = self.read_lock();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT MayhemId FROM UserData
              WHERE MayhemId IS NOT NULL AND MayhemId != ''
              ORDER BY UserId",
@@ -2695,7 +2695,7 @@ impl Database {
     /// Ban/whitelist stav všech hráčů se záznamem (výpis v dashboardu).
     pub fn all_player_access(&self) -> Result<Vec<PlayerAccess>, DbError> {
         let conn = self.read_lock();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT mayhem_id, banned, ban_reason, banned_at, banned_by, whitelisted,
                     approval_status, moderated_by, moderated_at,
                         tos_version, tos_accepted_at, avatar_status,
@@ -3019,7 +3019,7 @@ impl Database {
     /// do žebříčku se nikdy neposílají). Jen hráči se jménem.
     pub fn leaderboard_players(&self) -> Result<Vec<(String, String, Option<String>)>, DbError> {
         let conn = self.read_lock();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT UserName, MayhemId, LandSavePath FROM UserData
              WHERE UserName IS NOT NULL AND TRIM(UserName) != ''
                AND MayhemId IS NOT NULL AND MayhemId != ''",
@@ -3077,7 +3077,7 @@ impl Database {
         mayhem_id: Option<&str>,
     ) -> Result<Vec<PlayerLogin>, DbError> {
         let conn = self.read_lock();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, mayhem_id, user_id, user_name, ip, method, result, created_at
              FROM PlayerLogins
              WHERE ?1 IS NULL OR mayhem_id = ?1
@@ -3187,7 +3187,7 @@ impl Database {
         limit: i64,
     ) -> Result<Vec<PlayerDeviceSession>, DbError> {
         let conn = self.read_lock();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, mayhem_id, user_id, device_hash, source,
                     first_seen_at, last_seen_at, login_count,
                     conflict, conflict_at, revoked_at
@@ -3337,7 +3337,7 @@ impl Database {
     /// Posledních `limit` záznamů audit logu, nejnovější první.
     pub fn list_audit_log(&self, limit: i64) -> Result<Vec<AuditEntry>, DbError> {
         let conn = self.read_lock();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, actor, role, action, detail, created_at
              FROM AdminAuditLog ORDER BY id DESC LIMIT ?1",
         )?;
@@ -3383,7 +3383,7 @@ impl Database {
     /// Všechny naplánované eventy, seřazené podle začátku.
     pub fn list_event_schedules(&self) -> Result<Vec<EventSchedule>, DbError> {
         let conn = self.read_lock();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, name, lobby_time_ms, starts_at, ends_at, enabled,
                     created_by, created_at, updated_at
              FROM EventSchedule ORDER BY starts_at, id",
@@ -3448,7 +3448,7 @@ impl Database {
             (0..days).map(|_| Default::default()).collect();
         let mut distinct_active: std::collections::HashSet<String> = Default::default();
         {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT mayhem_id, created_at FROM PlayerLogins
                  WHERE result = 'ok' AND created_at >= ?1 AND created_at < ?2",
             )?;
@@ -3469,7 +3469,7 @@ impl Database {
         }
         // Nové účty podle CreatedAt.
         {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT CreatedAt FROM UserData
                  WHERE CreatedAt IS NOT NULL AND CreatedAt >= ?1 AND CreatedAt < ?2",
             )?;

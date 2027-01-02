@@ -449,8 +449,6 @@ mod tests {
             dlc_packages: 0,
             dlc_entries: 0,
             dlc_error: None,
-            mod_entries: 0,
-            mod_sources: 0,
             snapshot_at_ms: 0,
             snapshot_id: String::new(),
             snapshot_bytes: 0,

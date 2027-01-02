@@ -48,6 +48,10 @@ impl Predicate for NotForAcceptRanges {
 pub struct AppState {
     pub config: Arc<Config>,
     pub db: Arc<Database>,
+    /// Sdílený HTTP klient pro odchozí volání (TSTO API,
+    /// DLC upstream): jeden connection pool a TLS relace
+    /// místo nového klienta při každém volání.
+    pub http_client: reqwest::Client,
     pub sessions: Arc<SessionManager>,
     pub started_at: Instant,
     /// Efektivní herní čas pro lobby/time; 0 = aktuální čas
@@ -121,9 +125,6 @@ pub struct AppState {
     /// Sledování odpojení herního klienta (viz
     /// [`crate::client_disconnect`]); jen v paměti.
     pub client_disconnects: Arc<crate::client_disconnect::ClientDisconnectTracker>,
-    /// Mody: index override DLC komponent (viz [`crate::mods`]);
-    /// výchozí vypnuté, přepíná admin dashboard bez restartu.
-    pub mods: Arc<crate::mods::ModsManager>,
     /// Agregace neznámých cest a počítadla telemetrie
     /// (viz [`crate::diagnostics`]); jen v paměti.
     pub diagnostics: Arc<crate::diagnostics::Diagnostics>,
@@ -156,11 +157,6 @@ impl AppState {
             ))
         });
         let request_queues = Arc::new(crate::request_queues::RequestQueues::from_config(&config));
-        let mods = Arc::new(crate::mods::ModsManager::new(
-            config.mods_enabled,
-            config.mods_directory.clone(),
-            config.dlc_directory.clone(),
-        ));
         let event_restore = Arc::new(config.event_restore.resolve());
         let state = Self {
             updater,
@@ -168,6 +164,7 @@ impl AppState {
             restore_active: Arc::new(AtomicBool::new(false)),
             config: Arc::new(config),
             db: Arc::new(db),
+            http_client: reqwest::Client::new(),
             sessions,
             started_at: Instant::now(),
             lobby_time: Arc::new(AtomicI64::new(0)),
@@ -203,7 +200,6 @@ impl AppState {
             town_viewer_guard: Arc::new(crate::town_viewer_guard::TownViewerGuard::default()),
             dashboard_guard: Arc::new(crate::dashboard_guard::DashboardGuard::default()),
             client_disconnects,
-            mods,
             diagnostics: Arc::new(crate::diagnostics::Diagnostics::default()),
             game_semaphore,
             request_queues,
@@ -223,8 +219,6 @@ impl AppState {
                 "client_disconnect_records": diagnostic_state.client_disconnects.snapshot(crate::routes::common::now_secs()).summary.total_records,
                 "town_cache_entries": diagnostic_state.town_cache.len(),
                 "request_queues": serde_json::to_value(diagnostic_state.request_queues.snapshot()).unwrap_or_else(|_| serde_json::json!({})),
-                "mods_enabled": diagnostic_state.mods.is_enabled(),
-                "mods": diagnostic_state.mods.snapshot().mods.len(),
                 "town_cache_bytes": diagnostic_state.town_cache.bytes(),
                 "backups": diagnostic_state.backups.list_backups().len(),
                 "last_backup_ms": diagnostic_state.backups.last_backup_ms(),

@@ -88,9 +88,7 @@ function gdSpriteError(img){
 function gdThumb(entry, large){
   if (!entry.has_sprite) return gdSpritePlaceholder(entry.sprite_source, large);
   const source = entry.sprite_source === 'assets'
-    ? '{{ ui.t.gamedata_sprite_assets }}'
-    : entry.sprite_source === 'mod'
-    ? '{{ ui.t.gamedata_sprite_mod }}' : '{{ ui.t.gamedata_sprite_dlc }}';
+    ? '{{ ui.t.gamedata_sprite_assets }}' : '{{ ui.t.gamedata_sprite_dlc }}';
   return '<img class="gd-thumb' + (large ? ' gd-thumb-large' : '') + '" src="' +
     esc(gdSpriteUrl(entry.category, entry.id)) + '" alt="' + esc(entry.name) +
     '" loading="lazy" decoding="async" onerror="gdSpriteError(this)">' +
@@ -143,7 +141,6 @@ let catSprites = [];
 function catThumb(entry){
   if (!entry.hasSprite) return gdSpritePlaceholder(entry.source, false);
   const source = entry.source === 'assets' ? '{{ ui.t.gamedata_sprite_assets }}'
-    : entry.source === 'mod' ? '{{ ui.t.gamedata_sprite_mod }}'
     : '{{ ui.t.gamedata_sprite_dlc }}';
   const url = entry.category === 'characters' && entry.id != null
     ? gdSpriteUrl('characters', entry.id)
@@ -151,8 +148,7 @@ function catThumb(entry){
       encodeURIComponent('buildings/' + entry.sprite + '/Neutral/Neutral.webp');
   return '<img class="gd-thumb" src="' + esc(url) + '" alt="' + esc(entry.name) +
     '" loading="lazy" decoding="async" onerror="gdSpriteError(this)">' +
-    '<br><small class="gd-sprite-source">' + esc(source) +
-    (entry.modFolder ? ' (' + esc(entry.modFolder) + ')' : '') + '</small>';
+    '<br><small class="gd-sprite-source">' + esc(source) + '</small>';
 }
 async function catSearch(offset){
   catOffset = offset;
@@ -164,8 +160,7 @@ async function catSearch(offset){
   if (!r.ok) { tbody.innerHTML = '<tr><td colspan="5">' + esc((r.data && r.data.error) || r.text) + '</td></tr>'; return; }
   document.getElementById('cat-info').textContent =
     (r.data.total ? (offset + 1) + '–' + Math.min(offset + catLimit, r.data.total) : '0') +
-    ' / ' + r.data.total + ' · DLC: ' + r.data.dlcIndexStatus +
-    ' · mod: ' + r.data.modEntries;
+    ' / ' + r.data.total + ' · DLC: ' + r.data.dlcIndexStatus;
   const sm = r.data.summary || {};
   document.getElementById('cat-summary').textContent =
     '{{ ui.t.gamedata_buildings }}: ' + (sm.buildings || 0) +

@@ -274,10 +274,6 @@ pub fn parse_handshake_response(data: &Value) -> Option<bool> {
     data.get("valid").and_then(Value::as_bool)
 }
 
-fn client() -> reqwest::Client {
-    reqwest::Client::new()
-}
-
 fn log_err(err: reqwest::Error, what: &str) {
     // without_url: URL obsahuje apikey v query, nesmí do logu.
     tracing::error!(error = %err.without_url(), "{what}");
@@ -317,7 +313,8 @@ async fn username_for_email(state: &AppState, email: &str) -> String {
 pub async fn send_code(state: &AppState, email: &str) -> Result<i64, TstoError> {
     let (base, key, team) = configured(state)?;
     let username = username_for_email(state, email).await;
-    let response = client()
+    let response = state
+        .http_client
         .post(format!("{base}/api/auth/sendCode"))
         .query(&send_code_params(key, email, team, &username))
         .timeout(std::time::Duration::from_secs(TIMEOUT_SECS))
@@ -359,7 +356,8 @@ pub async fn generate_code(state: &AppState, email: &str) -> Result<GenerateCode
     let (base, key, team) = configured(state)?;
     let username = username_for_email(state, email).await;
     let skip_cooldown = state.config.tsto_generate_skip_cooldown;
-    let response = client()
+    let response = state
+        .http_client
         .post(format!("{base}/api/auth/generateCode"))
         .query(&[("apikey", key)])
         .json(&generate_code_body(email, &username, team, skip_cooldown))
@@ -437,7 +435,8 @@ pub async fn validate_code(state: &AppState, email: &str, code: &str) -> Result<
     if key.is_empty() {
         return Err(TstoError::NotConfigured);
     }
-    let response = client()
+    let response = state
+        .http_client
         .post(format!("{base}/api/auth/validateCode"))
         .query(&[("apikey", key)])
         .json(&validate_code_body(email, code.trim()))
@@ -478,12 +477,16 @@ pub async fn validate_code(state: &AppState, email: &str, code: &str) -> Result<
 /// Ověří platnost API klíče přes GET /api/handshake.
 /// Ok(true/false) = klíč platný/neplatný, Err = síť/odpověď.
 pub async fn handshake(api_key: &str) -> Result<bool, String> {
-    handshake_at(TSTO_BASE_URL, api_key).await
+    handshake_at(&reqwest::Client::new(), TSTO_BASE_URL, api_key).await
 }
 
-pub async fn handshake_at(base: &str, api_key: &str) -> Result<bool, String> {
+pub async fn handshake_at(
+    client: &reqwest::Client,
+    base: &str,
+    api_key: &str,
+) -> Result<bool, String> {
     let base = base_url(base).ok_or_else(|| "neplatná tsto_api_base_url".to_owned())?;
-    let response = client()
+    let response = client
         .get(format!("{base}/api/handshake"))
         .query(&[("apikey", api_key.trim())])
         .timeout(std::time::Duration::from_secs(TIMEOUT_SECS))
@@ -520,7 +523,8 @@ pub async fn wipe_notice(state: &AppState, email: &str, wiped_by: &str) {
         return;
     }
     let source = team.to_owned();
-    let result = client()
+    let result = state
+        .http_client
         .post(format!("{base}/api/account/wipeNotice"))
         .query(&wipe_notice_params(email, wiped_by, &source))
         .timeout(std::time::Duration::from_secs(TIMEOUT_SECS))

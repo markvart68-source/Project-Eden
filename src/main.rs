@@ -101,21 +101,9 @@ async fn run_server() -> anyhow::Result<()> {
         );
     }
 
-    // Mods složka se vytvoří při startu i s README, ať do ní
-    // jde rovnou nahrát mod; při vypnutých modech se z ní nic
-    // neservíruje a chování serveru se nemění.
-    if let Err(err) = project_eden::mods::ensure_mods_directory(&config.mods_directory) {
-        tracing::warn!(
-            %err,
-            path = %config.mods_directory.display(),
-            "nelze vytvořit mods adresář"
-        );
-    }
-
     let db_path = config.database_path();
-    // Čtecí pool SQLite (dávka 5): výchozí vypnutý
-    // (db_read_pool_size = 0), zapíná se podle metrik
-    // db_lock_wait_ms. Selhání poolu start neshodí.
+    // Čtecí pool SQLite: výchozí 2 (0 = vypnutý).
+    // Selhání poolu start neshodí.
     let db = Database::open_with_read_pool(&db_path, config.db_read_pool_size)
         .with_context(|| format!("databáze {}", db_path.display()))?;
     tracing::info!(

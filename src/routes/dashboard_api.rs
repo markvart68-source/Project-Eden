@@ -84,8 +84,12 @@ async fn tsto_handshake(State(state): State<AppState>, headers: HeaderMap) -> Re
             "team": state.config.tsto_api_team.trim(),
             "message": if valid { "TSTO API klíč je platný." } else { "TSTO API klíč není platný." }})).into_response();
     }
-    match crate::tsto::handshake_at(&state.config.tsto_api_base_url, &state.config.tsto_api_key)
-        .await
+    match crate::tsto::handshake_at(
+        &state.http_client,
+        &state.config.tsto_api_base_url,
+        &state.config.tsto_api_key,
+    )
+    .await
     {
         Ok(valid) => {
             if let Ok(mut guard) = cache.lock() {
@@ -330,7 +334,7 @@ fn event_status_json(state: &AppState) -> Response {
         "activeScheduleId": if active_schedule_id == 0 { Value::Null } else { json!(active_schedule_id) },
         "overridden": restore_active || active_schedule_id != 0,
         "effectiveSource": effective_source,
-        "restore": restore.status_json(now, state.mods.eden_title_screen_active()),
+        "restore": restore.status_json(now),
     }))
     .into_response()
 }
@@ -433,7 +437,7 @@ async fn event_schedules_list(State(state): State<AppState>, headers: HeaderMap)
                         "now"
                     },
                     "restore": state.event_restore
-                        .status_json(now, state.mods.eden_title_screen_active()),
+                        .status_json(now),
                 }))
                 .into_response()
             }
@@ -4118,7 +4122,7 @@ async fn config_get(State(state): State<AppState>, headers: HeaderMap) -> Respon
         // konfiguraci s env přepisy. Dřív se po uložení znovu
         // zobrazily staré hodnoty a ruční editace config.toml
         // za běhu nebyla vidět. Rozdíly účinné konfigurace
-        // (env přepisy, živý stav modů) jdou zvlášť v meta
+        // (env přepisy) jdou zvlášť v meta
         // klíčích s podtržítkem, formulář je needituje.
         let file_config =
             Config::load_file(&state.config_path).unwrap_or_else(|_| (*state.config).clone());
@@ -4138,10 +4142,6 @@ async fn config_get(State(state): State<AppState>, headers: HeaderMap) -> Respon
             }
             env_overrides.sort();
             object.insert("_env_overrides".to_owned(), json!(env_overrides));
-            object.insert(
-                "_live_mods_enabled".to_owned(),
-                json!(state.mods.is_enabled()),
-            );
             for field in SECRET_CONFIG_FIELDS {
                 if object.contains_key(field) {
                     object.insert(field.to_owned(), json!(""));
@@ -4193,10 +4193,6 @@ async fn config_update(State(state): State<AppState>, headers: HeaderMap, body: 
                 return (StatusCode::BAD_REQUEST, "Invalid config").into_response();
             }
         };
-        let mods_enabled_update = source
-            .get("mods_enabled")
-            .and_then(Value::as_bool)
-            .filter(|_| changed_keys.iter().any(|key| key == "mods_enabled"));
         match config.save(&state.config_path) {
             Ok(()) => {
                 tracing::info!("konfigurace upravena z dashboardu (platí po restartu)");
@@ -4206,17 +4202,6 @@ async fn config_update(State(state): State<AppState>, headers: HeaderMap, body: 
                     "config_update",
                     &format!("keys={}", changed_keys.join(",")),
                 );
-                // Výjimka z restartu: zapnutí modů platí hned
-                // a má vlastní audit záznam s novou hodnotou.
-                if let Some(enabled) = mods_enabled_update {
-                    state.mods.set_enabled(enabled);
-                    audit(
-                        &state,
-                        &actor,
-                        "mods_enabled",
-                        &format!("enabled={enabled}"),
-                    );
-                }
                 (StatusCode::OK, "Updated config").into_response()
             }
             Err(err) => {
@@ -5059,8 +5044,8 @@ impl GameDataSpriteLookup {
         }
     }
 
-    /// Zdroj náhledu: dodaný sprite > zapnutý mod > přímé
-    /// DLC > indexace běží > schematický fallback.
+    /// Zdroj náhledu: dodaný sprite > přímé DLC >
+    /// indexace běží > schematický fallback.
     fn source(
         &self,
         state: &AppState,
@@ -5080,8 +5065,8 @@ impl GameDataSpriteLookup {
         {
             return "assets";
         }
-        if let Some((entry, _)) = self.dlc_candidate(category, &sprite) {
-            return entry.source_label();
+        if let Some((_entry, _)) = self.dlc_candidate(category, &sprite) {
+            return "dlc";
         }
         if self.dlc_status.state == "indexing" {
             return "dlc-indexing";
@@ -5124,7 +5109,7 @@ async fn gamedata_search(
                 let entry_category = crate::game_browser::Category::parse(entry.category)
                     .unwrap_or(crate::game_browser::Category::All);
                 entry.sprite_source = lookup.source(&state, entry_category, entry.id);
-                entry.has_sprite = matches!(entry.sprite_source, "assets" | "mod" | "dlc");
+                entry.has_sprite = matches!(entry.sprite_source, "assets" | "dlc");
             }
         }
         axum::Json(json!({
@@ -5230,7 +5215,7 @@ async fn gamedata_detail(
                 let lookup = GameDataSpriteLookup::new(&state);
                 let source = lookup.source(&state, category, id);
                 detail["spriteSource"] = json!(source);
-                detail["hasSprite"] = json!(matches!(source, "assets" | "mod" | "dlc"));
+                detail["hasSprite"] = json!(matches!(source, "assets" | "dlc"));
                 detail["dlcIndexStatus"] = json!(lookup.dlc_status.state);
             } else {
                 detail["spriteSource"] = json!("none");
@@ -5254,26 +5239,6 @@ async fn gamedata_detail(
 /// na pozadí (dashboard na ni nečeká). Základy názvů spritů
 /// z dodaného katalogu se počítají jen při změně katalogu
 /// (cache v `town_viewer_guard`), ne při každém požadavku.
-/// Vítězné override zdroje zapnutých modů, které mohou nést
-/// sprity (zip balíčky a obrázkové soubory). Vypnuté mody
-/// vrací prázdný seznam, takže viewer bez modů funguje
-/// přesně jako dřív.
-fn mod_sprite_sources(state: &AppState) -> Vec<crate::town_viewer_dlc::ModSpriteSource> {
-    state
-        .mods
-        .active_overrides()
-        .into_iter()
-        .filter(|over| crate::town_viewer_dlc::is_mod_sprite_source(&over.relative))
-        .take(crate::town_viewer_dlc::MAX_MOD_SPRITE_SOURCES)
-        .map(|over| crate::town_viewer_dlc::ModSpriteSource {
-            relative: over.relative,
-            path: over.path,
-            folder: over.folder,
-            priority: over.priority,
-        })
-        .collect()
-}
-
 fn dlc_index_status(
     state: &AppState,
     supplied: &crate::town_viewer::CatalogState,
@@ -5284,12 +5249,10 @@ fn dlc_index_status(
     let extra = state
         .town_viewer_guard
         .catalog_stems(&supplied.version, supplied.catalog.as_deref());
-    let mods = mod_sprite_sources(state);
     state.town_viewer_dlc.ensure_background(
         &state.config.dlc_directory,
         &state.config.town_viewer_cache_dir,
         &extra,
-        &mods,
     )
 }
 
@@ -5468,8 +5431,6 @@ pub(super) fn town_layout_json(
     layout.dlc_packages = dlc_status.packages;
     layout.dlc_entries = dlc_status.entries;
     layout.dlc_error = dlc_status.error.clone();
-    layout.mod_entries = dlc_status.mod_entries;
-    layout.mod_sources = dlc_status.mod_sources;
     // Zdroj každého sprite: dodaný soubor > DLC > indexace >
     // schematický. Existence dodaných souborů se krátce
     // cachuje v guardu, ne statuje při každém požadavku.
@@ -5484,7 +5445,7 @@ pub(super) fn town_layout_json(
         } else if let Some(label) = dlc_ready.as_ref().and_then(|(index, _)| {
             index
                 .candidate_with_fallback(&sprite.sprite, false, false)
-                .map(|(entry, _)| entry.source_label())
+                .map(|_| "dlc")
         }) {
             label
         } else if dlc_status.state == "indexing" {
@@ -5494,7 +5455,7 @@ pub(super) fn town_layout_json(
         };
         sources.insert(sprite.source);
     }
-    let drawable_sources = ["assets", "mod", "dlc"]
+    let drawable_sources = ["assets", "dlc"]
         .iter()
         .filter(|source| sources.contains(**source))
         .count();
@@ -5502,8 +5463,6 @@ pub(super) fn town_layout_json(
         "mixed"
     } else if sources.contains("assets") {
         "assets"
-    } else if sources.contains("mod") {
-        "mod"
     } else if sources.contains("dlc") {
         "dlc"
     } else if sources.contains("dlc-indexing") {
@@ -5516,7 +5475,7 @@ pub(super) fn town_layout_json(
     let drawable: std::collections::HashSet<u32> = layout
         .sprites
         .iter()
-        .filter(|(_, sprite)| matches!(sprite.source, "assets" | "mod" | "dlc"))
+        .filter(|(_, sprite)| matches!(sprite.source, "assets" | "dlc"))
         .map(|(type_id, _)| *type_id)
         .collect();
     layout.objects_with_sprite = layout
@@ -5734,10 +5693,9 @@ fn supplied_sprite_response(
     })
 }
 
-/// Sprite z DLC nebo zapnutého modu: převod na PNG
-/// s diskovou cache mimo `dlc/` (viz
-/// `town_viewer_dlc::convert_entry`), rastrový sprite modu
-/// beze změny. Zdroj nese hlavička odpovědi.
+/// Sprite z DLC: převod na PNG s diskovou cache mimo
+/// `dlc/` (viz `town_viewer_dlc::convert_entry`),
+/// rastrový sprite beze změny. Zdroj nese hlavička.
 fn dlc_sprite_response(
     state: &AppState,
     index: &crate::town_viewer_dlc::DlcIndex,
@@ -5756,11 +5714,10 @@ fn dlc_sprite_response(
             converted.bytes,
             converted.content_type.to_owned(),
             converted.etag,
-            match (converted.source, converted.cache_hit) {
-                ("mod", true) => "mod-cache",
-                ("mod", false) => "mod",
-                (_, true) => "dlc-cache",
-                _ => "dlc",
+            if converted.cache_hit {
+                "dlc-cache"
+            } else {
+                "dlc"
             },
             if_none_match,
         ),
@@ -5948,7 +5905,7 @@ fn sprite_catalog_cached(
 
 /// GET …/api/town-viewer/catalog?category=&q=&offset=&limit=
 /// Sprite katalog budov/dekorací/postav/skinů ze slovníků,
-/// DLC indexu a zapnutých modů (admin/moderátor i hráč,
+/// DLC indexu (admin/moderátor i hráč,
 /// stejná práva jako sprite endpoint). Jen čtení.
 async fn town_viewer_catalog(
     State(state): State<AppState>,
@@ -6003,8 +5960,6 @@ async fn town_viewer_catalog(
             "dlcIndexStatus": status.state,
             "dlcPackages": status.packages,
             "dlcEntries": status.entries,
-            "modEntries": status.mod_entries,
-            "modSources": status.mod_sources,
             "summary": summary,
             "results": page,
         }))
@@ -6013,7 +5968,7 @@ async fn town_viewer_catalog(
     .await
 }
 
-/// Sestaví atlas vybraných spritů z indexu (DLC + mody)
+/// Sestaví atlas vybraných spritů z DLC indexu
 /// a uloží stránky i manifest do cache mimo `dlc/`.
 /// Vrací (manifest JSON, etag, stránky PNG).
 fn build_sprite_atlas(
@@ -6072,9 +6027,9 @@ fn build_sprite_atlas(
                 } else {
                     image
                 };
-                decoded.push((sprite.clone(), entry.source_label(), image));
+                decoded.push((sprite.clone(), "dlc", image));
             }
-            // Rastrový sprite modu se do atlasu nedekóduje;
+            // Rastrový sprite se do atlasu nedekóduje;
             // chybí v atlasu, jednotlivě jde stáhnout dál.
             Err(_) => missing.push(sprite.clone()),
         }
@@ -6089,7 +6044,6 @@ fn build_sprite_atlas(
         "rects": atlas.rects,
         "missing": atlas.missing,
         "dlcIndexStatus": status.state,
-        "modEntries": status.mod_entries,
     });
     if std::fs::create_dir_all(&atlas_dir).is_ok() {
         for (page, png) in atlas.pages.iter().enumerate() {
@@ -6399,162 +6353,6 @@ async fn import_run(State(state): State<AppState>, headers: HeaderMap, body: Byt
     .await
 }
 
-/// Snapshot modů doplněný o stav loop breakeru a poslední
-/// skutečná stažení override souborů z diagnostiky:
-/// aktivní override znamená jen nabídnuto serverem, ne
-/// staženo ani zobrazeno klientem.
-fn mods_snapshot(state: &AppState) -> crate::mods::ModsSnapshot {
-    let mut snapshot = state.mods.snapshot();
-    snapshot.last_downloads = state.diagnostics.override_download_snapshot();
-    snapshot.loop_breaker = snapshot
-        .last_downloads
-        .iter()
-        .filter(|row| row.loop_active)
-        .cloned()
-        .collect();
-    snapshot
-}
-
-/// GET /dashboard/api/mods – seznam modů, stav, priority,
-/// konflikty a co přepisují. Jen plný admin jako konfigurace
-/// (mody mění, co server servíruje klientovi); moderátor 403.
-async fn mods_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if let Err(response) = require_full_admin(&state, &headers) {
-        return response;
-    }
-    axum::Json(json!({"success": true, "data": mods_snapshot(&state)})).into_response()
-}
-
-/// POST /dashboard/api/mods/reload – obnoví index modů
-/// z disku bez restartu (nové/změněné mody). Jen plný admin.
-async fn mods_reload(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let actor = match require_full_admin(&state, &headers) {
-        Ok(actor) => actor,
-        Err(response) => return response,
-    };
-    blocking(move || {
-        let mut snapshot = state.mods.reload();
-        snapshot.last_downloads = state.diagnostics.override_download_snapshot();
-        snapshot.loop_breaker = snapshot
-            .last_downloads
-            .iter()
-            .filter(|row| row.loop_active)
-            .cloned()
-            .collect();
-        audit(
-            &state,
-            &actor,
-            "mods_reload",
-            &format!(
-                "mods={} conflicts={}",
-                snapshot.mods.len(),
-                snapshot.conflicts.len()
-            ),
-        );
-        axum::Json(json!({"success": true, "data": snapshot})).into_response()
-    })
-    .await
-}
-
-/// POST /dashboard/api/mods/toggle – zapne/vypne jeden mod
-/// (`{"folder": "...", "enabled": bool}`); hodnota se uloží
-/// do `mod.toml` modu a platí hned. Jen plný admin, audit.
-async fn mods_toggle(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let actor = match require_full_admin(&state, &headers) {
-        Ok(actor) => actor,
-        Err(response) => return response,
-    };
-    let body = json_body(&body);
-    let (Some(folder), Some(enabled)) = (
-        body.get("folder")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        body.get("enabled").and_then(Value::as_bool),
-    ) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            axum::Json(json!({"success": false, "error": "Missing folder/enabled"})),
-        )
-            .into_response();
-    };
-    blocking(move || match state.mods.set_mod_enabled(&folder, enabled) {
-        Ok(mut snapshot) => {
-            snapshot.last_downloads = state.diagnostics.override_download_snapshot();
-            snapshot.loop_breaker = snapshot
-                .last_downloads
-                .iter()
-                .filter(|row| row.loop_active)
-                .cloned()
-                .collect();
-            audit(
-                &state,
-                &actor,
-                "mod_toggle",
-                &format!("folder={folder} enabled={enabled}"),
-            );
-            axum::Json(json!({"success": true, "data": snapshot})).into_response()
-        }
-        Err(error) => (
-            StatusCode::BAD_REQUEST,
-            axum::Json(json!({"success": false, "error": error})),
-        )
-            .into_response(),
-    })
-    .await
-}
-
-/// POST /dashboard/api/mods/enabled – celkové zapnutí modů
-/// (`{"enabled": bool}`): uloží `mods_enabled` do config
-/// souboru (ostatní hodnoty ze souboru, tajemství z env se
-/// na disk nezapisují) a platí hned bez restartu. Jen plný
-/// admin, audit. Env `GSR_MODS_ENABLED` po restartu dál
-/// přebíjí config soubor jako u ostatních voleb.
-async fn mods_set_enabled(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let actor = match require_full_admin(&state, &headers) {
-        Ok(actor) => actor,
-        Err(response) => return response,
-    };
-    let Some(enabled) = json_body(&body).get("enabled").and_then(Value::as_bool) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            axum::Json(json!({"success": false, "error": "Missing enabled"})),
-        )
-            .into_response();
-    };
-    blocking(move || {
-        let mut config = std::fs::read_to_string(&*state.config_path)
-            .ok()
-            .and_then(|text| toml::from_str::<Config>(&text).ok())
-            .unwrap_or_else(|| (*state.config).clone());
-        config.mods_enabled = enabled;
-        match config.save(&state.config_path) {
-            Ok(()) => {
-                state.mods.set_enabled(enabled);
-                audit(
-                    &state,
-                    &actor,
-                    "mods_enabled",
-                    &format!("enabled={enabled}"),
-                );
-                axum::Json(json!({"success": true, "data": mods_snapshot(&state)})).into_response()
-            }
-            Err(err) => {
-                tracing::error!(%err, "uložení mods_enabled selhalo");
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    axum::Json(json!({"success": false, "error": "Internal error"})),
-                )
-                    .into_response()
-            }
-        }
-    })
-    .await
-}
-
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/players/current", get(players_current))
@@ -6571,10 +6369,6 @@ pub fn router() -> Router<AppState> {
         .route("/gamedata/detail", get(gamedata_detail))
         .route("/gamedata/sprite", get(gamedata_sprite))
         .route("/dlc/check", get(dlc_check))
-        .route("/mods", get(mods_list))
-        .route("/mods/reload", post(mods_reload))
-        .route("/mods/toggle", post(mods_toggle))
-        .route("/mods/enabled", post(mods_set_enabled))
         .route(
             "/event/schedules",
             get(event_schedules_list).post(event_schedules_create),

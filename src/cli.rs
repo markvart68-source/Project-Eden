@@ -32,7 +32,6 @@ const TOP_LEVEL: &[&str] = &[
     "crash",
     "event",
     "db",
-    "mods",
     "rgb",
     "help",
     "completions",
@@ -151,7 +150,6 @@ fn positional(args: &[String]) -> Vec<&str> {
                         | "--source"
                         | "--format"
                         | "--kind"
-                        | "--mods-dir"
                         | "--txt"
                 )
             {
@@ -385,7 +383,7 @@ fn cmd_rgb_encode(args: &[String], out: &mut dyn Write, err: &mut dyn Write, eng
         Ok(bytes) => bytes,
         Err(e) => return fail(err, &format!("{input}: {e}")),
     };
-    let image = match crate::title_screen_mod::decode_png(&png) {
+    let image = match crate::town_viewer_dlc::decode_png(&png) {
         Ok(image) => image,
         Err(message) => return fail(err, &message),
     };
@@ -719,46 +717,6 @@ fn run_command(parsed: &Parsed, out: &mut dyn Write, err: &mut dyn Write) -> i32
             }
         }
         ("dlc", _) => usage(err, &["dlc"], english),
-        ("mods", "install-title-screen") => {
-            let mods_dir = option(rest, "--mods-dir")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| config.mods_directory.clone());
-            match crate::title_screen_mod::install_title_screen_mod_from_dlc(
-                &mods_dir,
-                Some(&config.dlc_directory),
-            ) {
-                Ok((mod_dir, count)) => {
-                    let _ = writeln!(
-                        out,
-                        "Title screen mod nainstalován do {} ({count} souborů) a je zapnutý. Stačí mods_enabled = true (při zapnutí mods se nainstaluje i sám); samostatně ho jde vypnout v dashboardu v sekci Mody.",
-                        mod_dir.display()
-                    );
-                    0
-                }
-                Err(message) => {
-                    let _ = writeln!(err, "Instalace title screen modu selhala: {message}");
-                    1
-                }
-            }
-        }
-        ("mods", "preview") => {
-            let Some(folder) = positional(rest).first().copied() else {
-                return usage(err, &["mods", "preview"], english);
-            };
-            let mods_dir = option(rest, "--mods-dir")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| config.mods_directory.clone());
-            match crate::mods::preview_mod(&mods_dir, &config.dlc_directory, folder) {
-                Ok(lines) => {
-                    for line in lines {
-                        let _ = writeln!(out, "{line}");
-                    }
-                    0
-                }
-                Err(message) => fail(err, &message),
-            }
-        }
-        ("mods", _) => usage(err, &["mods"], english),
         ("rgb", "check") => cmd_rgb_check(rest, out, err, english),
         ("rgb", "encode") => cmd_rgb_encode(rest, out, err, english),
         ("rgb", "decode") => cmd_rgb_decode(rest, out, err, english),
@@ -1554,8 +1512,7 @@ fn cmd_event_list(config: &Config, out: &mut dyn Write, err: &mut dyn Write) -> 
 
 /// Přehled obnoveného eventu z deskriptoru v konfiguraci;
 /// funguje i bez běžícího serveru a databáze. Očekávaný
-/// title screen vychází z konfigurace modů (živý stav
-/// modu ukazuje dashboard).
+/// title screen vychází ze stavu restore.
 fn cmd_event_restore(config: &Config, out: &mut dyn Write) -> i32 {
     let restore = config.event_restore.resolve();
     let now = crate::routes::common::now_secs();
@@ -1634,9 +1591,8 @@ fn cmd_event_restore(config: &Config, out: &mut dyn Write) -> i32 {
     }
     let _ = writeln!(
         out,
-        "Title screen: očekávaný {} (politika {}{})",
-        restore.expected_title_screen(now, config.mods_enabled),
-        restore.title_screen_policy.as_str(),
+        "Title screen: očekávaný {}{}",
+        restore.expected_title_screen(now),
         if restore.title_screen_package.is_empty() {
             String::new()
         } else {
@@ -1644,7 +1600,7 @@ fn cmd_event_restore(config: &Config, out: &mut dyn Write) -> i32 {
         }
     );
     let _ = writeln!(out, "Checklist obnovy eventu:");
-    for item in restore.checklist(now, config.mods_enabled) {
+    for item in restore.checklist(now) {
         let mark = match item.status {
             "ok" => "✓",
             "warn" => "!",

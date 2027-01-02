@@ -261,7 +261,7 @@ pub struct ViewerSprite {
     /// neutral vždy).
     pub paths: BTreeMap<&'static str, String>,
     /// Odkud se sprite vezme: "assets" (dodaná složka),
-    /// "mod" (zapnutý mod), "dlc" (přímo z DLC),
+    /// "dlc" (přímo z DLC),
     /// "dlc-indexing" (indexace běží) nebo "schematic"
     /// (sprite není k dispozici).
     pub source: &'static str,
@@ -319,7 +319,7 @@ pub struct TownLayout {
     pub catalog_entries: usize,
     pub catalog_error: Option<String>,
     pub objects_with_sprite: usize,
-    /// Celkový zdroj spritů: "assets" | "mod" | "dlc" |
+    /// Celkový zdroj spritů: "assets" | "dlc" |
     /// "mixed" | "dlc-indexing" | "schematic".
     pub sprite_source: &'static str,
     /// Stav indexace DLC: "disabled" | "idle" | "indexing" |
@@ -328,10 +328,6 @@ pub struct TownLayout {
     pub dlc_packages: usize,
     pub dlc_entries: usize,
     pub dlc_error: Option<String>,
-    /// Sprite položky z zapnutých modů (overlay nad DLC).
-    pub mod_entries: usize,
-    /// Override zdroje modů použité v overlayi.
-    pub mod_sources: usize,
     /// Čas snímku města (mtime souboru, jinak čas načtení),
     /// unix milisekundy. Viewer ukazuje statický snímek,
     /// ne živý pohled; nové uložení hráče se projeví až
@@ -427,8 +423,6 @@ pub fn town_layout(bytes: &[u8], catalog_state: &CatalogState) -> TownLayout {
         dlc_packages: 0,
         dlc_entries: 0,
         dlc_error: None,
-        mod_entries: 0,
-        mod_sources: 0,
         snapshot_at_ms: 0,
         snapshot_id: String::new(),
         snapshot_bytes: bytes.len(),

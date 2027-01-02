@@ -75,9 +75,7 @@ function renderRestore(restore){
     'prize track: ' + (restore.prizeTrack || []).map(p => p.threshold).join(', '),
     'gameplay overrides: ' + (restore.gameplayOverrideNames || []).join(', '),
     'title screen: expected ' + restore.titleScreen.expected +
-      ' (policy ' + restore.titleScreen.policy +
-      (restore.titleScreen.package ? ', package ' + restore.titleScreen.package : '') +
-      (restore.titleScreen.edenModSuppressed ? ', Eden mod suppressed' : '') + ')',
+      (restore.titleScreen.package ? ' (package ' + restore.titleScreen.package + ')' : ''),
   ];
   if ((restore.issues || []).length) lines.push('issues: ' + restore.issues.join('; '));
   const marks = {ok: '✓', warn: '!', missing: '✗', manual: '○'};

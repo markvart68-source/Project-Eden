@@ -37,20 +37,11 @@
 //! klienta – ani jedno se pro restore nepoužívá.
 //!
 //! Title screen: eventový title screen řeší eventové
-//! definice a původní menu balíčky z úplného DLC, ne
-//! override SystemMenus vestavěného title screen modu.
-//! Politika `title_screen_policy = "event"` (výchozí)
-//! proto po dobu aktivního restore přestane servírovat
-//! override vestavěného title screen modu (balíček
-//! i indexy najednou, jinak by nesedělo CRC v indexu),
-//! aby se oba title screeny nepraly; `"eden"` mod nechá
-//! servírovat dál. `title_screen_package` je jen
-//! referenční relativní cesta menu balíčku eventu
-//! v DLC pro diagnostiku – server ji nepřepisuje ani
-//! negeneruje, původní balíček servíruje DLC cesta jako
-//! dosud. Který title screen se očekává, hlásí log při
-//! přechodu stavu i přehled v dashboardu/CLI; vizuální
-//! ověření v reálném klientovi tím nenahrazuje.
+//! definice a původní menu balíčky z úplného DLC.
+//! `title_screen_package` je jen referenční relativní
+//! cesta menu balíčku eventu v DLC pro diagnostiku;
+//! server ji nepřepisuje ani negeneruje. Který title
+//! screen se očekává, hlásí log i přehled dashboardu/CLI.
 
 use serde::{Deserialize, Serialize};
 
@@ -63,28 +54,6 @@ const MAX_PRIZE_TRACK: usize = 256;
 const MAX_GAMEPLAY_OVERRIDES: usize = 512;
 const MAX_TEXT_CHARS: usize = 200;
 const MAX_VALUE_CHARS: usize = 500;
-
-/// Politika title screenu během aktivního restore.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum TitleScreenPolicy {
-    /// Eventový title screen z DLC; vestavěný Eden mod
-    /// se po dobu restore neservíruje (výchozí).
-    #[default]
-    Event,
-    /// Vestavěný Eden title screen mod se servíruje dál
-    /// i během restore (může se s eventovým prát).
-    Eden,
-}
-
-impl TitleScreenPolicy {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Event => "event",
-            Self::Eden => "eden",
-        }
-    }
-}
 
 /// Jeden akt eventu v deskriptoru. `starts_at` je
 /// historický herní čas začátku aktu (unix sekundy).
@@ -162,8 +131,6 @@ pub struct EventRestoreConfig {
     /// Referenční relativní cesta menu balíčku eventu
     /// v DLC (jen diagnostika, server ji nemění).
     pub title_screen_package: String,
-    /// Který title screen má během restore přednost.
-    pub title_screen_policy: TitleScreenPolicy,
 }
 
 /// Jedna položka checklistu obnovy eventu.
@@ -221,7 +188,6 @@ pub struct ResolvedRestore {
     /// (akty + prize track + obecné), v pořadí zadání.
     pub gameplay_overrides: Vec<GameplayOverride>,
     pub title_screen_package: String,
-    pub title_screen_policy: TitleScreenPolicy,
 }
 
 fn preset_for(event_key: &str) -> Option<&'static EventPreset> {
@@ -489,7 +455,6 @@ impl EventRestoreConfig {
             prize_track: self.prize_track.clone(),
             gameplay_overrides,
             title_screen_package: self.title_screen_package.trim().to_owned(),
-            title_screen_policy: self.title_screen_policy,
         }
     }
 }
@@ -554,25 +519,11 @@ impl ResolvedRestore {
         (current, next)
     }
 
-    /// Má se právě teď potlačit vestavěný Eden title
-    /// screen mod, aby se nepral s eventovým?
-    pub fn suppress_eden_title_screen(&self, now: i64) -> bool {
-        self.is_active(now) && self.title_screen_policy == TitleScreenPolicy::Event
-    }
-
-    /// Který title screen se očekává: `event` (z DLC
-    /// menu balíčků), `eden` (vestavěný mod) nebo
-    /// `original` (původní DLC bez modu). Jen diagnostika,
-    /// vizuální ověření v klientovi nenahrazuje.
-    pub fn expected_title_screen(&self, now: i64, eden_title_mod_active: bool) -> &'static str {
+    /// Který title screen se očekává: `event` během
+    /// aktivního restore, jinak `original` z DLC.
+    pub fn expected_title_screen(&self, now: i64) -> &'static str {
         if self.is_active(now) {
-            match self.title_screen_policy {
-                TitleScreenPolicy::Event => "event",
-                TitleScreenPolicy::Eden if eden_title_mod_active => "eden",
-                TitleScreenPolicy::Eden => "original",
-            }
-        } else if eden_title_mod_active {
-            "eden"
+            "event"
         } else {
             "original"
         }
@@ -587,7 +538,7 @@ impl ResolvedRestore {
     /// a v reálném klientovi, server gamescript
     /// sémantiku nehádá. Stav: `ok`, `warn`,
     /// `missing`, `manual`.
-    pub fn checklist(&self, now: i64, eden_title_mod_active: bool) -> Vec<ChecklistItem> {
+    pub fn checklist(&self, now: i64) -> Vec<ChecklistItem> {
         let item = |key: &'static str, status: &'static str, detail: String| ChecklistItem {
             key,
             status,
@@ -722,26 +673,22 @@ impl ResolvedRestore {
             "manual",
             "ověř přesun předmětů z minulých eventů do Past Event Items".to_owned(),
         ));
-        items.push(match self.title_screen_policy {
-            TitleScreenPolicy::Event if self.title_screen_package.is_empty() => item(
+        items.push(if self.title_screen_package.is_empty() {
+            item(
                 "title_screen",
                 "warn",
-                "politika event, ale chybí title_screen_package pro diagnostiku".to_owned(),
-            ),
-            TitleScreenPolicy::Event => item(
+                "chybí title_screen_package pro diagnostiku".to_owned(),
+            )
+        } else {
+            item(
                 "title_screen",
                 "ok",
                 format!(
-                    "politika event, balíček {}, očekávaný title screen {}",
+                    "balíček {}, očekávaný title screen {}",
                     self.title_screen_package,
-                    self.expected_title_screen(now, eden_title_mod_active)
+                    self.expected_title_screen(now)
                 ),
-            ),
-            TitleScreenPolicy::Eden => item(
-                "title_screen",
-                "warn",
-                "politika eden: Eden title screen se může prát s eventovým".to_owned(),
-            ),
+            )
         });
         items
     }
@@ -749,7 +696,7 @@ impl ResolvedRestore {
     /// Přehled pro dashboard API a CLI (JSON). Bez
     /// tajemství; gameplay hodnoty jsou provozovatelova
     /// herní data, v přehledu se ukazují jen názvy položek.
-    pub fn status_json(&self, now: i64, eden_title_mod_active: bool) -> serde_json::Value {
+    pub fn status_json(&self, now: i64) -> serde_json::Value {
         let (current_act, next_act) = self.current_and_next_act(now);
         let act_json = |act: Option<&EventAct>| {
             act.map(|act| {
@@ -790,16 +737,14 @@ impl ResolvedRestore {
             })).collect::<Vec<_>>(),
             "gameplayOverrideNames": self.gameplay_overrides.iter()
                 .map(|item| item.name.clone()).collect::<Vec<_>>(),
-            "checklist": self.checklist(now, eden_title_mod_active).iter().map(|item| serde_json::json!({
+            "checklist": self.checklist(now).iter().map(|item| serde_json::json!({
                 "key": item.key,
                 "status": item.status,
                 "detail": item.detail,
             })).collect::<Vec<_>>(),
             "titleScreen": {
-                "policy": self.title_screen_policy.as_str(),
                 "package": self.title_screen_package,
-                "expected": self.expected_title_screen(now, eden_title_mod_active),
-                "edenModSuppressed": self.suppress_eden_title_screen(now),
+                "expected": self.expected_title_screen(now),
             },
         })
     }
@@ -948,7 +893,7 @@ mod tests {
                 "Example_GameConfig:MTX:Enabled",
             ]
         );
-        let status = resolved.status_json(1_800_000_000, true);
+        let status = resolved.status_json(1_800_000_000);
         assert_eq!(status["state"], "active");
         assert_eq!(status["prizeTrack"][1]["threshold"], 500);
         assert_eq!(status["currentAct"]["name"], "Act 1");
@@ -970,12 +915,12 @@ mod tests {
         // Vypnuté restore: jediná položka missing.
         let mut config = descriptor();
         config.enabled = false;
-        let items = config.resolve().checklist(1_800_000_000, true);
+        let items = config.resolve().checklist(1_800_000_000);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].status, "missing");
 
         // Katalogové akty bez gameplay a bez prize tracku.
-        let items = descriptor().resolve().checklist(1_800_000_000, true);
+        let items = descriptor().resolve().checklist(1_800_000_000);
         let by_key = |key: &str| items.iter().find(|item| item.key == key).unwrap();
         assert_eq!(by_key("descriptor").status, "ok");
         assert_eq!(by_key("catalog_window").status, "ok");
@@ -1016,36 +961,22 @@ mod tests {
         config.title_screen_package = "4_69_EventMenu-iphone.zip".to_owned();
         let resolved = config.resolve();
         assert!(resolved.issues.is_empty(), "{:?}", resolved.issues);
-        let items = resolved.checklist(1_800_000_000, true);
+        let items = resolved.checklist(1_800_000_000);
         let by_key = |key: &str| items.iter().find(|item| item.key == key).unwrap();
         assert_eq!(by_key("acts").status, "ok");
         assert_eq!(by_key("prize_track").status, "ok");
         assert_eq!(by_key("rush_spawn_rates").status, "ok");
         assert_eq!(by_key("title_screen").status, "ok");
         // Checklist je i v JSON přehledu pro dashboard.
-        let status = resolved.status_json(1_800_000_000, true);
+        let status = resolved.status_json(1_800_000_000);
         assert_eq!(status["checklist"].as_array().unwrap().len(), items.len());
         assert_eq!(status["checklist"][0]["key"], "descriptor");
     }
 
     #[test]
-    fn title_screen_policy_matrix() {
+    fn expected_title_screen_matrix() {
         let resolved = descriptor().resolve();
-        let active = 1_800_000_000;
-        let before = active - 1;
-        // Výchozí politika: během restore eventový title
-        // screen a Eden mod se potlačí, mimo okno Eden.
-        assert!(resolved.suppress_eden_title_screen(active));
-        assert!(!resolved.suppress_eden_title_screen(before));
-        assert_eq!(resolved.expected_title_screen(active, true), "event");
-        assert_eq!(resolved.expected_title_screen(before, true), "eden");
-        assert_eq!(resolved.expected_title_screen(before, false), "original");
-
-        let mut config = descriptor();
-        config.title_screen_policy = TitleScreenPolicy::Eden;
-        let resolved = config.resolve();
-        assert!(!resolved.suppress_eden_title_screen(active));
-        assert_eq!(resolved.expected_title_screen(active, true), "eden");
-        assert_eq!(resolved.expected_title_screen(active, false), "original");
+        assert_eq!(resolved.expected_title_screen(1_800_000_000), "event");
+        assert_eq!(resolved.expected_title_screen(1_799_999_999), "original");
     }
 }

@@ -2,7 +2,10 @@
 //!
 //! Náhrada za `src/routes/dashboardRoutes/userdash.controller.js`
 //! a Pug šablony `views/user-dashboard` (askama šablony
-//! v `templates/userdash/`). Cesty kompatibilní: `/userdash`,
+//! v `templates/userdash/`). Prohlížeč měst je samostatná
+//! podstránka `/userdash/townviewer` (na hlavní stránce
+//! jen tlačítko), stejně jako v admin dashboardu.
+//! Cesty kompatibilní: `/userdash`,
 //! `/userdash/login`, `/userdash/signup` a `/userdash/api/*`
 //! (sdílené dashboard API včetně friends se mountuje také sem).
 //!
@@ -113,6 +116,15 @@ fn resolve_mode(state: &AppState, headers: &HeaderMap, mayhem_id: &str) -> Userd
 }
 
 #[derive(Template)]
+#[template(path = "userdash/townviewer.html")]
+struct TownViewerPage {
+    ui: Ui,
+    /// Účinný režim dashboardu (`simple`/`full`); v simple
+    /// má podstránka jen základní ovládání prohlížeče.
+    mode: &'static str,
+}
+
+#[derive(Template)]
 #[template(path = "userdash/login.html")]
 struct LoginPage {
     ui: Ui,
@@ -153,6 +165,25 @@ async fn index(State(state): State<AppState>, headers: HeaderMap) -> Response {
             let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
             let mode = resolve_mode(&state, &headers, &mayhem_id);
             render(UserdashPage {
+                ui,
+                mode: mode.as_str(),
+            })
+        }
+        None => render(UnauthedPage { ui }),
+    })
+    .await
+}
+
+/// GET /userdash/townviewer – prohlížeč měst jako
+/// samostatná podstránka (na hlavní stránce je jen
+/// tlačítko). Bez přihlášení stejná stránka jako index.
+async fn townviewer_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let ui = Ui::from_headers(&headers);
+    blocking(move || match user_from_cookie(&state, &headers) {
+        Some(user) => {
+            let mayhem_id = user.mayhem_id.clone().unwrap_or_default();
+            let mode = resolve_mode(&state, &headers, &mayhem_id);
+            render(TownViewerPage {
                 ui,
                 mode: mode.as_str(),
             })
@@ -1555,6 +1586,7 @@ pub fn router() -> Router<AppState> {
     let account_api = account_api.merge(avatar_api);
     Router::new()
         .route("/", get(index))
+        .route("/townviewer", get(townviewer_page))
         .route("/login", get(login_page))
         .route("/signup", get(signup_page))
         .nest("/api", super::dashboard_api::router().merge(account_api))
