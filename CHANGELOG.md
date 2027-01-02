@@ -39,6 +39,14 @@ dashboardu.
 
 ### Fixed
 
+- Mods: the embedded Eden title screen background was a
+  tiled collage of mirrored crops (visible seams and
+  repeated donut/tree/bridge tiles on the client). It is
+  now one seamless background plate without baked-in UI
+  or logo, and the logo artwork has a transparent
+  background instead of a sky rectangle, so background
+  and logo compose cleanly in the DLC package and via
+  the endpoint mods API.
 - Mods: the Eden title screen now actually replaces the
   original artwork. The merge keeps the original
   `titlescreen.mnt`/`.mns` (the client looks up the real

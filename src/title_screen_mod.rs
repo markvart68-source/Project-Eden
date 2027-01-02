@@ -1233,6 +1233,21 @@ mod tests {
         assert_eq!((background.width, background.height), (1280, 720));
         let logo = decode_b64_png(LOGO_PNG_B64).unwrap();
         assert_eq!((logo.width, logo.height), (700, 440));
+        // Logo má průhledné pozadí (ne obdélník oblohy),
+        // aby na pozadí nebyly vidět hrany výřezu.
+        let alpha = |x: u32, y: u32| logo.pixels[((y * logo.width + x) * 4 + 3) as usize];
+        assert_eq!(alpha(0, 0), 0);
+        assert_eq!(alpha(logo.width - 1, 0), 0);
+        assert_eq!(alpha(0, logo.height - 1), 0);
+        assert_eq!(alpha(logo.width - 1, logo.height - 1), 0);
+        let transparent = logo
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| pixel[3] == 0)
+            .count();
+        assert!(transparent > (logo.width * logo.height / 10) as usize);
     }
 
     #[test]
