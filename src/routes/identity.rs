@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use super::common::{
     blocking, decode_request_body, internal_error, iso8601_utc, now_secs, safe_display_name,
 };
+use super::friends::warm_friend_data_after_activity;
 use crate::app::AppState;
 use crate::db::{AcceptOutcome, InviteOutcome, UserRecord};
 
@@ -541,7 +542,10 @@ fn create_invitation(state: &AppState, from_id: &str, to_id: &str) -> Result<Str
         .db
         .create_pending_invitation(from_id, to_id, now_secs())
     {
-        Ok(InviteOutcome::Created) => Ok("pending".to_owned()),
+        Ok(InviteOutcome::Created) => {
+            warm_friend_data_after_activity(state, "invite", &[from_id, to_id]);
+            Ok("pending".to_owned())
+        }
         Ok(InviteOutcome::AlreadyExists(status)) => Ok(status),
         Ok(InviteOutcome::SelfInvite) => Err(error_json(
             StatusCode::BAD_REQUEST,
@@ -653,11 +657,14 @@ async fn confirm_invitation(
             .db
             .accept_invitation_resolved(&from_id, &user_id, now_secs())
         {
-            Ok(AcceptOutcome::Accepted) => (
-                StatusCode::OK,
-                axum::Json(json!({ "success": true, "status": "accepted" })),
-            )
-                .into_response(),
+            Ok(AcceptOutcome::Accepted) => {
+                warm_friend_data_after_activity(&state, "invite_accept", &[&from_id, &user_id]);
+                (
+                    StatusCode::OK,
+                    axum::Json(json!({ "success": true, "status": "accepted" })),
+                )
+                    .into_response()
+            }
             Ok(_) => error_json(StatusCode::NOT_FOUND, "Friend request not found"),
             Err(err) => {
                 tracing::error!(%err, "přijetí pozvánky selhalo");
@@ -682,7 +689,10 @@ async fn delete_friend(State(state): State<AppState>, headers: HeaderMap, body: 
             return error_json(StatusCode::BAD_REQUEST, "Missing friend ID");
         };
         match state.db.delete_friend_resolved(&user_id, &friend_id, None) {
-            Ok(_) => (StatusCode::OK, axum::Json(json!({ "success": true }))).into_response(),
+            Ok(_) => {
+                warm_friend_data_after_activity(&state, "friend_remove", &[&user_id, &friend_id]);
+                (StatusCode::OK, axum::Json(json!({ "success": true }))).into_response()
+            }
             Err(err) => {
                 tracing::error!(%err, "smazání přítele selhalo");
                 error_json(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())

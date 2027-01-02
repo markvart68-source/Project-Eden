@@ -132,7 +132,7 @@ async fn friends_list(
 /// z účtu, úroveň z userData landu jinak 1, poslední hraní
 /// z DB), aby ho klient v seznamu viděl místo tichého
 /// vynechání.
-fn friend_data_for(
+pub(crate) fn friend_data_for(
     state: &AppState,
     mayhem_id: &str,
     land_save_path: Option<&str>,
@@ -171,6 +171,52 @@ fn friend_data_for(
         friend_data.last_played_time = last_played_time;
     }
     friend_data
+}
+
+/// Hned po aktivitě (pozvánka, přijetí, návštěva, akce
+/// přítele) předpočítá souhrny friendData obou hráčů,
+/// aby následující GET friendData, o který si klient
+/// řekne sám při otevření sousedů, nemusel dekódovat
+/// města a vrátil čerstvá data okamžitě. Server klientovi
+/// data bez požadavku poslat nemůže (HTTP request/
+/// response, žádný push kanál) a odpovědi aktivit, které
+/// klient čeká jako 204, se kvůli tomu nemění – změna
+/// statusu/těla by klient mohl odmítnout. Vrací počet
+/// předpočítaných souhrnů; hráč bez města se přeskočí
+/// (friendData mu doplní minimální záznam jako dosud).
+pub(crate) fn warm_friend_data_after_activity(
+    state: &AppState,
+    activity: &'static str,
+    ids: &[&str],
+) -> usize {
+    let mut warmed = 0;
+    let mut seen = HashSet::new();
+    for id in ids {
+        let Ok(Some(user)) = state.db.user_by_mayhem_or_user_id(id) else {
+            continue;
+        };
+        let Some(mayhem_id) = user.mayhem_id else {
+            continue;
+        };
+        if !seen.insert(mayhem_id.clone()) {
+            continue;
+        }
+        let Some(path) = crate::mayhem_id::resolve_player_file(
+            &state.config.data_directory,
+            &mayhem_id,
+            "land",
+            user.land_save_path.as_deref(),
+        ) else {
+            continue;
+        };
+        if state.town_cache.friend_summary(&mayhem_id, &path).is_some() {
+            warmed += 1;
+        }
+    }
+    metrics::counter!("friend_data_activity_warm_total", "activity" => activity)
+        .increment(warmed as u64);
+    tracing::info!(activity, warmed, "friendData předpočítána hned po aktivitě");
+    warmed
 }
 
 /// GET friendData/{service} – FriendData přijatých přátel
@@ -323,6 +369,7 @@ async fn send_friend_invite(
             .create_pending_invitation(&from_id, &to_id, now_secs())
         {
             Ok(InviteOutcome::Created) => {
+                warm_friend_data_after_activity(&state, "invite", &[&from_id, &to_id]);
                 tracing::info!(from_id, to_id, "žádost o přátelství vytvořena");
                 axum::Json(json!({"success": true, "status": "pending"})).into_response()
             }

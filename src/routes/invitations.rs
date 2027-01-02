@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use super::common::{
     blocking, check_friend_read_auth, iso8601_utc, now_secs, request_token, safe_display_name,
 };
-use super::friends::empty_page;
+use super::friends::{empty_page, warm_friend_data_after_activity};
 use crate::app::AppState;
 use crate::db::{AcceptOutcome, FriendEntry, InviteOutcome};
 
@@ -164,9 +164,14 @@ async fn send_invitation(
     AxumPath((user_id, to_user_id)): AxumPath<(String, String)>,
 ) -> Response {
     blocking(move || {
-        let _ = state
-            .db
-            .create_pending_invitation(&user_id, &to_user_id, now_secs());
+        if matches!(
+            state
+                .db
+                .create_pending_invitation(&user_id, &to_user_id, now_secs()),
+            Ok(InviteOutcome::Created)
+        ) {
+            warm_friend_data_after_activity(&state, "invite", &[&user_id, &to_user_id]);
+        }
         StatusCode::NO_CONTENT.into_response()
     })
     .await
@@ -210,7 +215,10 @@ async fn cancel_outbound_invitation(
             return response;
         }
         match state.db.delete_friend(&owner, &target, "pending") {
-            Ok(_) => StatusCode::NO_CONTENT.into_response(),
+            Ok(_) => {
+                warm_friend_data_after_activity(&state, "invite_cancel", &[&owner, &target]);
+                StatusCode::NO_CONTENT.into_response()
+            }
             Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
         }
     })
@@ -224,9 +232,14 @@ async fn accept_invitation(
     AxumPath((user_id, from_user_id)): AxumPath<(String, String)>,
 ) -> Response {
     blocking(move || {
-        let _ = state
-            .db
-            .accept_invitation_resolved(&from_user_id, &user_id, now_secs());
+        if matches!(
+            state
+                .db
+                .accept_invitation_resolved(&from_user_id, &user_id, now_secs()),
+            Ok(AcceptOutcome::Accepted)
+        ) {
+            warm_friend_data_after_activity(&state, "invite_accept", &[&from_user_id, &user_id]);
+        }
         StatusCode::NO_CONTENT.into_response()
     })
     .await
@@ -316,6 +329,7 @@ async fn legacy_invite(State(state): State<AppState>, body: Bytes) -> Response {
             .create_pending_invitation(&from_id, &to_id, now_secs())
         {
             Ok(InviteOutcome::Created) => {
+                warm_friend_data_after_activity(&state, "invite", &[&from_id, &to_id]);
                 axum::Json(json!({"success": true, "status": "pending"})).into_response()
             }
             Ok(InviteOutcome::AlreadyExists(status)) => (
@@ -347,6 +361,7 @@ async fn legacy_accept(State(state): State<AppState>, body: Bytes) -> Response {
             .accept_invitation_resolved(&from_id, &acceptor_id, now_secs())
         {
             Ok(AcceptOutcome::Accepted) => {
+                warm_friend_data_after_activity(&state, "invite_accept", &[&from_id, &acceptor_id]);
                 axum::Json(json!({"success": true, "status": "accepted"})).into_response()
             }
             Ok(_) => json_error(StatusCode::NOT_FOUND, "Friend request not found"),
@@ -368,7 +383,14 @@ async fn legacy_decline(State(state): State<AppState>, body: Bytes) -> Response 
             .delete_friend_resolved(&from_id, &decliner_id, Some("pending"))
         {
             Ok(0) => json_error(StatusCode::NOT_FOUND, "Friend request not found"),
-            Ok(_) => axum::Json(json!({"success": true})).into_response(),
+            Ok(_) => {
+                warm_friend_data_after_activity(
+                    &state,
+                    "invite_decline",
+                    &[&from_id, &decliner_id],
+                );
+                axum::Json(json!({"success": true})).into_response()
+            }
             Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
         }
     })
@@ -385,7 +407,10 @@ async fn legacy_remove(State(state): State<AppState>, body: Bytes) -> Response {
         // nezůstane asymetrický accepted řádek.
         match state.db.delete_friend_resolved(&from_id, &to_id, None) {
             Ok(0) => json_error(StatusCode::NOT_FOUND, "Friend relationship not found"),
-            Ok(_) => axum::Json(json!({"success": true})).into_response(),
+            Ok(_) => {
+                warm_friend_data_after_activity(&state, "friend_remove", &[&from_id, &to_id]);
+                axum::Json(json!({"success": true})).into_response()
+            }
             Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
         }
     })
@@ -408,7 +433,10 @@ async fn remove_friend(
         };
         match state.db.delete_friend_both_ways(&user, &friend) {
             Ok(0) => json_error(StatusCode::NOT_FOUND, "Friend relationship not found"),
-            Ok(_) => StatusCode::NO_CONTENT.into_response(),
+            Ok(_) => {
+                warm_friend_data_after_activity(&state, "friend_remove", &[&user, &friend]);
+                StatusCode::NO_CONTENT.into_response()
+            }
             Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
         }
     })
@@ -427,7 +455,10 @@ async fn remove_friend_alias(
             return json_error(StatusCode::NOT_FOUND, "Friend not found");
         };
         match state.db.delete_friend_both_ways(&user, &friend) {
-            Ok(_) => StatusCode::NO_CONTENT.into_response(),
+            Ok(_) => {
+                warm_friend_data_after_activity(&state, "friend_remove", &[&user, &friend]);
+                StatusCode::NO_CONTENT.into_response()
+            }
             Err(_) => StatusCode::NOT_FOUND.into_response(),
         }
     })

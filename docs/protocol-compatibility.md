@@ -164,7 +164,25 @@ Poznámky ke kompatibilitě s původním GameServer-Reborn a herním klientem.
   (všechny mounty včetně `/friends/2/users/...`, kterou
   klient volá živě) maže jen pending řádek vlastník → cíl,
   přijaté přátelství nikdy, a je idempotentní (204 i při
-  opakování). Uložení města měří fáze handleru (auth,
+  opakování). FriendData hned po aktivitě: server
+  klientovi bez požadavku nic poslat nemůže (HTTP
+  request/response, žádný push kanál), takže odpovědi
+  aktivit, které klient čeká jako 204 bez těla
+  (pozvánka, přijetí, zrušení, odebrání), se nemění;
+  místo toho se hned po aktivitě předpočítají souhrny
+  friendData obou hráčů (`friend_data_activity_warm_total`
+  v metrikách, log „friendData předpočítána hned po
+  aktivitě“), aby následující GET friendData vrátil
+  čerstvá data okamžitě a bez dekódování měst.
+  Návštěva města navíc nese doplněnou
+  `LandMessage.friendData` navštíveného přímo
+  v odpovědi (jméno z účtu, úroveň, poslední hraní),
+  i když uložené město friendData nemá. Pozvánka je
+  příjemci vidět v inbound seznamu hned po odeslání
+  a po přijetí obě strany hned dostanou friendData
+  toho druhého; ověřeno integračním testem sekvence
+  klient–server, živé ověření na telefonu po nasazení
+  ještě chybí. Uložení města měří fáze handleru (auth,
   dekomprese, zápis s fsync, cache); nad 1 s se zaloguje
   varování s časy a velikostmi bez obsahu města a snímek
   historie verzí po herním uložení běží na pozadí, aby

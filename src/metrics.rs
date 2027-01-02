@@ -147,6 +147,10 @@ fn describe() {
         "friend_data_cache_misses_total",
         "Decoded friendData cache misses"
     );
+    metrics::describe_counter!(
+        "friend_data_activity_warm_total",
+        "friendData summaries pre-computed right after friend activity by activity"
+    );
     // Bezpečné zrychlení měst: fáze načtení/uložení jen
     // jako pevné labely operation/phase, bez ID, cest,
     // obsahu města ani tokenů.

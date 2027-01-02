@@ -502,6 +502,141 @@ async fn friends_and_invitations_flow() {
     assert_eq!(json["pagingInfo"]["totalSize"], 1);
 }
 
+/// FriendData hned po aktivitě, sekvence jako reálný
+/// klient: pozvánka (204 bez těla, jak klient čeká) ->
+/// příjemce ji hned vidí v inbound -> přijetí (204) ->
+/// obě strany hned dostanou friendData toho druhého
+/// v GET friendData -> návštěva města vrátí LandMessage
+/// s doplněnou friendData navštíveného i seznamem
+/// návštěvníků. Tvar odpovědí se nemění, takže je klient
+/// nemá důvod odmítnout; živé ověření na telefonu je
+/// pořád potřeba po nasazení.
+#[tokio::test]
+async fn friend_data_immediate_after_activity() {
+    let fx = fixture();
+
+    // Bart (333) pozve Homera (111): přesně 204 a prázdné
+    // tělo jako dosud, žádné přidané tělo, které by
+    // klient mohl odmítnout.
+    let (status, body) = call(
+        &fx.app,
+        "POST",
+        "/friends/333/invitations/outbound/111",
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(body.is_empty());
+
+    // Homer pozvánku hned vidí, bez nového přihlášení.
+    let (status, body) = call(
+        &fx.app,
+        "GET",
+        "/2/users/111/invitations/inbound",
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["entries"][0]["displayName"], "Bart");
+
+    // Homer přijme: opět přesně 204 bez těla.
+    let (status, body) = call(
+        &fx.app,
+        "POST",
+        "/friends/111/invitations/inbound/333",
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(body.is_empty());
+
+    // Hned po přijetí Homerovo GET friendData obsahuje
+    // Barta (bez landu: minimální záznam jméno/úroveň 1)
+    // i Marge a Bartovo GET friendData Homera s úrovní
+    // z jeho města. Odpověď se dekóduje jako
+    // GetFriendDataResponse, tedy tvar, který klient čte.
+    let (status, body) = call(
+        &fx.app,
+        "GET",
+        "/mh/games/bg_gameserver_plugin/friendData/origin",
+        Some("token-a"),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let response = data::GetFriendDataResponse::decode(body.as_slice()).unwrap();
+    let bart = response
+        .friend_data
+        .iter()
+        .find(|pair| pair.friend_id.as_deref() == Some("333"))
+        .expect("Bart hned po přijetí ve friendData");
+    let bart_data = bart.friend_data.as_ref().unwrap();
+    assert_eq!(bart_data.name.as_deref(), Some("Bart"));
+    assert_eq!(bart_data.level, Some(1));
+    assert_eq!(bart.external_id.as_deref(), Some("333"));
+
+    let (status, body) = call(
+        &fx.app,
+        "GET",
+        "/mh/games/bg_gameserver_plugin/friendData/origin",
+        Some("token-c"),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let response = data::GetFriendDataResponse::decode(body.as_slice()).unwrap();
+    let homer = response
+        .friend_data
+        .iter()
+        .find(|pair| pair.friend_id.as_deref() == Some("111"))
+        .expect("Homer hned po přijetí ve friendData");
+    let homer_data = homer.friend_data.as_ref().unwrap();
+    assert_eq!(homer_data.name.as_deref(), Some("Homer"));
+    assert_eq!(homer_data.level, Some(5));
+
+    // Uložené město bez friendData (jen userData úroveň):
+    // návštěva Marge u Homera musí friendData doplnit
+    // hned v odpovědi návštěvy, ne až v dalším GET.
+    let land_path = fx.state.config.data_directory.join("111").join("111.land");
+    let land = data::LandMessage {
+        id: Some("111".to_owned()),
+        user_data: Some(data::land_message::UserData {
+            level: Some(7),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    std::fs::write(&land_path, land.encode_to_vec()).unwrap();
+    fx.state.town_cache.invalidate("111");
+
+    let (status, body) = call(
+        &fx.app,
+        "GET",
+        "/mh/games/bg_gameserver_plugin/protoland/111",
+        Some("token-b"),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let visited = data::LandMessage::decode(body.as_slice()).unwrap();
+    let visited_data = visited
+        .friend_data
+        .expect("friendData hned v odpovědi návštěvy");
+    assert_eq!(visited_data.name.as_deref(), Some("Homer"));
+    assert_eq!(visited_data.level, Some(7));
+    assert!(
+        visited
+            .friend_list_data
+            .iter()
+            .any(|entry| entry.friend_id.as_deref() == Some("222")),
+        "návštěvník Marge v seznamu návštěvníků"
+    );
+}
+
 #[tokio::test]
 async fn cancel_outbound_invitation_delete() {
     let fx = fixture();

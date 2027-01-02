@@ -32,6 +32,7 @@ use super::common::{
     LAND_UPDATE_RESPONSE, bad_token, blocking, decode_request_body, missing_token, now_ms,
     now_secs, protobuf_response, request_token, safe_display_name, xml_response,
 };
+use super::friends::warm_friend_data_after_activity;
 use crate::app::AppState;
 use crate::friend_events::{self, AppendOutcome};
 use crate::proto::data;
@@ -239,6 +240,7 @@ async fn post_event(
                     &action_type,
                     true,
                 );
+                warm_friend_data_after_activity(&state, "friend_action", &[&sender_id, &owner_id]);
                 tracing::info!(owner = owner_id, count = total, "event uložen");
                 xml_response(LAND_UPDATE_RESPONSE)
             }

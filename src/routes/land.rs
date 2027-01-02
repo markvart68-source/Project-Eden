@@ -20,6 +20,7 @@ use super::common::{
     request_token, xml_error, xml_response,
 };
 use super::event::clear_events_file;
+use super::friends::{friend_data_for, warm_friend_data_after_activity};
 use crate::app::AppState;
 use crate::proto::data;
 
@@ -335,6 +336,26 @@ async fn get_land(
                 }
             }
             land.friend_list_data = visitor_friend_list(&state, &owner_mayhem_id);
+            // FriendData navštíveného hned v odpovědi
+            // návštěvy, doplněná stejně jako v GET
+            // friendData (jméno z účtu, úroveň, poslední
+            // hraní), i když uložené město friendData
+            // nemá nebo ji má neúplnou. Klient pole
+            // LandMessage.friendData už čte, takže tvar
+            // odpovědi se nemění.
+            land.friend_data = Some(friend_data_for(
+                &state,
+                &owner_mayhem_id,
+                owner.land_save_path.as_deref(),
+                owner.user_name.as_deref(),
+                owner.last_played_time,
+            ));
+            // Souhrn návštěvníka předpočítat, ať vlastník
+            // při příštím friendData vidí návštěvníka hned
+            // a bez dekódování jeho města.
+            if let Some(visitor_id) = &requesting_mayhem_id {
+                warm_friend_data_after_activity(&state, "visit", &[visitor_id, &owner_mayhem_id]);
+            }
         }
         land.all_friend_actions_count = Some(friend_actions);
         let encode_started = Instant::now();

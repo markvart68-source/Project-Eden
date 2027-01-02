@@ -3,7 +3,9 @@
 ## Unreleased
 
 Dev build 2027-01-02 (2cc4689) z větve dev: Town
-viewer pozice a vzhled objektů podle klienta;
+viewer pozice a vzhled objektů podle klienta a
+friendData hned po aktivitě (pozvánka, přijetí,
+návštěva, akce přítele);
 předchozí dev build d8e8144 přidal kompatibilitu `.pb`
 (import i export města, indikace stavu uploadu) a
 notifikace, f6eb258 opravil pre-cache DLC, přátel a
@@ -47,6 +49,27 @@ indexů.
   client DLC download after login.
 
 ### Added
+
+- friendData right after friend activity: the server
+  cannot push data to the client without a request
+  (HTTP request/response, no push channel), so the
+  activity responses the client expects as 204 with
+  no body (invite, accept, cancel, remove) stay
+  unchanged; instead both players' friendData
+  summaries are pre-computed immediately after the
+  activity (invite, accept, decline, cancel, remove,
+  visit, friend action), so the next GET friendData
+  returns fresh data instantly without decoding
+  towns. A town visit also carries the visited
+  player's completed `LandMessage.friendData` (name
+  from the account, level, last played) directly in
+  the visit response, even when the stored town has
+  no friendData. An invitation is visible in the
+  recipient's inbound list immediately and after
+  accepting, both sides immediately get each other's
+  friendData. Verified by a client-sequence
+  integration test; live verification on a phone
+  after deployment is still pending.
 
 - Notification handling clarified and counted: local
   notifications (finished jobs/buildings) are scheduled
